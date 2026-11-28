@@ -42,6 +42,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                           end, clock, activate_fill):
     """Continue an acquired/committed Worker close through one genuine simulated fill."""
     from freqtrade.enums import CandleType
+    from freqtrade.exchange import Exchange
     from freqtrade.persistence import Trade
     from freqtrade.freqtradebot import FreqtradeBot
     import freqtrade.freqtradebot as ft_mod
@@ -72,8 +73,9 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         dict(filterType='MARKET_LOT_SIZE',stepSize='0.001',minQty='0.001',maxQty='100000'),
         dict(filterType='PRICE_FILTER',tickSize=str(tick)),
         dict(filterType='MIN_NOTIONAL',notional='5')]
-    tier=dict(minNotional=0,maxNotional=1000000,maintenanceMarginRate=.005,
-              maxLeverage=20,maintAmt=0.,info={'cum':0})
+    tier=Exchange.parse_leverage_tier(None,dict(minNotional=0,maxNotional=1000000,
+                                         maintenanceMarginRate=.005,maxLeverage=20,info={'cum':0}))
+    assert 'info' not in tier and tier['maintAmt']==0.
     attrs=dict(known=True,observed_at_ms=end,
                loss_atr15=.10,guard_atr5=.10,guard_multiplier=2.,
                signed_er=.2,previous_signed_er=.2,
@@ -133,7 +135,6 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                 assert bot.execute_entry(pair,10.,price=price,enter_tag='c11_primary') is False
         finally:
             ADMISSION.reset(stale)
-        from freqtrade.exchange import Exchange
         market_depth={'timestamp':clock[0], 'symbol':pair,
                       'asks':[[ask,.001],[level_two,100000.]], 'bids':[[price,100000.]]}
         with patch.object(Exchange,'fetch_l2_order_book',

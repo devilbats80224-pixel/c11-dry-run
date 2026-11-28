@@ -119,6 +119,21 @@ def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
                                  'expected normalized maintAmt', 'consumer required discarded info') from exc
         raise
     assert indicative is not None and indicative.quantity==1719 and indicative.stop==.8676
+    at=dict(price=facts.price,meta=meta)
+    native=archived_buffered_liquidation(N(**at,tiers=tiers),1719,indicative.stake)
+    original=tuple(loads(fixture.read_bytes())[pair])
+    assert archived_buffered_liquidation(N(**at,tiers=original),1719,indicative.stake)==native
+    for bad, reason in (
+        (dict(tiers[0],maintAmt=None),'MAINTENANCE_TIER_UNKNOWN'),
+        (dict(tiers[0],info={'cum':1}),'MAINTENANCE_TIER_REPRESENTATION_CONFLICT'),
+    ):
+        try:
+            archived_buffered_liquidation(N(**at,tiers=(bad,*tiers[1:])),1719,indicative.stake)
+        except ValueError as exc:
+            assert exc.args==(reason,)
+        else:
+            raise AssertionError('C11_OUSDT_MISSING_OR_CONFLICTING_TIER_ACCEPTED')
+
     depth=PaperBuyDepth(pair,((.9230,10.),(.9234,10000.)),E+12000,E+14000)
     plan=plan_paper_market_buy(N(price_to_precision=lambda _,v:round(v,4)),pair,facts,slots,
                                archived_buffered_liquidation,depth,indicative.quantity)

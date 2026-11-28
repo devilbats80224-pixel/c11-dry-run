@@ -130,10 +130,20 @@ def paper_entry(f, *, slots, buffered_liquidation):
 def archived_buffered_liquidation(facts, qty, stake):
     """Pinned archived isolated-long buffer formula with explicit tier inputs."""
     tier = next((t for t in reversed(facts.tiers) if stake >= t['minNotional']), None)
-    if tier is None or tier['info'].get('cum') is None:
+    if tier is None:
         raise ValueError('MAINTENANCE_TIER_UNKNOWN')
+    # Freqtrade's public Binance tier parser flattens raw info.cum to
+    # maintAmt. Use the same value natively, keeping archived raw inputs.
+    info = tier.get('info')
+    raw = info.get('cum') if isinstance(info,dict) else None
+    native = tier.get('maintAmt')
+    present = [value for value in (native,raw) if value is not None]
+    if not present or any(type(value) not in (int,float) or not isfinite(value) for value in present):
+        raise ValueError('MAINTENANCE_TIER_UNKNOWN')
+    if len(present)==2 and native!=raw:
+        raise ValueError('MAINTENANCE_TIER_REPRESENTATION_CONFLICT')
     mm = tier['maintenanceMarginRate']
-    amt = tier['info']['cum']
+    amt = native if native is not None else raw
     entry = facts.price
     raw = ((stake + 0. + amt) - (qty * entry)) / ((qty * mm) - qty)
     value = max(raw + abs(entry - raw) * .05, 0.)
