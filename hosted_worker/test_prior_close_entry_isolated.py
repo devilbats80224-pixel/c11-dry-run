@@ -62,7 +62,7 @@ def probe():
             with patch("standalone_policy.native_primary_read") as native:
                 assert StandalonePolicy.primary_inputs(N(), bot, PAIR, row) is None
                 native.assert_not_called()
-        assert denied == ["ENTRY_CACHED_SIGNAL_NOT_CURRENT"]
+        assert denied == ["ENTRY_CACHED_SIGNAL_NOT_CURRENT"], ("C11_CROSS_BOUNDARY_FIRST_FACT_REASON_MISSING", denied)
     finally:
         ORDER_FACT.reset(fact)
         ADMISSION.reset(context)
