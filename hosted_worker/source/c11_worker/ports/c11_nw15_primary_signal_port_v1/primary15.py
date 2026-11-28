@@ -25,6 +25,11 @@ class Candle15:
     observed_ms: int
 
 @dataclass(frozen=True)
+class IndependentBackupCandle15(Candle15):
+    """The trusted store selected a direct 15m, not a claimed 1m projection."""
+
+
+@dataclass(frozen=True)
 class Signal15:
     status: str
     reason: str
@@ -51,6 +56,7 @@ def classify(end_ms: int, known_at_ms: int, source: Iterable[Candle15],
     # performing the exact pinned calculator; use the full contiguous suffix
     # when supplied to retain its pandas rolling numerical initialization.
     p = {}
+    independent_terminal = False
     for bar in source:
         if type(bar.open_ms) is not int or type(bar.observed_ms) is not int:
             return unknown("BAD_SOURCE_CLOCK")
@@ -62,6 +68,8 @@ def classify(end_ms: int, known_at_ms: int, source: Iterable[Candle15],
         if e % WIDTH_MS or e in p or bar.observed_ms < e:
             return unknown("BAD_SOURCE_CLOCK")
         p[e] = bar.close
+        if e == end_ms:
+            independent_terminal = type(bar) is IndependentBackupCandle15
     closes = []
     e = end_ms
     while e in p and isfinite(p[e]) and p[e] > 0:
@@ -73,7 +81,7 @@ def classify(end_ms: int, known_at_ms: int, source: Iterable[Candle15],
         return unknown("GAP_OR_WARMUP")
     if completed_1m_close_same_e is None or not isfinite(completed_1m_close_same_e):
         return unknown("NO_SAME_E_1M_CLOSE")
-    if closes[0] != float(completed_1m_close_same_e):
+    if not independent_terminal and closes[0] != float(completed_1m_close_same_e):
         return unknown("1M_15M_CLOSE_MISMATCH")
     chart = _mod.calculate(pd.DataFrame({"close": closes[::-1]}))
     r = chart.iloc[-1]
