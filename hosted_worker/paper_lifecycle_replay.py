@@ -29,7 +29,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     assert price == reference.close
     ask = round(reference.close+.002,3)
     assert ask != reference.close
-    snapshot=lambda: dict(symbol=symbol,time=clock[0],askPrice=str(ask),askQty='100000')
+    snapshot=lambda: dict(symbol=symbol,time=clock[0],askPrice=str(ask),askQty='0.001')
 
     # The native quote and risk functions use precision, leverage tiers and
     # ATR facts supplied by the fixture; not an alternate decision or fill.
@@ -86,14 +86,18 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_ASK_ACCEPTED'
         assert not Trade.get_trades().all()
 
-        with patch.object(exchange._api,'fapiPublicGetTickerBookTicker',side_effect=lambda *_:snapshot()):
+        market_depth={'timestamp':clock[0], 'symbol':pair,
+                      'asks':[[ask,.001],[ask+.005,100000.]], 'bids':[[price,100000.]]}
+        from freqtrade.exchange import Exchange
+        with patch.object(exchange._api,'fapiPublicGetTickerBookTicker',side_effect=lambda *_:snapshot()), \
+                patch.object(Exchange,'fetch_l2_order_book',return_value=market_depth):
             activate_fill[0]=True
             try:
                 assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
             finally:
                 activate_fill[0]=False
         trade,=Trade.get_open_trades()
-        assert trade.open_rate == ask and trade.open_rate != price
+        assert trade.open_rate > ask > price, ('C11_PAPER_MARKET_ORDER_DID_NOT_WALK_LEVELS',trade.open_rate,ask,price)
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'
         campaign=policy.facts.campaign_entry(trade)
         assert campaign is not None, 'C11_LIFECYCLE_FILL_NOT_BOUND_TO_NATIVE_CAMPAIGN'
@@ -105,10 +109,10 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             danger=policy.facts._early(bot,trade,end+MINUTE,campaign)
         assert danger is not None, 'C11_LIFECYCLE_NO_EARLY_RISK_RESULT_AT_ACTUAL_FILL_PRICE'
         state,_=danger[0]
-        assert state.entry == ask and state.hard_stop == trade.initial_stop_loss
+        assert state.entry == trade.open_rate and state.hard_stop == trade.initial_stop_loss
         event=(trade.id,end+MINUTE,state.entry)
         require_local_lifecycle(ledger=Path('/c11-paper/trades.c11.paper.sqlite'),
             pair=pair,symbol=symbol,end=end,actual_wire=initial_wire,
             committed={(symbol,end)},callbacks=native_callbacks,analyzed=analyzed,risk=event)
-        assert policy.slots.paper_buy_receipt(pair,end,trade.orders[0].order_id)[:3]==(price,ask,ask)
+        assert policy.slots.paper_buy_receipt(pair,end,trade.orders[0].order_id)[:3]==(price,ask,trade.open_rate)
     print('C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK')

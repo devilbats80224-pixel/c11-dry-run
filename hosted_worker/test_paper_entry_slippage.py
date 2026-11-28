@@ -5,6 +5,7 @@ from unittest.mock import patch
 from entry_verdict_receipt import ORDER_FACT
 from runtime_facts import EntryClock, NativeEvidence
 from c11_paper_exchange import C11PaperExchange, PaperEntryQuoteRefused
+from native_protection import PaperBuyDepth
 
 E = 1795885200000
 PAIR = 'SYNTHETIC/USDT:USDT'
@@ -55,29 +56,32 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
     ex.add_dry_order_fee = lambda _pair,order,_mode: {
         **order,'fee': {'cost': order['cost']*.0005,'currency':'USDT','rate':.0005}}
     quote = clock.snapshot
+    depth = PaperBuyDepth(PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
+    rate = round(quote.price+.125,3)
+    assert depth.market_cost(6.) is not None and depth.market_cost(6.001) is None
     with patch('time.time_ns',return_value=quote.received_ms*1_000_000):
         with patch.object(Exchange,'fetch_l2_order_book',side_effect=AssertionError('C11_PAPER_SECOND_BOOK_OR_WIRE')):
-            with ex.observed_paper_buy(PAIR,4.,quote) as guard:
-                order=ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+            with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
+                order=ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 assert guard['started']
                 assert (order['status'], order['average'], order['filled'], order['remaining']) == (
-                    'closed',quote.price,4.,0.), ('C11_NATIVE_SIMULATED_ASK_FILL_MISSING',order['status'])
+                    'closed',rate,4.,0.), ('C11_NATIVE_SIMULATED_ASK_FILL_MISSING',order['status'])
                 try:
-                    ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+                    ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 except PaperEntryQuoteRefused:
                     pass
                 else:
                     raise AssertionError('C11_PAPER_QUOTE_REUSED')
     with patch('time.time_ns',return_value=quote.expires_ms*1_000_000):
-        with ex.observed_paper_buy(PAIR,4.,quote) as guard:
+        with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
             try:
-                ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+                ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
             except PaperEntryQuoteRefused:
                 assert not guard['started']
             else:
                 raise AssertionError('C11_EXPIRED_PAPER_SNAPSHOT_USED')
     assert len(ex._dry_run_open_orders) == 1
-    print('C11_FT_NATIVE_SIMULATED_ORDER_USES_AUTHENTICATED_SINGLE_QUOTE')
+    print('C11_FT_NATIVE_SIMULATED_ORDER_WALKS_VERIFIED_DEPTH')
 
 if __name__ == '__main__':
     test_native_simulator_uses_one_fresh_snapshot(test_entry_reference_and_ask_may_differ())

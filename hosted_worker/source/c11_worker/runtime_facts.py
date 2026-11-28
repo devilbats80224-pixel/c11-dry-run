@@ -94,7 +94,7 @@ class NativeEvidence:
     def _verified_paper_buy(self,trade,end,ref,fill_ms):
         saved = self.policy.slots.paper_buy_receipt(trade.pair,end,ref)
         return (saved is not None and end <= fill_ms
-                and saved[1] == saved[2] == trade.open_rate and saved[3] == fill_ms)
+                and saved[2] == trade.open_rate and saved[3] == fill_ms)
 
     def _paper_fill_uses_executable_quote(self,trade):
         buy = tuple(o for o in trade.orders if o.ft_order_side=='buy')

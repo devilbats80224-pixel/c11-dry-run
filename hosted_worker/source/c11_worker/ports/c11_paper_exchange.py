@@ -28,12 +28,12 @@ class C11PaperExchange(Binance):
         return original_bootstrap_client(client,sync)
 
     @contextmanager
-    def observed_paper_buy(self, pair, quantity, quote):
-        from native_protection import PaperAsk
-        if (self._config.get('dry_run') is not True or type(quote) is not PaperAsk
+    def observed_paper_buy(self, pair, quantity, rate, depth):
+        from native_protection import PaperBuyDepth
+        if (self._config.get('dry_run') is not True or type(depth) is not PaperBuyDepth or depth.pair != pair
                 or getattr(self, '_observed_paper_buy', None) is not None):
             raise PaperEntryQuoteRefused('C11_PAPER_BUY_SCOPE_UNAVAILABLE')
-        state = dict(pair=pair, quantity=quantity, quote=quote, started=False, filling=False)
+        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth, started=False, filling=False)
         self._observed_paper_buy = state
         try:
             yield state
@@ -44,15 +44,15 @@ class C11PaperExchange(Binance):
                      time_in_force='GTC', reduceOnly=False, initial_order=True):
         state = getattr(self, '_observed_paper_buy', None)
         if state is not None:
-            quote = state['quote']
+            depth = state['depth']
             now = time.time_ns() // 1_000_000
             if (self._config.get('dry_run') is not True or state['started']
                     or pair != state['pair'] or side != 'buy' or ordertype != 'market'
                     or reduceOnly or not initial_order or leverage != 5
-                    or not quote.received_ms <= now < quote.expires_ms
+                    or not depth.received_ms <= now < depth.expires_ms
                     or self.amount_to_contract_precision(pair, amount) != state['quantity']
-                    or not 0 < state['quantity'] <= quote.quantity
-                    or rate != quote.price or self.price_to_precision(pair, rate) != quote.price):
+                    or depth.market_cost(state['quantity']) is None
+                    or rate != state['rate'] or self.price_to_precision(pair, rate) != state['rate']):
                 raise PaperEntryQuoteRefused('C11_PAPER_BUY_SNAPSHOT_EXPIRED_OR_INVALID')
             amount = state['quantity']
             state['started'] = state['filling'] = True
@@ -67,10 +67,10 @@ class C11PaperExchange(Binance):
     def fetch_l2_order_book(self, pair, limit):
         state = getattr(self, '_observed_paper_buy', None)
         if state is not None and state['filling'] and pair == state['pair']:
-            # Native Freqtrade simulates the confirmed available size from
-            # this observed ask only. It cannot interpolate unobserved levels.
-            quote = state['quote']
-            return {'asks': [[quote.price, quote.quantity]], 'bids': []}
+            # Pin all available offers from the actual observed market depth.
+            # Native Freqtrade walks multiple levels and persists its average.
+            depth = state['depth']
+            return {'asks': [list(level) for level in depth.asks], 'bids': []}
         return super().fetch_l2_order_book(pair, limit)
 
     def fetch_dry_run_order(self, order_id):

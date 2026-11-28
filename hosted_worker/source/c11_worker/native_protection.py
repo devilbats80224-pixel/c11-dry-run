@@ -109,6 +109,56 @@ def paper_buy_ask(api, symbol, signal_end, valid_until):
     return PaperAsk(symbol, price, size, quote, received, deadline)
 
 
+@dataclass(frozen=True)
+class PaperBuyDepth:
+    pair: str
+    asks: tuple[tuple[float,float], ...]
+    received_ms: int
+    expires_ms: int
+
+    def market_cost(self, quantity):
+        remaining = Decimal(str(quantity))
+        if not remaining.is_finite() or remaining <= 0:
+            return None
+        total = Decimal(0)
+        for p,q in self.asks:
+            used = min(remaining, Decimal(str(q)))
+            total += used * Decimal(str(p))
+            remaining -= used
+            if remaining == 0:
+                return float(total / Decimal(str(quantity))), p
+        return None
+
+
+def paper_buy_depth(exchange, pair, valid_until):
+    start = wall_ms()
+    if start >= valid_until:
+        return None
+    book = exchange.fetch_l2_order_book(pair, 20)
+    now = wall_ms()
+    if not isinstance(book,dict) or not start <= now < valid_until or book.get('symbol') != pair:
+        return None
+    source_ms = book.get('timestamp')
+    if source_ms is None:
+        source_ms = now  # synchronous public HTTPS receipt, not a cached candle
+    if type(source_ms) is not int or not 0 < source_ms <= now:
+        return None
+    expires = min(valid_until, source_ms + BOOK_AGE_MS)
+    if now >= expires:
+        return None
+    levels = []
+    try:
+        rows = book['asks']
+        for row in rows:
+            p,q = float(row[0]),float(row[1])
+            if not all(math.isfinite(x) and x > 0 for x in (p,q)) or (levels and p < levels[-1][0]):
+                return None
+            levels.append((p,q))
+    except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+        return None
+    return PaperBuyDepth(pair,tuple(levels),now,expires) if levels else None
+
+
 class FeatureSpan:
     """Join native closed-clock ATR/ER checkpoints without resetting their origin."""
     def __init__(self, store, candles):

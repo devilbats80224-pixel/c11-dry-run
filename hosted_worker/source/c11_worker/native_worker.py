@@ -352,11 +352,13 @@ class PaperBot(C11PaperRecoveryRunner):
         candidate = self.feed.candidate(pair) if stake else None
         clock = getattr(self, '_entry_open_clock', None)
         plan = getattr(self.strategy, 'entry_plan', None)
+        held = getattr(self.exchange,'_observed_paper_buy',None)
         if (candidate is None or not self.observed_ranked(candidate)
                 or self._entry_generation != (pair, candidate.generation)
-                or clock is None or plan is None or (clock.pair,clock.end_ms,clock.observed_open) !=
-                   (pair,plan.decision_ms,rate) or clock.side_quantity < plan.quantity
-                or time.time_ns()//1_000_000 >= clock.valid_until_ms):
+                or clock is None or plan is None or (clock.pair,clock.end_ms) != (pair,plan.decision_ms)
+                or held is None or held['pair'] != pair or held['rate'] != rate
+                or held['depth'].market_cost(plan.quantity) is None
+                or time.time_ns()//1_000_000 >= held['depth'].expires_ms):
             return rate, 0., leverage
         return rate, stake, leverage
 
