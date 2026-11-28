@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from causal_bars import ClosedBar, HOUR, MINUTE
 from entry_verdict_receipt import ADMISSION
+from atr_component import ceil_tick
 from paper_lifecycle_receipts import require_local_lifecycle
 from paper_lifecycle_tape import known_positive_inputs
 
@@ -27,19 +28,21 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     reference,=policy.bars.range(symbol,MINUTE,end-MINUTE,end,clock[0])
     inputs, price=known_positive_inputs(symbol,end,clock[0],reference.close)
     assert price == reference.close
-    ask = round(reference.close+.002,3)
-    assert ask != reference.close
+    tick = .000001
+    ask = ceil_tick(price*1.001,tick)
+    level_two = ceil_tick(price*1.004,tick)
+    assert price < ask < level_two < price*1.01
 
     # The native quote and risk functions use precision, leverage tiers and
     # ATR facts supplied by the fixture; not an alternate decision or fill.
     filters=[
         dict(filterType='LOT_SIZE',stepSize='0.001',minQty='0.001',maxQty='100000'),
         dict(filterType='MARKET_LOT_SIZE',stepSize='0.001',minQty='0.001',maxQty='100000'),
-        dict(filterType='PRICE_FILTER',tickSize='0.001'),
+        dict(filterType='PRICE_FILTER',tickSize=str(tick)),
         dict(filterType='MIN_NOTIONAL',notional='5')]
     tier=dict(minNotional=0,maxNotional=1000000,maintenanceMarginRate=.005,
               maxLeverage=20,maintAmt=0.,info={'cum':0})
-    attrs=dict(E=end+MINUTE,known=True,observed_at_ms=end,
+    attrs=dict(known=True,observed_at_ms=end,
                loss_atr15=.10,guard_atr5=.10,guard_multiplier=2.,
                signed_er=.2,previous_signed_er=.2,
                source_at15=end,source_at5=end,source_er=end)
@@ -57,10 +60,12 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
 
     with ExitStack() as overrides:
         overrides.enter_context(patch.dict(market['info'],{'filters':filters}))
+        overrides.enter_context(patch.dict(market['precision'],{'price':tick}))
         overrides.enter_context(patch.dict(exchange._leverage_tiers,{pair:[tier]}))
         overrides.enter_context(patch.object(ft_mod,'datetime',Clock))
         overrides.enter_context(patch.object(exchange,'get_funding_fees',return_value=0.))
-        overrides.enter_context(patch.object(policy.facts.features,'read',return_value=attrs))
+        overrides.enter_context(patch.object(policy.facts.features,'read',
+                                                side_effect=lambda _bot,_pair,close,**_: dict(attrs,E=close)))
         # The synthetic exact-rule rebound is explicit test input. Do not
         # attribute a positive signal to the archived ordinary fixture.
         policy_inputs={k:v for k,v in inputs.items() if k not in ('bound_oi','as_of_ms')}
@@ -89,7 +94,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             ADMISSION.reset(stale)
         from freqtrade.exchange import Exchange
         market_depth={'timestamp':clock[0], 'symbol':pair,
-                      'asks':[[ask,.001],[ask+.005,100000.]], 'bids':[[price,100000.]]}
+                      'asks':[[ask,.001],[level_two,100000.]], 'bids':[[price,100000.]]}
         with patch.object(Exchange,'fetch_l2_order_book',
                           return_value={**market_depth,'timestamp':clock[0]-2_001}):
             assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_BOOK_ACCEPTED'
@@ -135,16 +140,47 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'
         campaign=policy.facts.campaign_entry(trade)
         assert campaign is not None, 'C11_LIFECYCLE_FILL_NOT_BOUND_TO_NATIVE_CAMPAIGN'
-        clock[0]=end+MINUTE+500
-        policy.bars.record(symbol, MINUTE, (ClosedBar(end,clock[0],price,
-                     max(price,ask)*1.001,min(price,ask)*.999,ask,10_000,ask*10_000),))
-        meta=(dict(tick=.001), (tier,))
+        stop=trade.initial_stop_loss
+        assert stop==ceil_tick(trade.open_rate*.94,tick), (
+            'C11_LIFECYCLE_NATIVE_STOP_WRONG_ANCHOR',stop,trade.open_rate,price,tick)
+        fill_ms=int(trade.orders[0].order_filled_utc.timestamp()*1000)
+        assert end < fill_ms < end+MINUTE, ('C11_LIFECYCLE_EXPECTED_INTRAMINUTE_FILL',fill_ms-end)
+        # This bar touched the stop before the fill; whole-minute OHLC alone
+        # cannot timestamp that touch. A complete later bar is benign.
+        first_open=end+MINUTE
+        clock[0]=first_open+500
+        mark=trade.open_rate
+        prefill=ClosedBar(end,clock[0],mark,mark*1.001,stop*.99,mark,10_000,mark*10_000)
+        policy.bars.record(symbol,MINUTE,(prefill,))
+        with patch.object(policy.facts.features,'read',side_effect=AssertionError(
+                'C11_LIFECYCLE_USED_AMBIGUOUS_PRE_FILL_EXTREMES')):
+            assert policy.facts._early(bot,trade,first_open,campaign) is None
+        next_close=first_open+MINUTE
+        clock[0]=next_close+500
+        policy.bars.record(symbol,MINUTE,(ClosedBar(first_open,clock[0],mark*.9995,
+                                    mark*1.001,mark*.999,mark,10_000,mark*10_000),))
+        meta=(dict(tick=tick), (tier,))
         with patch.object(policy.facts,'market_meta',return_value=meta):
-            danger=policy.facts._early(bot,trade,end+MINUTE,campaign)
-        assert danger is not None, 'C11_LIFECYCLE_NO_EARLY_RISK_RESULT_AT_ACTUAL_FILL_PRICE'
-        state,_=danger[0]
-        assert state.entry == trade.open_rate and state.hard_stop == trade.initial_stop_loss
-        event=(trade.id,end+MINUTE,state.entry)
+            danger=policy.facts._early(bot,trade,next_close,campaign)
+        assert danger is not None, ('C11_LIFECYCLE_NO_EARLY_RISK_RESULT_AT_ACTUAL_FILL_PRICE',
+                                    mark,stop,danger,policy.facts.risk_replay_start(trade,campaign[0])-end)
+        (state,atr),replayed,_=danger
+        assert state.entry==mark and state.hard_stop==stop and state.last_E==next_close
+        assert atr.peak==mark*1.001 and tuple(r.open_ms for r in replayed)==(first_open,)
+        # The persistent holding reader must use the same first full bar.
+        # Probe its real traversal boundary, without claiming mature exits.
+        from causal_exit_basis import NativeHoldingEvidence
+        reader=NativeHoldingEvidence(None)
+        visited=[]
+        def observe_first(_bot,_trade,_symbol,holding,row,*_):
+            visited.append((holding.old.last_E,holding.atr.last_E,row.open_ms))
+            return None
+        with patch.object(policy.facts,'market_meta',return_value=meta), \
+                patch.object(reader,'_step',side_effect=observe_first):
+            assert reader.read(bot,trade,next_close) is None
+        assert visited==[(first_open,first_open,first_open)], (
+            'C11_LIFECYCLE_PERSISTENT_RISK_INCLUDED_PRE_FILL_BAR',visited)
+        event=(trade.id,next_close,state.entry)
         require_local_lifecycle(ledger=Path('/c11-paper/trades.c11.paper.sqlite'),
             pair=pair,symbol=symbol,end=end,actual_wire=initial_wire,
             committed={(symbol,end)},callbacks=native_callbacks,analyzed=analyzed,risk=event)

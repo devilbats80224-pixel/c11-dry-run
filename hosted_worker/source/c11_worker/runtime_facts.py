@@ -103,9 +103,21 @@ class NativeEvidence:
                      "AND pair=? AND ref=?", (trade.pair,buy[0].order_id)).fetchone()
         return bool(decision and self._verified_paper_buy(trade,decision[0],buy[0].order_id,fill_ms))
 
+    def risk_replay_start(self, trade, entered):
+        """Full-bar risk rules must not use the fill minute's pre-fill extrema."""
+        if not self._paper_fill_uses_executable_quote(trade):
+            return entered
+        buy, = (o for o in trade.orders if o.ft_order_side=='buy')
+        filled = buy.order_filled_utc
+        # Compare the full native timestamp (including a sub-ms remainder).
+        fill_us = int(filled.timestamp())*1_000_000 + filled.microsecond
+        width_us = MINUTE*1000
+        return (fill_us+width_us-1)//width_us*MINUTE
+
     def _early(self, bot, trade, end, campaign):
         entered, qty = campaign
-        if not entered < end < entered + 15*MINUTE:
+        first = self.risk_replay_start(trade, entered)
+        if not first < end < entered + 15*MINUTE:
             return None
         market = bot.exchange.markets[trade.pair]
         symbol = market['id']
@@ -116,10 +128,10 @@ class NativeEvidence:
         if not 0 < buffer < trade.initial_stop_loss < trade.open_rate:
             return None
         store, candles = self.policy.bars, self.policy.candles
-        history = store.range(symbol, MINUTE, entered, end, wall_ms())
+        history = store.range(symbol, MINUTE, first, end, wall_ms())
         if not history:
-            candles.query(bot, symbol, MINUTE, entered, end, (end-entered)//MINUTE, contiguous=True)
-            history = store.range(symbol, MINUTE, entered, end, wall_ms())
+            candles.query(bot, symbol, MINUTE, first, end, (end-first)//MINUTE, contiguous=True)
+            history = store.range(symbol, MINUTE, first, end, wall_ms())
         if (not history or (history[0].op != trade.open_rate
                             and not self._paper_fill_uses_executable_quote(trade))):
             return None
@@ -136,7 +148,7 @@ class NativeEvidence:
                     'previous': bars[-2].quote}
 
         replay = replay_early(trade.open_rate, trade.initial_stop_loss, entered, history, features,
-                              hour_evidence, meta['tick'], buffer)
+                              hour_evidence, meta['tick'], buffer, first_open=first)
         return (replay, history, buffer) if replay else None
 
     def position_state(self, bot, trade, end_ms):

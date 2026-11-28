@@ -194,18 +194,20 @@ class FeatureSpan:
         return self.warm(bot, pair, end, allow_fetch=allow_fetch)[1]
 
 
-def replay_early(entry, hard, started, bars, features, hour_evidence, tick, buffer):
+def replay_early(entry, hard, started, bars, features, hour_evidence, tick, buffer, *, first_open=None):
     """Replay only the early phase preceding the archive's 30m and 60m checks."""
-    if (not bars or not started % MINUTE == 0 or not 0 < hard < entry
+    first_open = started if first_open is None else first_open
+    if (not bars or started % MINUTE != 0 or first_open not in (started, started+MINUTE)
+            or not 0 < hard < entry
             or bars[-1].open_ms + MINUTE >= started + 15*MINUTE
             or len(bars) != len(features)):
         return None
-    state = State(entry=entry, hard_stop=hard, entry_E=started, last_E=started)
+    state = State(entry=entry, hard_stop=hard, entry_E=started, last_E=first_open)
     atr = initial(entry)
-    atr = replace(atr, guard=replace(atr.guard, loss=replace(atr.guard.loss, sl=hard)), last_E=started)
+    atr = replace(atr, guard=replace(atr.guard, loss=replace(atr.guard.loss, sl=hard)), last_E=first_open)
     for index, (row, feature) in enumerate(zip(bars, features)):
         end = row.open_ms + MINUTE
-        if (row.open_ms != started+index*MINUTE or feature is None or feature['E'] != end
+        if (row.open_ms != first_open+index*MINUTE or feature is None or feature['E'] != end
                 or feature['known'] is not True or row.op <= buffer):
             return None
         bar = Bar(end, row.op, row.high, row.low, row.close)

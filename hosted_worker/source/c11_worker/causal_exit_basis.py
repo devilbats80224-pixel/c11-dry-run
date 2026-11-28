@@ -244,6 +244,9 @@ class NativeHoldingEvidence:
         if campaign is None or active<campaign[0]:
             return None
         entered,qty=campaign
+        first_open=facts.risk_replay_start(trade,entered)
+        if active<first_open:
+            return None
         if not bot.entry_journal.confirmed_holding(trade,entered,qty,wall_ms()):
             return None
         store=bot.policy.bars
@@ -264,10 +267,15 @@ class NativeHoldingEvidence:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS c11_holding '
                        '(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+        if first_open!=entered:
+            binding=sha256(f'{binding}:post-fill:{first_open}'.encode()).hexdigest()
         saved=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
         if saved is not None and saved[0]!=binding:
             return None
         state=Holding.restore(saved[1]) if saved else Holding.start(entered,trade.open_rate,hard)
+        if not saved and first_open!=entered:
+            state=replace(state, old=replace(state.old,last_E=first_open),
+                          atr=replace(state.atr,last_E=first_open))
         if state.blocked or state.old.last_E>active:
             return None
         now=wall_ms()
@@ -279,7 +287,8 @@ class NativeHoldingEvidence:
             count=min(30,(active-first)//MINUTE)
             rows=store.range(symbol,MINUTE,first,first+count*MINUTE,now)
             for row in rows:
-                if row.open_ms==entered and row.op!=trade.open_rate:
+                if (row.open_ms==entered and row.op!=trade.open_rate
+                        and not facts._paper_fill_uses_executable_quote(trade)):
                     return None
                 next_state=self._step(bot,trade,symbol,state,row,meta['tick'],buffer,supp is not None,now)
                 if next_state is None:
