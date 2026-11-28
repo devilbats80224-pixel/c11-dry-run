@@ -10,7 +10,7 @@ from ccxt import BaseError
 from freqtrade.persistence import Trade
 
 from bridge_protocol import Refused, need
-from entry_verdict_receipt import mark_primary, unavailable_order_fact
+from entry_verdict_receipt import ADMISSION, ORDER_FACT, mark_primary, unavailable_order_fact
 from campaign_journal import CampaignJournal
 from causal_bars import CausalBars, FIVE, HOUR, MINUTE, QUARTER
 from c11_native_rules import EntryFacts, PositionFacts
@@ -76,6 +76,12 @@ class StandalonePolicy:
     def primary_inputs(self, bot, pair, candidate):
         now = time.time_ns() // 1_000_000
         end = now // QUARTER * QUARTER
+        trace = ADMISSION.get()
+        if (ORDER_FACT.get() is not None and trace is not None and trace['pair'] == pair
+                and trace['end'] is not None and trace['end'] != end):
+            # The boundary may move between the runner check and this read.
+            # Do not let that old order attempt mutate this interval's input.
+            return unavailable_order_fact('ENTRY_CACHED_SIGNAL_NOT_CURRENT')
         handoff=getattr(bot,'_c11_native_primary_handoff',None)
         late=now>=end+MINUTE
         if late and (type(handoff) is not NativePrimaryHandoff or bot.config.get('dry_run') is not True

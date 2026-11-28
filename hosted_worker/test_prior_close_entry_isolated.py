@@ -4,7 +4,7 @@ from types import SimpleNamespace as N
 from unittest.mock import patch
 
 from compiled_candidate_factory import OriginalPlan
-from entry_verdict_receipt import ADMISSION, unavailable_order_fact
+from entry_verdict_receipt import ADMISSION, ORDER_FACT, unavailable_order_fact
 from c11_native_paper_runner import C11NativePaperRunner
 
 Q = 900_000
@@ -52,6 +52,20 @@ def probe():
     assert task.tf == "1m" and scope.end == E and scope.generation == row.generation
     try_entry(E)
     assert reads == [E], "CURRENT_CLOSE_ORDER_RECHECK_MUST_REMAIN_AVAILABLE"
+    from standalone_policy import StandalonePolicy
+    active_trace = {"pair": PAIR, "end": E - Q, "reason": None, "attempted": True}
+    context = ADMISSION.set(active_trace)
+    denied = [None]
+    fact = ORDER_FACT.set(denied)
+    try:
+        with patch("time.time_ns", return_value=(E + 1) * 1_000_000):
+            with patch("standalone_policy.native_primary_read") as native:
+                assert StandalonePolicy.primary_inputs(N(), bot, PAIR, row) is None
+                native.assert_not_called()
+        assert denied == ["ENTRY_CACHED_SIGNAL_NOT_CURRENT"]
+    finally:
+        ORDER_FACT.reset(fact)
+        ADMISSION.reset(context)
     print("C11_PRIOR_SIGNAL_ISOLATED_CURRENT_CLOSE_RETURNS_TO_ORIGINAL_OWNER")
 
 if __name__ == "__main__":
