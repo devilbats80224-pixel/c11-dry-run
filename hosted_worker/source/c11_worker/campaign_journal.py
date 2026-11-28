@@ -258,9 +258,60 @@ class CampaignJournal(EntryJournal):
         )
         return any(self.native_entry(trade, reference, quantity) for reference, quantity in rows)
 
+    def recover_exact_paper_buy(self, trades):
+        # A durable reservation alone is never an order identity. Only a
+        # locally witnessed native ID written before Trade.commit can heal it.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            rows=self.db.execute(
+                "SELECT i.pair,i.end_ms,i.qty,p.reference,p.qty,p.signal_price,p.observed_ask,"
+                "p.fill_price,p.stop,p.created_ms,c.close_ms "
+                "FROM intents i LEFT JOIN c11_paper_buy_precommit p "
+                "ON i.pair=p.pair AND i.end_ms=p.end_ms "
+                "LEFT JOIN c11_slot_claim c ON i.pair=c.pair AND i.end_ms=c.entry_ms "
+                "WHERE i.kind='entry' AND i.ref IS NULL AND c.pair IS NOT NULL"
+            ).fetchall()
+            if len(rows)!=1:
+                return False
+            pair,end,qty,ref,prepared_qty,signal,ask,price,stop,created,closed=rows[0]
+            if not ref or qty!=prepared_qty or closed is not None:
+                return False
+            matches=[(trade,order) for trade in trades for order in trade.orders if order.order_id==ref]
+            if len(matches)!=1:
+                return False
+            trade,order=matches[0]
+            nw5=self.db.execute('SELECT 1 FROM c11_nw5_entry WHERE pair=? AND entry_ms=?',(pair,end)).fetchone()
+            sweep=self.db.execute('SELECT 1 FROM c11_supplement WHERE pair=? AND entry_ms=?',(pair,end)).fetchone()
+            if nw5 and sweep:
+                return False
+            tag='c11_nw5' if nw5 else 'c11_supplement' if sweep else 'c11_primary'
+            if (not trade.is_open or trade.is_short is not False or trade.leverage!=5 or trade.pair!=pair
+                    or trade.enter_tag!=tag or len(trade.orders)!=1 or trade.amount!=qty
+                    or trade.open_rate!=price or trade.initial_stop_loss!=stop or trade.stop_loss!=stop
+                    or order.ft_pair!=pair or order.ft_order_side!='buy' or order.order_type!='market'
+                    or order.status!='closed' or order.ft_is_open or order.safe_filled!=qty
+                    or order.average!=price or not ref.startswith(f'dry_run_buy_{pair}_')
+                    or order.order_filled_utc is None or order.order_date_utc is None):
+                return False
+            order_ms=int(order.order_date_utc.timestamp()*1000)
+            filled_ms=int(order.order_filled_utc.timestamp()*1000)
+            if order_ms!=created or filled_ms<created or created<end:
+                return False
+            if self.db.execute("UPDATE intents SET ref=? WHERE kind='entry' AND pair=? "
+                               "AND end_ms=? AND qty=? AND ref IS NULL",
+                               (ref,pair,end,qty)).rowcount!=1:
+                raise sqlite3.IntegrityError('C11_PAPER_RESTART_RECEIPT_CONFLICT')
+            self.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
+                            (pair,end,ref,signal,ask,price,filled_ms))
+            self.db.execute('DELETE FROM c11_paper_buy_precommit WHERE pair=? AND end_ms=? AND reference=?',
+                            (pair,end,ref))
+            return True
+
     def reconcile(self, trades):
         """Recover only acknowledged order identities; ambiguous orders freeze entry."""
         self.ready = False
+        if self.db.execute("SELECT 1 FROM c11_paper_buy_precommit LIMIT 1").fetchone():
+            self.recover_exact_paper_buy(trades)
         native_by_order = {}
         for trade in trades:
             for order in trade.orders:

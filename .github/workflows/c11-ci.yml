@@ -166,6 +166,11 @@ jobs:
         env:
           REPLAY_CASE: ${{ matrix.case }}
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
+      - name: Prove restart handling for a durable simulated fill before acknowledgement
+        if: ${{ matrix.case == 'warm' }}
+        env:
+          C11_CI_DURABLE_FILL_RESTART: 'yes'
+        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
     needs: [build-image, hosted-case]

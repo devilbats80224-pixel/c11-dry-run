@@ -2,6 +2,8 @@
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+import os
+import sqlite3
 from unittest.mock import patch
 
 from causal_bars import ClosedBar, HOUR, MINUTE
@@ -9,6 +11,31 @@ from entry_verdict_receipt import ADMISSION
 from atr_component import ceil_tick
 from paper_lifecycle_receipts import require_local_lifecycle
 from paper_lifecycle_tape import known_positive_inputs
+
+
+class SimulatedInterruption(BaseException):
+    """Disposable fixture only; bypass ordinary failed-order cleanup."""
+
+
+def durable_interruption(policy, pair, end):
+    """Check SQLite from new connections, then stop without any cleanup."""
+    ledger = Path('/c11-paper/trades.c11.paper.sqlite')
+    journal_path = Path(policy.slots.db.execute('PRAGMA database_list').fetchone()[2]).resolve()
+    assert journal_path == Path('/c11-paper/intents.sqlite')
+    with sqlite3.connect(ledger.as_uri()+'?mode=ro', uri=True) as db:
+        db.execute('PRAGMA query_only=ON')
+        rows=db.execute(
+            "SELECT o.status,o.filled,o.average,t.open_rate,t.initial_stop_loss "
+            "FROM orders o JOIN trades t ON t.id=o.ft_trade_id "
+            "WHERE t.pair=? AND o.ft_order_side='buy'", (pair,)).fetchall()
+    assert len(rows)==1 and rows[0][0]=='closed' and rows[0][1]>0 and (
+        0<rows[0][4]<rows[0][2]==rows[0][3]), 'C11_CRASH_NATIVE_FILL_NOT_DURABLE'
+    with sqlite3.connect(journal_path.as_uri()+'?mode=ro', uri=True) as db:
+        pending=db.execute("SELECT ref FROM intents WHERE kind='entry' AND pair=? AND end_ms=?",
+                           (pair,end)).fetchone()
+        assert pending==(None,), 'C11_CRASH_RECEIPT_ALREADY_ACKNOWLEDGED'
+    print('C11_CRASH_DURABLE_NATIVE_FILL_BEFORE_ACK',flush=True)
+    os._exit(97)
 
 
 def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
@@ -130,6 +157,16 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             activate_fill[0]=True
             try:
                 try:
+                    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes':
+                        with patch.object(bot.entry_journal,'acknowledge_paper_buy',
+                                          side_effect=SimulatedInterruption):
+                            try:
+                                bot.create_trade(pair)
+                            except SimulatedInterruption:
+                                pass
+                            else:
+                                raise AssertionError('C11_CRASH_DID_NOT_REACH_ACK_BOUNDARY')
+                        durable_interruption(policy,pair,end)
                     assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
                 except KeyError as exc:
                     # This isolated fixture has no user records or secrets.

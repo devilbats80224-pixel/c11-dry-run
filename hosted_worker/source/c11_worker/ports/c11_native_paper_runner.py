@@ -1,6 +1,7 @@
 """Native pre-order and pre-exit integration. No production approval is installed."""
 from contextlib import nullcontext
 from dataclasses import replace
+import math
 import sqlite3
 import time
 
@@ -24,6 +25,33 @@ class EntryJournal:
             pair TEXT NOT NULL, end_ms INTEGER NOT NULL, reference TEXT NOT NULL UNIQUE,
             signal_price REAL NOT NULL, observed_ask REAL NOT NULL, fill_price REAL NOT NULL,
             filled_ms INTEGER NOT NULL, PRIMARY KEY(pair,end_ms))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS c11_paper_buy_precommit (
+            pair TEXT NOT NULL, end_ms INTEGER NOT NULL, reference TEXT NOT NULL UNIQUE,
+            qty REAL NOT NULL, signal_price REAL NOT NULL, observed_ask REAL NOT NULL,
+            fill_price REAL NOT NULL, stop REAL NOT NULL, created_ms INTEGER NOT NULL,
+            PRIMARY KEY(pair,end_ms))""")
+
+    def prepare_paper_buy(self, pair, plan, clock, depth, order):
+        ref=order.get('id')
+        created=order.get('timestamp')
+        values=(plan.quantity,clock.signal_close,depth.asks[0][0],plan.price,plan.stop)
+        if (type(ref) is not str or not ref.startswith(f'dry_run_buy_{pair}_')
+                or order.get('symbol')!=pair or order.get('type')!='market'
+                or order.get('side')!='buy' or order.get('status')!='closed'
+                or order.get('filled')!=plan.quantity or order.get('remaining')!=0
+                or order.get('average')!=plan.price or type(created) is not int
+                or not plan.decision_ms<=depth.received_ms<=created<depth.expires_ms
+                or not all(math.isfinite(x) and x>0 for x in values)):
+            raise OperationalException('C11_PAPER_NATIVE_PRECOMMIT_INVALID')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if self.db.execute("SELECT 1 FROM intents WHERE kind='entry' AND pair=? "
+                               "AND end_ms=? AND qty=? AND ref IS NULL",
+                               (pair,plan.decision_ms,plan.quantity)).fetchone() is None:
+                raise OperationalException('C11_PAPER_NATIVE_PRECOMMIT_NOT_RESERVED')
+            self.db.execute('INSERT INTO c11_paper_buy_precommit VALUES (?,?,?,?,?,?,?,?,?)',
+                            (pair,plan.decision_ms,ref,*values,created))
+
 
     def reserve(self, kind, pair, end_ms, quantity):
         with self.db:
@@ -53,6 +81,7 @@ class EntryJournal:
         if filled < plan.decision_ms:
             raise OperationalException('C11_PAPER_ENTRY_FILL_CLOCK_INVALID')
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
             row = self.db.execute("UPDATE intents SET ref=? WHERE kind='entry' "
                                   "AND pair=? AND end_ms=? AND qty=? AND ref IS NULL",
                                   (order.order_id,pair,plan.decision_ms,plan.quantity))
@@ -61,6 +90,9 @@ class EntryJournal:
             self.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
                             (pair,plan.decision_ms,order.order_id,clock.signal_close,
                              depth.asks[0][0],fill_price,filled))
+            if self.db.execute('DELETE FROM c11_paper_buy_precommit WHERE pair=? AND end_ms=? AND reference=?',
+                               (pair,plan.decision_ms,order.order_id)).rowcount!=1:
+                raise OperationalException('C11_PAPER_NATIVE_PRECOMMIT_NOT_MATCHED')
 
     def paper_buy_receipt(self, pair, end, ref):
         return self.db.execute('SELECT signal_price,observed_ask,fill_price,filled_ms '
@@ -204,7 +236,9 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
             price = plan.price
         self.strategy.entry_plan = plan
         try:
-            context = exchange.observed_paper_buy(pair,plan.quantity,plan.price,depth) if depth else nullcontext()
+            context = (exchange.observed_paper_buy(pair,plan.quantity,plan.price,depth,
+                       witness=lambda order: self.entry_journal.prepare_paper_buy(pair,plan,clock,depth,order))
+                       if depth else nullcontext())
             with context as guard:
                 if not self.entry_journal.reserve('entry', pair, plan.decision_ms, plan.quantity):
                     return denied('ENTRY_RESERVATION_REFUSED')

@@ -28,12 +28,12 @@ class C11PaperExchange(Binance):
         return original_bootstrap_client(client,sync)
 
     @contextmanager
-    def observed_paper_buy(self, pair, quantity, rate, depth):
+    def observed_paper_buy(self, pair, quantity, rate, depth, *, witness=None):
         from native_protection import PaperBuyDepth
         if (self._config.get('dry_run') is not True or type(depth) is not PaperBuyDepth or depth.pair != pair
                 or getattr(self, '_observed_paper_buy', None) is not None):
             raise PaperEntryQuoteRefused('C11_PAPER_BUY_SCOPE_UNAVAILABLE')
-        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth, started=False, filling=False)
+        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth, started=False, filling=False, witness=witness)
         self._observed_paper_buy = state
         try:
             yield state
@@ -57,9 +57,14 @@ class C11PaperExchange(Binance):
             amount = state['quantity']
             state['started'] = state['filling'] = True
         try:
-            return super().create_order(pair=pair, ordertype=ordertype, side=side, amount=amount,
-                                        rate=rate, leverage=leverage, time_in_force=time_in_force,
-                                        reduceOnly=reduceOnly, initial_order=initial_order)
+            order=super().create_order(pair=pair, ordertype=ordertype, side=side, amount=amount,
+                                       rate=rate, leverage=leverage, time_in_force=time_in_force,
+                                       reduceOnly=reduceOnly, initial_order=initial_order)
+            if state is not None and state['witness'] is not None:
+                # Freqtrade has not yet persisted the Trade/Order. Save the
+                # exact native ID, never search by a coincident timestamp.
+                state['witness'](order)
+            return order
         finally:
             if state is not None:
                 state['filling'] = False
