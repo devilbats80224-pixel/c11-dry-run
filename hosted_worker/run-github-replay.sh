@@ -251,6 +251,7 @@ PYFAIL
     fi
     if [ "$divergent_fallback" = yes ]; then
       grep -Fx C11_DIVERGENT_FALLBACK_DID_NOT_BLOCK_ORIGINAL_DECISION "$out/warm-runtime.log"
+      grep -Fx C11_ORIGINAL_TERMINAL_ANALYSIS_CACHED_FROM_VERIFIED_MINUTES "$out/warm-runtime.log"
     fi
     if [ "$missing" = yes ]; then
       python3 -I -B "$d/check_entry_verdict_receipts.py" "$out/warm-runtime.log" || return 1

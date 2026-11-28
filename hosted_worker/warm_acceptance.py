@@ -907,6 +907,14 @@ def main(outer):
             assert len(actual)==1 and actual[0].close==source_close
             assert all(float(new)!=source_close for _,_,new in divergent_fallback)
             print('C11_DIVERGENT_FALLBACK_DID_NOT_BLOCK_ORIGINAL_DECISION',flush=True)
+            # A callback receipt alone is not a completed native cache handoff.
+            # Inspect the exact downstream Freqtrade cache used by create_trade.
+            analyzed,_=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')
+            assert not analyzed.empty and int(analyzed.iloc[-1]['date'].timestamp()*1000)==E-QUARTER, (
+                'C11_ORIGINAL_TERMINAL_ANALYSIS_NOT_CACHED_AFTER_DIVERGENCE')
+            assert float(analyzed.iloc[-1]['close'])==source_close, (
+                'C11_ORIGINAL_TERMINAL_ANALYSIS_NOT_CACHED_AFTER_DIVERGENCE')
+            print('C11_ORIGINAL_TERMINAL_ANALYSIS_CACHED_FROM_VERIFIED_MINUTES',flush=True)
         if missing_analysis_case:
             lane=w.freqtrade.strategy._c11_native_entry_owner
             early=clock[0]-E+1
