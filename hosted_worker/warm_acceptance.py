@@ -62,7 +62,12 @@ assert Path(FreqtradeBot.__init__.__code__.co_filename).is_relative_to('/freqtra
 assert Path(C11PaperExchange.__init__.__code__.co_filename).is_relative_to('/opt/c11_worker')
 assert pins.OWNED_SCHEDULER_FACTORY is pins.OWNED_SCHEDULER_EXPECTED_SEAL is None
 assert not any(Path(p).exists() for p in ('/oi20-provider-secret','/oi20-docker-publication','/run/openmarket-credential'))
-assert not list(ROOT.iterdir())
+if os.environ.get('C11_CI_PAPER_CRASH_PHASE')=='recover':
+    assert os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes' and paper_lifecycle_case
+    assert Path(__file__).resolve()==Path('/proof/warm_acceptance.py') and (ROOT/'trades.c11.paper.sqlite').is_file(), (
+        'C11_CRASH_EXPECTED_DISPOSABLE_LEDGER_MISSING')
+else:
+    assert not list(ROOT.iterdir()), 'C11_CRASH_FIXTURE_EXPECTED_EMPTY_LEDGER'
 os.umask(0o077)
 events=[]
 def reject_wire(*args,**kwargs):
@@ -1107,7 +1112,8 @@ def clock_scope():
 
 def recover_paper_after_process_exit(outer):
     """New process, reacquired paper lock, actual native Worker and exit."""
-    from datetime import timezone
+    from campaign_journal import CampaignJournal
+    from tempfile import TemporaryDirectory
     from freqtrade.enums import ExitCheckTuple, ExitType
     from freqtrade.persistence import Order
     from freqtrade.persistence import trade_model
@@ -1121,6 +1127,13 @@ def recover_paper_after_process_exit(outer):
     cfg=config_for(1000.0,[PAIR])
     ledger=ROOT/'trades.c11.paper.sqlite'
     policy=build_policy(ROOT)
+    assert not policy.slots.recover_exact_paper_buy([]), 'C11_CRASH_RECOVERED_WITHOUT_DURABLE_FILL'
+    stage=TemporaryDirectory(prefix='paper-negative-')
+    negative_path=Path(stage.name)/'intents.sqlite'
+    with sqlite3.connect(negative_path) as copy:
+        policy.slots.db.backup(copy)
+        assert copy.execute("UPDATE c11_paper_buy_precommit SET reference='dry_run_buy_unrelated'").rowcount==1
+    negative=CampaignJournal(negative_path)
     count=lambda side: Trade.session.query(Order).filter_by(ft_order_side=side).count()
     clock[0]=E+90_000
 
@@ -1143,6 +1156,10 @@ def recover_paper_after_process_exit(outer):
             bot=w.freqtrade
             trade,=Trade.get_open_trades()
             assert bot.native_paper_exchange() and trade.pair==PAIR and count('buy')==1
+            assert not negative.reconcile([trade]) and not negative.owns(trade), (
+                'C11_CRASH_MISMATCHED_REFERENCE_RECOVERED')
+            negative.db.close()
+            stage.cleanup()
             assert bot.entry_journal.ready and bot.entry_journal.owns(trade), (
                 'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED')
             receipt=bot.entry_journal.paper_buy_receipt(PAIR,E,trade.orders[0].order_id)
