@@ -22,6 +22,11 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     bot = worker.freqtrade
     assert isinstance(bot, FreqtradeBot) and bot.native_paper_exchange()
     assert not Trade.get_trades().all(), 'C11_LIFECYCLE_MUST_START_WITH_EMPTY_PAPER_LEDGER'
+    initial_clock=clock[0]
+    # Start after acquisition and deliberately inside the fill minute.
+    clock[0]=max(initial_clock,end+1_000)
+    assert end < clock[0] < end+MINUTE, (
+        'C11_LIFECYCLE_NO_ROOM_FOR_DELAYED_FILL',initial_clock-end)
     exchange=bot.exchange
     market=exchange.markets[pair]
     symbol=market['id']
@@ -63,6 +68,10 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         overrides.enter_context(patch.dict(market['precision'],{'price':tick}))
         overrides.enter_context(patch.dict(exchange._leverage_tiers,{pair:[tier]}))
         overrides.enter_context(patch.object(ft_mod,'datetime',Clock))
+        from freqtrade.exchange import exchange as ft_exchange
+        from freqtrade.persistence import trade_model
+        overrides.enter_context(patch.object(ft_exchange,'dt_now',Clock.now))
+        overrides.enter_context(patch.object(trade_model,'dt_now',Clock.now))
         overrides.enter_context(patch.object(exchange,'get_funding_fees',return_value=0.))
         overrides.enter_context(patch.object(policy.facts.features,'read',
                                                 side_effect=lambda _bot,_pair,close,**_: dict(attrs,E=close)))
@@ -144,6 +153,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         assert stop==ceil_tick(trade.open_rate*.94,tick), (
             'C11_LIFECYCLE_NATIVE_STOP_WRONG_ANCHOR',stop,trade.open_rate,price,tick)
         fill_ms=int(trade.orders[0].order_filled_utc.timestamp()*1000)
+        print('C11_LIFECYCLE_CLOCK_OFFSETS',initial_clock-end,clock[0]-end,fill_ms-end,flush=True)
         assert end < fill_ms < end+MINUTE, ('C11_LIFECYCLE_EXPECTED_INTRAMINUTE_FILL',fill_ms-end)
         # This bar touched the stop before the fill; whole-minute OHLC alone
         # cannot timestamp that touch. A complete later bar is benign.

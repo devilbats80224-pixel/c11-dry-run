@@ -218,6 +218,9 @@ if errors:
     depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
     if depth:
         print(depth[-1])
+    clock=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_CLOCK_OFFSETS(?: -?[0-9]{1,16}){3}',row)]
+    if clock:
+        print(clock[-1])
     numbers=re.compile(r'^AssertionError: \((?:.C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH.), \[\((?:[0-9, ]{0,40})\)\]\)$')
     for row in rows:
         if numbers.fullmatch(row):
