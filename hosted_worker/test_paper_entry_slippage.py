@@ -93,7 +93,56 @@ def test_short_first_book_expands_and_does_not_block_buy(clock):
     print('C11_FIRST_DEPTH_SHORT_RETRIES_LARGER_BOOK_AND_WALKS')
 
 
+def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
+    from json import loads
+    from pathlib import Path
+    from freqtrade.exchange import Exchange
+    from c11_native_rules import EntryFacts, archived_buffered_liquidation, paper_entry
+    from c11_native_paper_runner import plan_paper_market_buy
+
+    pair='O/USDT:USDT'
+    E=1795894200000
+    # Deterministic replay of public close/turnover and market precision.
+    # The fixed isolated wallet is a CI input, not a user account recording.
+    fixture=Path('/freqtrade/freqtrade/exchange/binance_leverage_tiers.json')
+    tiers=tuple(Exchange.parse_leverage_tier(None,t) for t in loads(fixture.read_bytes())[pair])
+    assert tiers and all('info' not in t and 'maintAmt' in t for t in tiers)
+    meta=dict(lot=1.,tick=.0001,minqty=1.,maxqty=200000.,minnotional=5.,maxcost=float('inf'))
+    facts=EntryFacts(pair,'OUSDT',E,.9229,1000.,1000.,1443975.0762,46502645.5493,
+                     meta,tiers,(),False,False,True)
+    slots=N(allow=lambda *_:True)
+    try:
+        indicative=paper_entry(facts,slots=slots,buffered_liquidation=archived_buffered_liquidation)
+    except KeyError as exc:
+        if exc.args==('info',):
+            raise AssertionError('C11_OUSDT_NATIVE_TIER_REPRESENTATION_REJECTED',
+                                 'expected normalized maintAmt', 'consumer required discarded info') from exc
+        raise
+    assert indicative is not None and indicative.quantity==1719 and indicative.stop==.8676
+    at=dict(price=facts.price,meta=meta)
+    native=archived_buffered_liquidation(N(**at,tiers=tiers),1719,indicative.stake)
+    original=tuple(loads(fixture.read_bytes())[pair])
+    assert archived_buffered_liquidation(N(**at,tiers=original),1719,indicative.stake)==native
+    for bad, reason in (
+        (dict(tiers[0],maintAmt=None),'MAINTENANCE_TIER_UNKNOWN'),
+        (dict(tiers[0],info={'cum':1}),'MAINTENANCE_TIER_REPRESENTATION_CONFLICT'),
+    ):
+        try:
+            archived_buffered_liquidation(N(**at,tiers=(bad,*tiers[1:])),1719,indicative.stake)
+        except ValueError as exc:
+            assert exc.args==(reason,)
+        else:
+            raise AssertionError('C11_OUSDT_MISSING_OR_CONFLICTING_TIER_ACCEPTED')
+
+    depth=PaperBuyDepth(pair,((.9230,10.),(.9234,10000.)),E+12000,E+14000)
+    plan=plan_paper_market_buy(N(price_to_precision=lambda _,v:round(v,4)),pair,facts,slots,
+                               archived_buffered_liquidation,depth,indicative.quantity)
+    assert plan is not None and 0<plan.quantity<=indicative.quantity and plan.price>.9229
+    print('C11_OUSDT_NATIVE_NORMALIZED_TIER_REACHES_PAPER_ORDER_PLAN')
+
+
 if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
     test_short_first_book_expands_and_does_not_block_buy(clock)
     test_native_simulator_uses_one_fresh_snapshot(clock)
+    test_native_normalized_ousdt_tiers_reach_paper_order_plan()

@@ -1175,7 +1175,7 @@ def recover_paper_after_process_exit(outer):
             market=bot.exchange.markets[PAIR]
             market['precision']['price']=.000001
             tier=dict(minNotional=0,maxNotional=1000000,maintenanceMarginRate=.005,
-                      maxLeverage=20,maintAmt=0.,info={'cum':0})
+                      maxLeverage=20,maintAmt=0.)
             book=dict(symbol=PAIR,timestamp=clock[0],bids=[[mark,100000.]],asks=[[mark*1.0001,100000.]])
             with patch.dict(bot.exchange._leverage_tiers,{PAIR:[tier]}), \
                     patch.object(Exchange,'fetch_l2_order_book',return_value=book), \

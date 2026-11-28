@@ -213,21 +213,31 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         if enter_tag=='c11_supplement' and (self.entry_journal.pending_sweep is None or open_trades):
             return denied('ENTRY_SUPPLEMENT_NOT_AVAILABLE')
         depth = None
+        stage = 'ENTRY_PLAN_REFERENCE_ERROR'
         try:
             if native_market:
                 from native_protection import paper_buy_depth_for
                 indicative = paper_entry(facts,slots=self.slots,buffered_liquidation=self.buffered_liquidation)
                 if indicative is None:
                     return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
+                stage = 'ENTRY_PLAN_DEPTH_ERROR'
                 depth = paper_buy_depth_for(exchange,pair,clock.valid_until_ms,indicative.quantity)
                 if depth is None:
                     return denied('ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
+                stage = 'ENTRY_PLAN_EXECUTION_ERROR'
                 plan = plan_paper_market_buy(exchange,pair,facts,self.slots,
                     self.buffered_liquidation,depth,indicative.quantity)
             else:
                 plan = paper_entry(facts, slots=self.slots, buffered_liquidation=self.buffered_liquidation)
-        except (ValueError, ArithmeticError, TypeError, KeyError, AssertionError):
-            return denied('ENTRY_PLAN_ERROR')
+        except (ValueError, ArithmeticError, TypeError, KeyError, AssertionError) as exc:
+            # Expose only reviewed reason codes; native exceptions can
+            # include requests or other fields unsuitable for diagnostics.
+            known={
+              ('MAINTENANCE_TIER_UNKNOWN',):'ENTRY_PLAN_MAINTENANCE_TIER_UNKNOWN',
+              ('MAINTENANCE_TIER_REPRESENTATION_CONFLICT',):'ENTRY_PLAN_MAINTENANCE_TIER_CONFLICT',
+            }
+            return denied(known.get(exc.args,stage) if type(exc) is ValueError and len(exc.args)==1
+                          and type(exc.args[0]) is str else stage)
         if plan is None:
             return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
         if depth is not None:
