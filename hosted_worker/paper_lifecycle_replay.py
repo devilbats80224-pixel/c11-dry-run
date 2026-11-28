@@ -89,13 +89,19 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         market_depth={'timestamp':clock[0], 'symbol':pair,
                       'asks':[[ask,.001],[ask+.005,100000.]], 'bids':[[price,100000.]]}
         from freqtrade.exchange import Exchange
+        requested=[]
+        def depth_receipt(request_pair, limit):
+            assert request_pair==pair
+            requested.append(limit)
+            return {**market_depth, 'asks':market_depth['asks'][:1]} if limit==20 else market_depth
         with patch.object(exchange._api,'fapiPublicGetTickerBookTicker',side_effect=lambda *_:snapshot()), \
-                patch.object(Exchange,'fetch_l2_order_book',return_value=market_depth):
+                patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt):
             activate_fill[0]=True
             try:
                 assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
             finally:
                 activate_fill[0]=False
+        assert requested == [20,50], ('C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',requested)
         trade,=Trade.get_open_trades()
         assert trade.open_rate > ask > price, ('C11_PAPER_MARKET_ORDER_DID_NOT_WALK_LEVELS',trade.open_rate,ask,price)
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'

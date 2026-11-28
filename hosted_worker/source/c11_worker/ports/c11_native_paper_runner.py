@@ -68,7 +68,7 @@ class EntryJournal:
                                (pair,end,ref)).fetchone()
 
 
-def plan_paper_market_buy(exchange, pair, facts, slots, buffered_liquidation, depth):
+def plan_paper_market_buy(exchange, pair, facts, slots, buffered_liquidation, depth, quantity_cap):
     # Use current depth, not the historical candle or an earlier best quote.
     # Size conservatively against the most expensive ask needed by the
     # provisional order, then simulate its smaller risk-checked size.
@@ -76,14 +76,14 @@ def plan_paper_market_buy(exchange, pair, facts, slots, buffered_liquidation, de
     proposed = paper_entry(base,slots=slots,buffered_liquidation=buffered_liquidation)
     if proposed is None:
         return None
-    cost = depth.market_cost(proposed.quantity)
+    cost = depth.market_cost(min(proposed.quantity,quantity_cap))
     if cost is None:
         return None
     basis = replace(facts, price=cost[1])
     limited = paper_entry(basis,slots=slots,buffered_liquidation=buffered_liquidation)
     if limited is None:
         return None
-    quantity = min(limited.quantity, proposed.quantity)
+    quantity = min(limited.quantity, proposed.quantity, quantity_cap)
     cost = depth.market_cost(quantity)
     if cost is None:
         return None
@@ -184,11 +184,15 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         depth = None
         try:
             if snapshot is not None:
-                from native_protection import paper_buy_depth
-                depth = paper_buy_depth(exchange,pair,features['valid_until_ms'])
+                from native_protection import paper_buy_depth_for
+                indicative = paper_entry(facts,slots=self.slots,buffered_liquidation=self.buffered_liquidation)
+                if indicative is None:
+                    return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
+                depth = paper_buy_depth_for(exchange,pair,features['valid_until_ms'],indicative.quantity)
                 if depth is None:
-                    return denied('ENTRY_PAPER_ASK_NOT_EXECUTABLE')
-                plan = plan_paper_market_buy(exchange,pair,facts,self.slots,self.buffered_liquidation,depth)
+                    return denied('ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
+                plan = plan_paper_market_buy(exchange,pair,facts,self.slots,
+                    self.buffered_liquidation,depth,indicative.quantity)
             else:
                 plan = paper_entry(facts, slots=self.slots, buffered_liquidation=self.buffered_liquidation)
         except (ValueError, ArithmeticError, TypeError, KeyError, AssertionError):

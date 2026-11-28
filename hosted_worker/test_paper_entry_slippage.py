@@ -5,7 +5,7 @@ from unittest.mock import patch
 from entry_verdict_receipt import ORDER_FACT
 from runtime_facts import EntryClock, NativeEvidence
 from c11_paper_exchange import C11PaperExchange, PaperEntryQuoteRefused
-from native_protection import PaperBuyDepth
+from native_protection import PaperBuyDepth, paper_buy_depth_for
 
 E = 1795885200000
 PAIR = 'SYNTHETIC/USDT:USDT'
@@ -83,5 +83,23 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
     assert len(ex._dry_run_open_orders) == 1
     print('C11_FT_NATIVE_SIMULATED_ORDER_WALKS_VERIFIED_DEPTH')
 
+
+def test_short_first_book_expands_and_does_not_block_buy(clock):
+    ask=clock.snapshot
+    calls=[]
+    def book(pair,limit):
+        assert pair==PAIR
+        calls.append(limit)
+        return {'symbol':PAIR,'timestamp':ask.received_ms,'asks':
+                [[ask.price,2.]] if limit==20 else [[ask.price,2.],[ask.price+.25,4.]]}
+    with patch('time.time_ns',return_value=ask.received_ms*1_000_000):
+        current=paper_buy_depth_for(N(fetch_l2_order_book=book),PAIR,ask.expires_ms,4.)
+        assert calls==[20,50] and current is not None and current.market_cost(4.)==(
+            ask.price+.125,ask.price+.25), ('C11_SHORT_SHALLOW_BOOK_DID_NOT_EXPAND',calls)
+    print('C11_FIRST_DEPTH_SHORT_RETRIES_LARGER_BOOK_AND_WALKS')
+
+
 if __name__ == '__main__':
-    test_native_simulator_uses_one_fresh_snapshot(test_entry_reference_and_ask_may_differ())
+    clock=test_entry_reference_and_ask_may_differ()
+    test_short_first_book_expands_and_does_not_block_buy(clock)
+    test_native_simulator_uses_one_fresh_snapshot(clock)

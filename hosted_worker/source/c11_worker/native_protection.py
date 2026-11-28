@@ -130,11 +130,11 @@ class PaperBuyDepth:
         return None
 
 
-def paper_buy_depth(exchange, pair, valid_until):
+def paper_buy_depth(exchange, pair, valid_until, limit):
     start = wall_ms()
     if start >= valid_until:
         return None
-    book = exchange.fetch_l2_order_book(pair, 20)
+    book = exchange.fetch_l2_order_book(pair, limit)
     now = wall_ms()
     if not isinstance(book,dict) or not start <= now < valid_until or book.get('symbol') != pair:
         return None
@@ -157,6 +157,21 @@ def paper_buy_depth(exchange, pair, valid_until):
     except (KeyError, IndexError, ValueError, TypeError, OverflowError):
         return None
     return PaperBuyDepth(pair,tuple(levels),now,expires) if levels else None
+
+
+def paper_buy_depth_for(exchange, pair, valid_until, quantity):
+    from weight_catalog import LEGAL_DEPTH
+    # Begin with normal native Freqtrade depth; request larger supported
+    # ranges only when the preceding snapshot actually could not cover size.
+    # Each response replaces, never combines with an unrelated prior book.
+    for limit in sorted(n for n in LEGAL_DEPTH if n >= 20):
+        depth = paper_buy_depth(exchange,pair,valid_until,limit)
+        if depth is None:
+            return None
+        if depth.market_cost(quantity) is not None:
+            return depth
+    return None
+
 
 
 class FeatureSpan:
