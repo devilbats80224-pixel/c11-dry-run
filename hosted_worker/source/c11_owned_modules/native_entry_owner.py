@@ -35,16 +35,19 @@ class NativeEntryAdviceMixin:
             else:self.process_only_new_candles=prior
             lane.reset_revisit_frame()
 
-    def advise_indicators(self,dataframe,metadata):
+    def _analyze_ticker_internal(self,dataframe,metadata):
         lane=getattr(self,'_c11_native_entry_owner',None)
         if lane is not None:
             exact=lane.take_revisit_frame(dataframe,metadata)
             if exact is not None:
-                # Save exact original input + original indicator method. If the
-                # publisher refuses after preparation, native advice restores it.
-                lane.fallback_frame=(dataframe.copy(deep=True), super().advise_indicators)
+                # Give the original validator the same authenticated frame as
+                # original advice. A stale direct 15m close is not the
+                # baseline for this isolated, committed 1m-derived revisit.
+                # DataProvider's raw frame and the original validator are
+                # unchanged. Losing authority preserves the no-primary path.
+                lane.fallback_frame=(dataframe.copy(deep=True),super().advise_indicators)
                 dataframe=exact
-        return super().advise_indicators(dataframe,metadata)
+        return super()._analyze_ticker_internal(dataframe,metadata)
 
     def advise_entry(self,dataframe,metadata):
         lane=getattr(self,'_c11_native_entry_owner',None)
