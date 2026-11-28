@@ -151,6 +151,7 @@ class BoundOwnerHistory:
                           else ColdPrefixAdmission({},run.wall))
         self.io=BoundForwarder(run.queue.limiter,run.wall,self.due_to_send)
         self.shared_minute=SharedHistoryForwarder(run.queue.limiter,run.wall,trace=retained_page_trace(diagnostic_sink))
+        self.tap.reviewed_gate=self.shared_minute.gate
         self.minute_admission=MinuteAdmissionLoop(
             self,self.shared_minute.lane)
         self.primary_admission=NativePrimaryLane(
