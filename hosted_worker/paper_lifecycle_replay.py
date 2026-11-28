@@ -70,8 +70,13 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         overrides.enter_context(patch.object(ft_mod,'datetime',Clock))
         from freqtrade.exchange import exchange as ft_exchange
         from freqtrade.persistence import trade_model
-        overrides.enter_context(patch.object(ft_exchange,'dt_now',Clock.now))
-        overrides.enter_context(patch.object(trade_model,'dt_now',Clock.now))
+        overrides.enter_context(patch.object(ft_exchange,'dt_now',lambda:Clock.now(timezone.utc)))
+        # Native market Dry Run does not return lastTradeTimestamp. Its ORM
+        # actually stamps a closed order via the imported dt_ts() fallback,
+        # not this module's dt_now alias. Keep the native stamping path.
+        original_dt_ts=trade_model.dt_ts
+        overrides.enter_context(patch.object(trade_model,'dt_ts',
+            lambda *a,**kw: original_dt_ts(*a,**kw) if a or kw else clock[0]))
         overrides.enter_context(patch.object(exchange,'get_funding_fees',return_value=0.))
         overrides.enter_context(patch.object(policy.facts.features,'read',
                                                 side_effect=lambda _bot,_pair,close,**_: dict(attrs,E=close)))
