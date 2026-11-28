@@ -7,7 +7,7 @@ from causal_exit_basis import CausalExitBasis
 from live_signal_evidence import owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
-from native_protection import FeatureSpan, archived_half_window, next_open, replay_early, wall_ms
+from native_protection import FeatureSpan, PaperAsk, archived_half_window, next_open, paper_buy_ask, replay_early, wall_ms
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,8 @@ class EntryClock:
     side_quantity: float
     valid_until_ms: int
     atr_entry_source_known: bool
+    signal_close: float
+    snapshot: PaperAsk
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,7 @@ class NativeEvidence:
         self.policy, self.market_meta = policy, market_meta
         self.features = FeatureSpan(policy.bars, policy.candles)
 
-    def entry_clock(self, bot, pair, end_ms):
+    def entry_clock(self, bot, pair, end_ms, valid_until_ms=None):
         if not bot.native_paper_exchange():
             return unavailable_order_fact('ENTRY_FACTS_NOT_PAPER')
         from primary_coverage_gate import NativePrimaryHandoff
@@ -56,16 +58,14 @@ class NativeEvidence:
         close = self.policy.bars.range(symbol, MINUTE, end_ms-MINUTE, end_ms, wall_ms())
         if not close:
             return unavailable_order_fact('ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE')
-        quote = next_open(bot.exchange._api, symbol, end_ms, 'buy')
-        # The frozen C11 entry price is the signal-bar close. A next-open that
-        # differs cannot stand in for that exact archived price.
+        valid = end_ms+MINUTE if valid_until_ms is None else valid_until_ms
+        quote = paper_buy_ask(bot.exchange._api, symbol, end_ms, valid)
         if quote is None:
             return unavailable_order_fact('ENTRY_FACTS_CLOCK_UNAVAILABLE')
-        if quote.price != close[-1].close:
-            return unavailable_order_fact('ENTRY_FACTS_CLOSED_OPEN_PRICE_MISMATCH')
         if feature['observed_at_ms'] > quote.received_ms:
             return unavailable_order_fact('ENTRY_FACTS_ATR_AFTER_QUOTE')
-        return EntryClock(pair, end_ms, quote.price, quote.side_quantity, quote.expires_ms, True)
+        return EntryClock(pair, end_ms, quote.price, quote.quantity, quote.expires_ms,
+                          True, close[-1].close, quote)
 
     def campaign_entry(self, trade):
         rows = self.policy.slots.db.execute(
@@ -80,9 +80,32 @@ class NativeEvidence:
             return None
         order = next(o for o in trade.orders if o.order_id == ref)
         filled = order.order_filled_utc
-        if filled is None or not end <= int(filled.timestamp()*1000) < end + MINUTE:
+        if filled is None:
+            return None
+        fill_ms = int(filled.timestamp()*1000)
+        if self._verified_paper_buy(trade,end,ref,fill_ms):
+            # Late-but-authorized decisions monitor risk from the actual
+            # simulated fill minute, not from before the position existed.
+            return fill_ms//MINUTE*MINUTE, qty
+        if not end <= fill_ms < end + MINUTE:
             return None
         return end, qty
+
+    def _verified_paper_buy(self,trade,end,ref,fill_ms):
+        saved = self.policy.slots.paper_buy_receipt(trade.pair,end,ref)
+        return (saved is not None and end <= fill_ms
+                and saved[1] == saved[2] == trade.open_rate and saved[3] == fill_ms)
+
+    def _paper_fill_uses_executable_quote(self,trade):
+        buy = tuple(o for o in trade.orders if o.ft_order_side=='buy')
+        if len(buy)!=1 or buy[0].order_filled_utc is None:
+            return False
+        fill_ms = int(buy[0].order_filled_utc.timestamp()*1000)
+        # Decision clock can precede the verified fill minute. Match the
+        # source journal reference, never a candle price or another order.
+        decision = self.policy.slots.db.execute("SELECT end_ms FROM intents WHERE kind='entry' "
+                     "AND pair=? AND ref=?", (trade.pair,buy[0].order_id)).fetchone()
+        return bool(decision and self._verified_paper_buy(trade,decision[0],buy[0].order_id,fill_ms))
 
     def _early(self, bot, trade, end, campaign):
         entered, qty = campaign
@@ -101,7 +124,8 @@ class NativeEvidence:
         if not history:
             candles.query(bot, symbol, MINUTE, entered, end, (end-entered)//MINUTE, contiguous=True)
             history = store.range(symbol, MINUTE, entered, end, wall_ms())
-        if not history or history[0].op != trade.open_rate:
+        if (not history or (history[0].op != trade.open_rate
+                            and not self._paper_fill_uses_executable_quote(trade))):
             return None
         features = [self.features.read(bot, trade.pair, row.open_ms+MINUTE) for row in history]
 

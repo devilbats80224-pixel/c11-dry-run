@@ -69,6 +69,46 @@ def next_open(api, symbol, end, side):
     return NextOpen(symbol, side, end, float(op), float(size), quote, received, deadline)
 
 
+@dataclass(frozen=True)
+class PaperAsk:
+    """Public executable side for a new simulated long, not a candle price."""
+    symbol: str
+    price: float
+    quantity: float
+    observed_ms: int
+    received_ms: int
+    expires_ms: int
+
+
+def paper_buy_ask(api, symbol, signal_end, valid_until):
+    start = wall_ms()
+    if (type(signal_end) is not int or type(valid_until) is not int
+            or signal_end % MINUTE or not signal_end <= start < valid_until):
+        return unavailable_order_fact('ENTRY_FACTS_CLOCK_NOT_CURRENT')
+    book = api.fapiPublicGetTickerBookTicker(dict(symbol=symbol))
+    received = wall_ms()
+    if not isinstance(book, dict):
+        return unavailable_order_fact('ENTRY_FACTS_EXECUTABLE_QUOTE_INVALID')
+    quote = book.get('time')
+    if (book.get('symbol') != symbol or type(quote) is not int
+            or not signal_end <= quote <= received or received < start):
+        return unavailable_order_fact('ENTRY_FACTS_QUOTE_CLOCK_INVALID')
+    deadline = min(valid_until, quote + BOOK_AGE_MS)
+    if received >= deadline:
+        return unavailable_order_fact('ENTRY_FACTS_QUOTE_STALE')
+    try:
+        raw_price = Decimal(str(book.get('askPrice')))
+        raw_size = Decimal(str(book.get('askQty')))
+        if not (raw_price.is_finite() and raw_size.is_finite()):
+            return unavailable_order_fact('ENTRY_FACTS_EXECUTABLE_QUOTE_INVALID')
+        price, size = float(raw_price), float(raw_size)
+    except (ValueError, ArithmeticError):
+        return unavailable_order_fact('ENTRY_FACTS_EXECUTABLE_QUOTE_INVALID')
+    if not all(math.isfinite(x) and x > 0 for x in (price, size)):
+        return unavailable_order_fact('ENTRY_FACTS_EXECUTABLE_QUOTE_INVALID')
+    return PaperAsk(symbol, price, size, quote, received, deadline)
+
+
 class FeatureSpan:
     """Join native closed-clock ATR/ER checkpoints without resetting their origin."""
     def __init__(self, store, candles):

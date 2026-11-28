@@ -57,7 +57,7 @@ try:
     bits = {"primary": None, "atr": None}
     api = N(fapiPublicGetKlines=lambda _: [[end,"10",0,0,0,0,end+59_999,0,1]],
             fapiPublicGetTickerBookTicker=lambda _: {"symbol":"TAGLIKEUSDT","time":clock[0],
-                                                   "askPrice":"10.1","askQty":"2"})
+                                                   "askPrice":"10.1","askQty":"0"})
     policy = object.__new__(StandalonePolicy)
     policy.slots = N(ready=True)
     policy.bars = N(range=lambda *_: [N(close=10.)])
@@ -102,7 +102,7 @@ expected = [("TSTONEUSDT", "primary", "NO_PRIMARY_SIGNAL"), ("牛来USDT", "prim
 assert actual[:2] == expected, f"C11_PRODUCTION_VERDICT_LOG_MISSING expected={expected!r} actual={actual!r}"
 order_expected = [("TAGLIKEUSDT", "order", stage) for stage in
                   ("ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE", "ENTRY_FACTS_ATR_UNAVAILABLE",
-                   "ENTRY_FACTS_EXECUTABLE_SIDE_MISMATCH")]
+                   "ENTRY_FACTS_EXECUTABLE_QUOTE_INVALID")]
 assert actual[2:] == order_expected, f"C11_ORDER_FACT_FIRST_DENIAL_MISSING expected={order_expected!r} actual={actual[2:]!r}"
 assert len(events) == 6, "C11_UNAPPROVED_DIAGNOSTIC_EVENT_REACHED_DOCKER"
 print("C11_PACKAGED_PRODUCTION_CALLBACK_VERDICTS_SANITIZED_AND_VISIBLE")

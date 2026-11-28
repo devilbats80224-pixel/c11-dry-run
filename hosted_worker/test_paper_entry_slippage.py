@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from entry_verdict_receipt import ORDER_FACT
 from runtime_facts import EntryClock, NativeEvidence
+from c11_paper_exchange import C11PaperExchange, PaperEntryQuoteRefused
 
 E = 1795885200000
 PAIR = 'SYNTHETIC/USDT:USDT'
@@ -35,6 +36,48 @@ def test_entry_reference_and_ask_may_differ():
             with patch.object(api, 'fapiPublicGetTickerBookTicker', return_value={**ask,**changes}):
                 assert evidence.entry_clock(bot,PAIR,E) is None, ('C11_BAD_PAPER_QUOTE_ACCEPTED',list(changes))
     print('C11_VALID_PAPER_ASK_DIFFERS_WITHOUT_CANDLE_PRICE_GATE')
+    return slip
+
+
+def test_native_simulator_uses_one_fresh_snapshot(clock):
+    # The underlying Freqtrade order creation/matching remains real. Market
+    # metadata/fees here are fixture inputs and no public venue call is allowed.
+    from freqtrade.exchange import Exchange
+    ex = object.__new__(C11PaperExchange)
+    ex._config = {'dry_run': True}
+    ex._dry_run_open_orders = {}
+    ex.exchange_has = lambda _: True
+    ex.price_to_precision = lambda _pair,p: round(p,3)
+    ex.amount_to_contract_precision = lambda _pair,q: round(q,3)
+    ex.amount_to_precision = lambda _pair,q: round(q,3)
+    ex._amount_to_contracts = lambda _pair,q: q
+    ex._contracts_to_amount = lambda _pair,q: q
+    ex.add_dry_order_fee = lambda _pair,order,_mode: {
+        **order,'fee': {'cost': order['cost']*.0005,'currency':'USDT','rate':.0005}}
+    quote = clock.snapshot
+    with patch('time.time_ns',return_value=quote.received_ms*1_000_000):
+        with patch.object(Exchange,'fetch_l2_order_book',side_effect=AssertionError('C11_PAPER_SECOND_BOOK_OR_WIRE')):
+            with ex.observed_paper_buy(PAIR,4.,quote) as guard:
+                order=ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+                assert guard['started']
+                assert (order['status'], order['average'], order['filled'], order['remaining']) == (
+                    'closed',quote.price,4.,0.), ('C11_NATIVE_SIMULATED_ASK_FILL_MISSING',order['status'])
+                try:
+                    ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+                except PaperEntryQuoteRefused:
+                    pass
+                else:
+                    raise AssertionError('C11_PAPER_QUOTE_REUSED')
+    with patch('time.time_ns',return_value=quote.expires_ms*1_000_000):
+        with ex.observed_paper_buy(PAIR,4.,quote) as guard:
+            try:
+                ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=quote.price,leverage=5)
+            except PaperEntryQuoteRefused:
+                assert not guard['started']
+            else:
+                raise AssertionError('C11_EXPIRED_PAPER_SNAPSHOT_USED')
+    assert len(ex._dry_run_open_orders) == 1
+    print('C11_FT_NATIVE_SIMULATED_ORDER_USES_AUTHENTICATED_SINGLE_QUOTE')
 
 if __name__ == '__main__':
-    test_entry_reference_and_ask_may_differ()
+    test_native_simulator_uses_one_fresh_snapshot(test_entry_reference_and_ask_may_differ())

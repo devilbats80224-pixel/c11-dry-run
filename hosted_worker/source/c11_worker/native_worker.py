@@ -264,7 +264,8 @@ class PaperBot(C11PaperRecoveryRunner):
         self.policy.candles.update_entry_hour(self,offer.symbol,offer.end)
         features=dict(scope=Scope(offer.symbol,offer.end),valid_until_ms=offer.end+MINUTE)
         facts=self.policy.entry_facts(self,pair,features)
-        return (facts,features) if facts is not None and facts.price==offer.close else (None,None)
+        clock = self._entry_open_clock
+        return (facts,features) if facts is not None and clock is not None and clock.signal_close==offer.close else (None,None)
 
     def supplement_inputs(self,pair):
         self._entry_open_clock = None
@@ -278,7 +279,8 @@ class PaperBot(C11PaperRecoveryRunner):
         self._entry_generation = (pair,candidate.generation)
         features = {'scope': Scope(offer.symbol,offer.end),'valid_until_ms':offer.end+MINUTE}
         facts = self.policy.entry_facts(self,pair,features)
-        if facts is None or facts.price!=offer.close or facts.incumbent:
+        clock = self._entry_open_clock
+        if facts is None or clock is None or clock.signal_close!=offer.close or facts.incumbent:
             return None,None
         return facts,features
 
