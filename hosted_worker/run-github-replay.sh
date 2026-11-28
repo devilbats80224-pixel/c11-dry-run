@@ -26,6 +26,10 @@ find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
+for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
+    cp "$d/$helper" "$out/warm/$helper"
+    chmod 0444 "$out/warm/$helper"
+done
 if [ "$2" = build ]; then
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
@@ -153,6 +157,8 @@ warm() {
     terminal_gap=no
     divergent_fallback=no
     mixed_history_pressure=no
+    lifecycle=no
+    if [ "$2" = warm ]; then lifecycle=yes; fi
     if [ "$2" = warm-divergent-fallback ]; then divergent_fallback=yes; fi
     if [ "$2" = warm-mixed-history-pressure ]; then mixed_history_pressure=yes; fi
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
@@ -165,7 +171,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -195,7 +201,7 @@ warm() {
 from pathlib import Path
 import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-frame=re.compile(r'^  File "/proof/warm_acceptance\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
+frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
 code=re.compile(r'\bC11_[A-Z0-9_]{4,85}\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
@@ -221,6 +227,9 @@ PYFAIL
         fi
         return 1
     }
+    if [ "$lifecycle" = yes ]; then
+        grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
+    fi
     if [ "$terminal_gap" = yes ]; then
         grep -Fx C11_TERMINAL_GAP_WORKER_ONLY_1M_AND_DURABLE "$out/warm-runtime.log"
         return

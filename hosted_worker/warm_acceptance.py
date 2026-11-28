@@ -44,6 +44,15 @@ terminal_gap_case=os.environ.get('C11_WARM_TERMINAL_GAP_CASE')=='yes'
 ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE')=='yes'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
 divergent_fallback=[]
+paper_lifecycle_case=os.environ.get('C11_WARM_PAPER_LIFECYCLE_CASE')=='yes'
+allow_native_simulation=[False]
+native_create_order=C11PaperExchange.create_order
+
+def test_create_order(exchange,*args,**kwargs):
+    assert paper_lifecycle_case and allow_native_simulation[0], 'NO_PAPER_ORDER_TEST_BOUNDARY'
+    assert exchange._config['dry_run'] is True
+    return native_create_order(exchange,*args,**kwargs)
+
 unknown_base='牛来' if unicode_case else 'ON'
 UNKNOWN_PAIR=unknown_base+'/USDT:USDT'
 assert version('freqtrade')=='2026.10' and version('ccxt')=='4.5.90'
@@ -333,7 +342,7 @@ def main(outer):
     from owner_history_binding import OfflineHistoryReview
     review=OfflineHistoryReview()
     deactivate=seed_scope.activate(outer)
-    with patch.object(requests.Session,'send',send),patch.object(aiohttp.ClientSession,'_request',async_send),          patch.object(Exchange,'_load_async_markets',seed_public_exchange_markets),patch.object(Exchange,'check_time_offset',lambda _:None),          patch.object(Binance,'fill_leverage_tiers',lambda _:None),patch.object(Binance,'ft_additional_exchange_init',lambda _:None),          patch.object(C11PaperExchange,'create_order',lambda *_a,**_k:(_ for _ in ()).throw(AssertionError('NO_PAPER_ORDER_TEST_BOUNDARY'))), \
+    with patch.object(requests.Session,'send',send),patch.object(aiohttp.ClientSession,'_request',async_send),          patch.object(Exchange,'_load_async_markets',seed_public_exchange_markets),patch.object(Exchange,'check_time_offset',lambda _:None),          patch.object(Binance,'fill_leverage_tiers',lambda _:None),patch.object(Binance,'ft_additional_exchange_init',lambda _:None),          patch.object(C11PaperExchange,'create_order',test_create_order), \
          patch.object(native,'OWNED_SCHEDULER_FACTORY',site.installed_site_factory(seal,trace,diagnostic_sink=terminal.append,prior_seed_factory=seed_scope.open,history_review=review)),patch.object(native,'OWNED_SCHEDULER_EXPECTED_SEAL',seal):
       from causal_bars import SegmentStart,ClosedBar,CausalBars
       from native_candles import NativeCandles
@@ -923,6 +932,13 @@ def main(outer):
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,62_000)
         print('NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK',flush=True)
         print('PACKAGED_WARM_ROUTE_ORIGINAL_CALLBACK',json.dumps(exact_requests),flush=True)
+        if paper_lifecycle_case:
+            from paper_lifecycle_replay import prove_paper_lifecycle
+            # The acquired tape was canonical before the synthetic known-positive
+            # fixture was injected; preserve the original receipt in this test.
+            prove_paper_lifecycle(w,policy,
+                [(tf,s,E) for s,tf,_ in exact_requests],
+                [(p,E,t) for _,p,t in advice],PAIR,E,clock,allow_native_simulation)
         return
         # Flush the terminal bucket through its normal no-plan call; no
         # optional send will be permitted outside the original 60s window.
