@@ -3,6 +3,7 @@ from decimal import Decimal
 from c11_closed5_rejected_break_port_v1.rejected_break import ClosedMinute
 from c11_nw15_primary_signal_port_v1.primary15 import Candle15
 from c11_primary_decision_seam_v1.primary_seam import BoundOI, MinuteInput, Rpd5, Scope, decide
+from c11_primary_decision_seam_v1.exact_rpd5_join import ClosedRpdState
 
 Q = 900_000
 M = 60_000
@@ -28,4 +29,10 @@ def known_positive_inputs(symbol, end, received, reference=None):
     result = decide(**inputs)
     assert result.state == 'PRIMARY_SIGNAL_ONLY', (
         'C11_LIFECYCLE_KNOWN_POSITIVE_TAPE_DID_NOT_TRIGGER_EXACT_RULE', result.state, result.reason)
+    # The production strategy adapter expects scoped checkpoint evidence,
+    # not the raw pure decision seam's oi/rpd keyword names.
+    inputs['bound_oi'] = inputs.pop('oi')
+    inputs.pop('rpd')
+    inputs.update(rpd_segment=None,completed_bars5=(),
+                  rpd_checkpoint=ClosedRpdState(scope,received,True,True,1.))
     return inputs, price

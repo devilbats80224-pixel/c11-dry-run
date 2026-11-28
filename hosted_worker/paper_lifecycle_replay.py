@@ -63,7 +63,8 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         overrides.enter_context(patch.object(policy.facts.features,'read',return_value=attrs))
         # The synthetic exact-rule rebound is explicit test input. Do not
         # attribute a positive signal to the archived ordinary fixture.
-        overrides.enter_context(patch.object(policy,'primary_inputs',return_value=inputs))
+        policy_inputs={k:v for k,v in inputs.items() if k not in ('bound_oi','as_of_ms')}
+        overrides.enter_context(patch.object(policy,'primary_inputs',return_value=policy_inputs))
         frame,_=bot.dataprovider.get_analyzed_dataframe(pair,'15m')
         assert not frame.empty and int(frame.iloc[-1]['date'].timestamp()*1000)==end-900_000
         from C11NativePaperCandidate import C11NativePaperCandidate
