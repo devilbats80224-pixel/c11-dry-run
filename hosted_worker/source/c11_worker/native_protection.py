@@ -69,6 +69,71 @@ def next_open(api, symbol, end, side):
     return NextOpen(symbol, side, end, float(op), float(size), quote, received, deadline)
 
 
+@dataclass(frozen=True)
+class PaperBuyDepth:
+    pair: str
+    asks: tuple[tuple[float,float], ...]
+    received_ms: int
+    expires_ms: int
+
+    def market_cost(self, quantity):
+        remaining = Decimal(str(quantity))
+        if not remaining.is_finite() or remaining <= 0:
+            return None
+        total = Decimal(0)
+        for p,q in self.asks:
+            used = min(remaining, Decimal(str(q)))
+            total += used * Decimal(str(p))
+            remaining -= used
+            if remaining == 0:
+                return float(total / Decimal(str(quantity))), p
+        return None
+
+
+def paper_buy_depth(exchange, pair, valid_until, limit):
+    start = wall_ms()
+    if start >= valid_until:
+        return None
+    book = exchange.fetch_l2_order_book(pair, limit)
+    now = wall_ms()
+    if not isinstance(book,dict) or not start <= now < valid_until or book.get('symbol') != pair:
+        return None
+    source_ms = book.get('timestamp')
+    if source_ms is None:
+        source_ms = now  # synchronous public HTTPS receipt, not a cached candle
+    if type(source_ms) is not int or not 0 < source_ms <= now:
+        return None
+    expires = min(valid_until, source_ms + BOOK_AGE_MS)
+    if now >= expires:
+        return None
+    levels = []
+    try:
+        rows = book['asks']
+        for row in rows:
+            p,q = float(row[0]),float(row[1])
+            if not all(math.isfinite(x) and x > 0 for x in (p,q)) or (levels and p < levels[-1][0]):
+                return None
+            levels.append((p,q))
+    except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+        return None
+    return PaperBuyDepth(pair,tuple(levels),now,expires) if levels else None
+
+
+def paper_buy_depth_for(exchange, pair, valid_until, quantity):
+    from weight_catalog import LEGAL_DEPTH
+    # Begin with normal native Freqtrade depth; request larger supported
+    # ranges only when the preceding snapshot actually could not cover size.
+    # Each response replaces, never combines with an unrelated prior book.
+    for limit in sorted(n for n in LEGAL_DEPTH if n >= 20):
+        depth = paper_buy_depth(exchange,pair,valid_until,limit)
+        if depth is None:
+            return None
+        if depth.market_cost(quantity) is not None:
+            return depth
+    return None
+
+
+
 class FeatureSpan:
     """Join native closed-clock ATR/ER checkpoints without resetting their origin."""
     def __init__(self, store, candles):
@@ -129,18 +194,20 @@ class FeatureSpan:
         return self.warm(bot, pair, end, allow_fetch=allow_fetch)[1]
 
 
-def replay_early(entry, hard, started, bars, features, hour_evidence, tick, buffer):
+def replay_early(entry, hard, started, bars, features, hour_evidence, tick, buffer, *, first_open=None):
     """Replay only the early phase preceding the archive's 30m and 60m checks."""
-    if (not bars or not started % MINUTE == 0 or not 0 < hard < entry
+    first_open = started if first_open is None else first_open
+    if (not bars or started % MINUTE != 0 or first_open not in (started, started+MINUTE)
+            or not 0 < hard < entry
             or bars[-1].open_ms + MINUTE >= started + 15*MINUTE
             or len(bars) != len(features)):
         return None
-    state = State(entry=entry, hard_stop=hard, entry_E=started, last_E=started)
+    state = State(entry=entry, hard_stop=hard, entry_E=started, last_E=first_open)
     atr = initial(entry)
-    atr = replace(atr, guard=replace(atr.guard, loss=replace(atr.guard.loss, sl=hard)), last_E=started)
+    atr = replace(atr, guard=replace(atr.guard, loss=replace(atr.guard.loss, sl=hard)), last_E=first_open)
     for index, (row, feature) in enumerate(zip(bars, features)):
         end = row.open_ms + MINUTE
-        if (row.open_ms != started+index*MINUTE or feature is None or feature['E'] != end
+        if (row.open_ms != first_open+index*MINUTE or feature is None or feature['E'] != end
                 or feature['known'] is not True or row.op <= buffer):
             return None
         bar = Bar(end, row.op, row.high, row.low, row.close)

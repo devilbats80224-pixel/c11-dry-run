@@ -26,6 +26,10 @@ find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
+for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
+    cp "$d/$helper" "$out/warm/$helper"
+    chmod 0444 "$out/warm/$helper"
+done
 if [ "$2" = build ]; then
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
@@ -109,7 +113,7 @@ if [ "$2" = build ]; then
         --mount "type=bind,src=$d/test_baked_predecessor.py,dst=/predecessor-test.py,readonly" \
         --mount "type=bind,src=$d/../release_regressions,dst=/c11-ci-tools,readonly" \
         --entrypoint python "$image" -B /predecessor-test.py
-    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges \
             --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \
@@ -153,6 +157,8 @@ warm() {
     terminal_gap=no
     divergent_fallback=no
     mixed_history_pressure=no
+    lifecycle=no
+    if [ "$2" = warm ]; then lifecycle=yes; fi
     if [ "$2" = warm-divergent-fallback ]; then divergent_fallback=yes; fi
     if [ "$2" = warm-mixed-history-pressure ]; then mixed_history_pressure=yes; fi
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
@@ -165,7 +171,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -195,7 +201,7 @@ warm() {
 from pathlib import Path
 import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-frame=re.compile(r'^  File "/proof/warm_acceptance\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
+frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
 code=re.compile(r'\bC11_[A-Z0-9_]{4,85}\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
@@ -209,6 +215,19 @@ if errors:
     flows=[row for row in rows if re.fullmatch(r'C11_LATE_DELIVERY_FLOW(?: (?:STRATEGY|RANK|POLICY|EXPIRY|RESOLVE)_(?:ENTER|VALUE|NONE|EXCEPTION)){1,42}',row)]
     if flows:
         print(flows[-1])
+    depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
+    if depth:
+        print(depth[-1])
+    clock=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_CLOCK_OFFSETS(?: -?[0-9]{1,16}){3}',row)]
+    if clock:
+        print(clock[-1])
+    fields=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_RISK_FIELD [A-Za-z0-9_]{1,24}',row)]
+    if fields:
+        print(fields[-1])
+    numbers=re.compile(r'^AssertionError: \((?:.C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH.), \[\((?:[0-9, ]{0,40})\)\]\)$')
+    for row in rows:
+        if numbers.fullmatch(row):
+            print(row)
     print('first failing fixture site: '+(sites[-1] if sites else 'unknown')+'; '+name+'; '+(', '.join(reasons) if reasons else 'no allowlisted code'))
 else:
     print('no exception signature; last confirmed stage: immutable image and fixture loaded')
@@ -221,6 +240,9 @@ PYFAIL
         fi
         return 1
     }
+    if [ "$lifecycle" = yes ]; then
+        grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
+    fi
     if [ "$terminal_gap" = yes ]; then
         grep -Fx C11_TERMINAL_GAP_WORKER_ONLY_1M_AND_DURABLE "$out/warm-runtime.log"
         return

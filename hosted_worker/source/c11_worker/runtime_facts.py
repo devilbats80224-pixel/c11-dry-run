@@ -14,8 +14,7 @@ from native_protection import FeatureSpan, archived_half_window, next_open, repl
 class EntryClock:
     pair: str
     end_ms: int
-    observed_open: float
-    side_quantity: float
+    signal_close: float
     valid_until_ms: int
     atr_entry_source_known: bool
 
@@ -38,7 +37,7 @@ class NativeEvidence:
         self.policy, self.market_meta = policy, market_meta
         self.features = FeatureSpan(policy.bars, policy.candles)
 
-    def entry_clock(self, bot, pair, end_ms):
+    def entry_clock(self, bot, pair, end_ms, valid_until_ms=None):
         if not bot.native_paper_exchange():
             return unavailable_order_fact('ENTRY_FACTS_NOT_PAPER')
         from primary_coverage_gate import NativePrimaryHandoff
@@ -56,16 +55,13 @@ class NativeEvidence:
         close = self.policy.bars.range(symbol, MINUTE, end_ms-MINUTE, end_ms, wall_ms())
         if not close:
             return unavailable_order_fact('ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE')
-        quote = next_open(bot.exchange._api, symbol, end_ms, 'buy')
-        # The frozen C11 entry price is the signal-bar close. A next-open that
-        # differs cannot stand in for that exact archived price.
-        if quote is None:
-            return unavailable_order_fact('ENTRY_FACTS_CLOCK_UNAVAILABLE')
-        if quote.price != close[-1].close:
-            return unavailable_order_fact('ENTRY_FACTS_CLOSED_OPEN_PRICE_MISMATCH')
-        if feature['observed_at_ms'] > quote.received_ms:
-            return unavailable_order_fact('ENTRY_FACTS_ATR_AFTER_QUOTE')
-        return EntryClock(pair, end_ms, quote.price, quote.side_quantity, quote.expires_ms, True)
+        valid = end_ms+MINUTE if valid_until_ms is None else valid_until_ms
+        now = wall_ms()
+        if not end_ms <= now < valid or feature['observed_at_ms'] > now:
+            return unavailable_order_fact('ENTRY_FACTS_CLOCK_NOT_CURRENT')
+        # Candle reference and strategy evidence do not consult order-book
+        # quantities or compare independently observed market prices.
+        return EntryClock(pair,end_ms,close[-1].close,valid,True)
 
     def campaign_entry(self, trade):
         rows = self.policy.slots.db.execute(
@@ -80,13 +76,48 @@ class NativeEvidence:
             return None
         order = next(o for o in trade.orders if o.order_id == ref)
         filled = order.order_filled_utc
-        if filled is None or not end <= int(filled.timestamp()*1000) < end + MINUTE:
+        if filled is None:
+            return None
+        fill_ms = int(filled.timestamp()*1000)
+        if self._verified_paper_buy(trade,end,ref,fill_ms):
+            # Late-but-authorized decisions monitor risk from the actual
+            # simulated fill minute, not from before the position existed.
+            return fill_ms//MINUTE*MINUTE, qty
+        if not end <= fill_ms < end + MINUTE:
             return None
         return end, qty
 
+    def _verified_paper_buy(self,trade,end,ref,fill_ms):
+        saved = self.policy.slots.paper_buy_receipt(trade.pair,end,ref)
+        return (saved is not None and end <= fill_ms
+                and saved[2] == trade.open_rate and saved[3] == fill_ms)
+
+    def _paper_fill_uses_executable_quote(self,trade):
+        buy = tuple(o for o in trade.orders if o.ft_order_side=='buy')
+        if len(buy)!=1 or buy[0].order_filled_utc is None:
+            return False
+        fill_ms = int(buy[0].order_filled_utc.timestamp()*1000)
+        # Decision clock can precede the verified fill minute. Match the
+        # source journal reference, never a candle price or another order.
+        decision = self.policy.slots.db.execute("SELECT end_ms FROM intents WHERE kind='entry' "
+                     "AND pair=? AND ref=?", (trade.pair,buy[0].order_id)).fetchone()
+        return bool(decision and self._verified_paper_buy(trade,decision[0],buy[0].order_id,fill_ms))
+
+    def risk_replay_start(self, trade, entered):
+        """Full-bar risk rules must not use the fill minute's pre-fill extrema."""
+        if not self._paper_fill_uses_executable_quote(trade):
+            return entered
+        buy, = (o for o in trade.orders if o.ft_order_side=='buy')
+        filled = buy.order_filled_utc
+        # Compare the full native timestamp (including a sub-ms remainder).
+        fill_us = int(filled.timestamp())*1_000_000 + filled.microsecond
+        width_us = MINUTE*1000
+        return (fill_us+width_us-1)//width_us*MINUTE
+
     def _early(self, bot, trade, end, campaign):
         entered, qty = campaign
-        if not entered < end < entered + 15*MINUTE:
+        first = self.risk_replay_start(trade, entered)
+        if not first < end < entered + 15*MINUTE:
             return None
         market = bot.exchange.markets[trade.pair]
         symbol = market['id']
@@ -97,11 +128,12 @@ class NativeEvidence:
         if not 0 < buffer < trade.initial_stop_loss < trade.open_rate:
             return None
         store, candles = self.policy.bars, self.policy.candles
-        history = store.range(symbol, MINUTE, entered, end, wall_ms())
+        history = store.range(symbol, MINUTE, first, end, wall_ms())
         if not history:
-            candles.query(bot, symbol, MINUTE, entered, end, (end-entered)//MINUTE, contiguous=True)
-            history = store.range(symbol, MINUTE, entered, end, wall_ms())
-        if not history or history[0].op != trade.open_rate:
+            candles.query(bot, symbol, MINUTE, first, end, (end-first)//MINUTE, contiguous=True)
+            history = store.range(symbol, MINUTE, first, end, wall_ms())
+        if (not history or (history[0].op != trade.open_rate
+                            and not self._paper_fill_uses_executable_quote(trade))):
             return None
         features = [self.features.read(bot, trade.pair, row.open_ms+MINUTE) for row in history]
 
@@ -116,7 +148,7 @@ class NativeEvidence:
                     'previous': bars[-2].quote}
 
         replay = replay_early(trade.open_rate, trade.initial_stop_loss, entered, history, features,
-                              hour_evidence, meta['tick'], buffer)
+                              hour_evidence, meta['tick'], buffer, first_open=first)
         return (replay, history, buffer) if replay else None
 
     def position_state(self, bot, trade, end_ms):

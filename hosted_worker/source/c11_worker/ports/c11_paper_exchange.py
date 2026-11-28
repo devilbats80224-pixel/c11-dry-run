@@ -1,9 +1,15 @@
 """A dry-run-only Binance adapter with an atomic local cancel observation."""
+from contextlib import contextmanager
 from copy import deepcopy
+import time
 
 from freqtrade.exceptions import OperationalException
 from freqtrade.exchange.binance import Binance
 from freqtrade.persistence import Order
+
+
+class PaperEntryQuoteRefused(OperationalException):
+    """This adapter did not enter native order creation."""
 
 
 class C11PaperExchange(Binance):
@@ -20,6 +26,52 @@ class C11PaperExchange(Binance):
         from startup_public_meter import original_bootstrap_client
         client=guard_client(super()._init_ccxt(exchange_config,sync,ccxt_kwargs))
         return original_bootstrap_client(client,sync)
+
+    @contextmanager
+    def observed_paper_buy(self, pair, quantity, rate, depth):
+        from native_protection import PaperBuyDepth
+        if (self._config.get('dry_run') is not True or type(depth) is not PaperBuyDepth or depth.pair != pair
+                or getattr(self, '_observed_paper_buy', None) is not None):
+            raise PaperEntryQuoteRefused('C11_PAPER_BUY_SCOPE_UNAVAILABLE')
+        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth, started=False, filling=False)
+        self._observed_paper_buy = state
+        try:
+            yield state
+        finally:
+            self._observed_paper_buy = None
+
+    def create_order(self, *, pair, ordertype, side, amount, rate, leverage,
+                     time_in_force='GTC', reduceOnly=False, initial_order=True):
+        state = getattr(self, '_observed_paper_buy', None)
+        if state is not None:
+            depth = state['depth']
+            now = time.time_ns() // 1_000_000
+            if (self._config.get('dry_run') is not True or state['started']
+                    or pair != state['pair'] or side != 'buy' or ordertype != 'market'
+                    or reduceOnly or not initial_order or leverage != 5
+                    or not depth.received_ms <= now < depth.expires_ms
+                    or self.amount_to_contract_precision(pair, amount) != state['quantity']
+                    or depth.market_cost(state['quantity']) is None
+                    or rate != state['rate'] or self.price_to_precision(pair, rate) != state['rate']):
+                raise PaperEntryQuoteRefused('C11_PAPER_BUY_SNAPSHOT_EXPIRED_OR_INVALID')
+            amount = state['quantity']
+            state['started'] = state['filling'] = True
+        try:
+            return super().create_order(pair=pair, ordertype=ordertype, side=side, amount=amount,
+                                        rate=rate, leverage=leverage, time_in_force=time_in_force,
+                                        reduceOnly=reduceOnly, initial_order=initial_order)
+        finally:
+            if state is not None:
+                state['filling'] = False
+
+    def fetch_l2_order_book(self, pair, limit):
+        state = getattr(self, '_observed_paper_buy', None)
+        if state is not None and state['filling'] and pair == state['pair']:
+            # Pin all available offers from the actual observed market depth.
+            # Native Freqtrade walks multiple levels and persists its average.
+            depth = state['depth']
+            return {'asks': [list(level) for level in depth.asks], 'bids': []}
+        return super().fetch_l2_order_book(pair, limit)
 
     def fetch_dry_run_order(self, order_id):
         pinned = self._confirmed_cancel_input

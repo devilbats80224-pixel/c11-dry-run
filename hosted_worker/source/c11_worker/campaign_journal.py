@@ -133,6 +133,21 @@ class CampaignJournal(EntryJournal):
             return False
         return True
 
+    def release_unsent_paper_buy(self,pair,end,qty):
+        # Called only with a synchronous exchange witness that the exact
+        # local native create did not start. Never use for unknown outcomes.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute("DELETE FROM intents WHERE kind='entry' AND pair=? "
+                                  "AND end_ms=? AND qty=? AND ref IS NULL",(pair,end,qty))
+            need(row.rowcount==1,'C11_UNSENT_PAPER_INTENT_CHANGED')
+            row = self.db.execute('DELETE FROM c11_slot_claim WHERE pair=? AND entry_ms=? '
+                                  'AND close_ms IS NULL',(pair,end))
+            need(row.rowcount==1,'C11_UNSENT_PAPER_CLAIM_CHANGED')
+            for table in ('c11_supplement','c11_nw5_entry'):
+                self.db.execute(f'DELETE FROM {table} WHERE pair=? AND entry_ms=?',(pair,end))
+        self.slots.pending=None
+
     def enter(self, end, symbol):
         pending = self.slots.pending
         need(pending is not None and pending[:2] == (symbol, end), 'C11_SLOT_COMMIT_UNBOUND')
