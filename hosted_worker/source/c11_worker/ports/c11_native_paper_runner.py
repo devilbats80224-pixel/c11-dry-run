@@ -50,7 +50,8 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         if trace is not None and trace['pair'] == pair:
             trace['attempted'] = True
         width = 300_000 if enter_tag in ('c11_nw5', 'c11_supplement') else 900_000
-        order_end = (time.time_ns() // 1_000_000 // width) * width
+        active_end = (time.time_ns() // 1_000_000 // width) * width
+        order_end = active_end
         if trace is not None and trace['pair'] == pair and trace['end'] is not None:
             order_end = trace['end']
         def denied(reason):
@@ -66,6 +67,10 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 or mode != 'initial' or trade is not None or is_short or ordertype is not None
                 or leverage_ is not None or enter_tag not in ('c11_primary','c11_nw5','c11_supplement')):
             return denied('ENTRY_PAPER_ROUTE_GUARD')
+        # An analyzed signal belongs to its closed interval. Never ask for
+        # the next interval's state on behalf of a cached previous signal.
+        if enter_tag == 'c11_primary' and order_end != active_end:
+            return denied('ENTRY_CACHED_SIGNAL_NOT_CURRENT')
         first = [None]
         token = ORDER_FACT.set(first if enter_tag=='c11_primary' else None)
         try:
