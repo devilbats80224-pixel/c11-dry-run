@@ -13,11 +13,9 @@ SYMBOL = 'SYNTHETICUSDT'
 
 def test_entry_reference_and_ask_may_differ():
     clock = E + 8_000
-    ask = {'symbol': SYMBOL, 'time': clock, 'askPrice': '103.125', 'askQty': '55'}
-    def quote(_params):
-        return ask.copy()
-    api = N(fapiPublicGetTickerBookTicker=quote,
-            fapiPublicGetKlines=lambda _: [[E,'101',0,0,0,0,E+59_999,0,1]])
+    def unexpected(*_a,**_k):
+        raise AssertionError('C11_DECISION_EVIDENCE_MUST_NOT_READ_ASK_SIZE')
+    api = N(fapiPublicGetTickerBookTicker=unexpected, fapiPublicGetKlines=unexpected)
     bot = N(native_paper_exchange=lambda:True,
             exchange=N(_api=api, markets={PAIR:{'id':SYMBOL}}))
     evidence = object.__new__(NativeEvidence)
@@ -27,17 +25,13 @@ def test_entry_reference_and_ask_may_differ():
         reason = [None]
         token = ORDER_FACT.set(reason)
         try:
-            slip = evidence.entry_clock(bot,PAIR,E)
+            info = evidence.entry_clock(bot,PAIR,E)
         finally:
             ORDER_FACT.reset(token)
-        assert type(slip) is EntryClock and slip.observed_open == 103.125 and slip.side_quantity == 55., (
-            'C11_VALID_PAPER_ASK_NOT_USED_WHEN_CANDLE_PRICES_DIFFER',reason[0])
-        for changes in ({'symbol':'OTHERUSDT'}, {'time':clock-2_001}, {'askQty':'0'},
-                        {'time':clock+1}, {'askPrice':'NaN'}, {'askPrice':'0'}):
-            with patch.object(api, 'fapiPublicGetTickerBookTicker', return_value={**ask,**changes}):
-                assert evidence.entry_clock(bot,PAIR,E) is None, ('C11_BAD_PAPER_QUOTE_ACCEPTED',list(changes))
-    print('C11_VALID_PAPER_ASK_DIFFERS_WITHOUT_CANDLE_PRICE_GATE')
-    return slip
+    assert type(info) is EntryClock and info.signal_close == 100., (
+        'C11_VALID_SIGNAL_REFERENCE_NOT_AVAILABLE_WITHOUT_BOOK_COMPARE',reason[0])
+    print('C11_CANDLE_DECISION_EVIDENCE_INDEPENDENT_OF_QUOTE_AND_LIQUIDITY')
+    return N(price=103.125,received_ms=clock,expires_ms=clock+2_000)
 
 
 def test_native_simulator_uses_one_fresh_snapshot(clock):
@@ -55,7 +49,7 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
     ex._contracts_to_amount = lambda _pair,q: q
     ex.add_dry_order_fee = lambda _pair,order,_mode: {
         **order,'fee': {'cost': order['cost']*.0005,'currency':'USDT','rate':.0005}}
-    quote = clock.snapshot
+    quote = clock
     depth = PaperBuyDepth(PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
     rate = round(quote.price+.125,3)
     assert depth.market_cost(6.) is not None and depth.market_cost(6.001) is None
@@ -85,7 +79,7 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
 
 
 def test_short_first_book_expands_and_does_not_block_buy(clock):
-    ask=clock.snapshot
+    ask=clock
     calls=[]
     def book(pair,limit):
         assert pair==PAIR

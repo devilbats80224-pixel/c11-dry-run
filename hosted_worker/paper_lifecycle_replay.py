@@ -29,7 +29,6 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     assert price == reference.close
     ask = round(reference.close+.002,3)
     assert ask != reference.close
-    snapshot=lambda: dict(symbol=symbol,time=clock[0],askPrice=str(ask),askQty='0.001')
 
     # The native quote and risk functions use precision, leverage tiers and
     # ATR facts supplied by the fixture; not an alternate decision or fill.
@@ -67,7 +66,13 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         overrides.enter_context(patch.object(policy,'primary_inputs',return_value=inputs))
         frame,_=bot.dataprovider.get_analyzed_dataframe(pair,'15m')
         assert not frame.empty and int(frame.iloc[-1]['date'].timestamp()*1000)==end-900_000
-        frame=bot.strategy.advise_entry(frame.copy(),{'pair':pair})
+        from C11NativePaperCandidate import C11NativePaperCandidate
+        # The acquisition fixture has already consumed its real owner
+        # callback for E. Replay the decision kernel on that verified
+        # frame with a deterministic positive fixture; do not ask the
+        # once-per-E owner wrapper to consume a second callback.
+        with patch.object(bot.strategy,'primary_inputs',return_value=inputs):
+            frame=C11NativePaperCandidate.populate_entry_trend(bot.strategy, frame.copy(),{'pair':pair})
         bot.dataprovider._set_cached_df(pair,'15m',frame,CandleType.FUTURES)
         analyzed=(pair,end,int(frame.iloc[-1]['enter_long']),frame.iloc[-1]['enter_tag'])
         assert analyzed[-2:]==(1,'c11_primary'), ('C11_LIFECYCLE_ORIGINAL_SIGNAL_NOT_KNOWN_POSITIVE',analyzed[-2:])
@@ -81,21 +86,20 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                 assert bot.execute_entry(pair,10.,price=price,enter_tag='c11_primary') is False
         finally:
             ADMISSION.reset(stale)
-        with patch.object(exchange._api,'fapiPublicGetTickerBookTicker',
-                          return_value={**snapshot(),'time':clock[0]-2_001}):
-            assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_ASK_ACCEPTED'
-        assert not Trade.get_trades().all()
-
+        from freqtrade.exchange import Exchange
         market_depth={'timestamp':clock[0], 'symbol':pair,
                       'asks':[[ask,.001],[ask+.005,100000.]], 'bids':[[price,100000.]]}
-        from freqtrade.exchange import Exchange
+        with patch.object(Exchange,'fetch_l2_order_book',
+                          return_value={**market_depth,'timestamp':clock[0]-2_001}):
+            assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_BOOK_ACCEPTED'
+        assert not Trade.get_trades().all()
+
         requested=[]
         def depth_receipt(request_pair, limit):
             assert request_pair==pair
             requested.append(limit)
             return {**market_depth, 'asks':market_depth['asks'][:1]} if limit==20 else market_depth
-        with patch.object(exchange._api,'fapiPublicGetTickerBookTicker',side_effect=lambda *_:snapshot()), \
-                patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt):
+        with patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt):
             activate_fill[0]=True
             try:
                 assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'

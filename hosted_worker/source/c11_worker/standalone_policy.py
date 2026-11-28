@@ -125,7 +125,7 @@ class StandalonePolicy:
             clock = self.facts.entry_clock(bot, pair, end, features['valid_until_ms'])
             if (type(clock) is not EntryClock or (clock.pair, clock.end_ms) != (pair, end)
                     or not end <= now < min(features['valid_until_ms'], clock.valid_until_ms)
-                    or not math.isfinite(clock.observed_open) or clock.observed_open <= 0
+                    or not math.isfinite(clock.signal_close) or clock.signal_close <= 0
                     or clock.atr_entry_source_known is not True):
                 return unavailable_order_fact('ENTRY_FACTS_CLOCK_UNAVAILABLE')
             before = (end-1)//QUARTER*QUARTER
@@ -162,7 +162,7 @@ class StandalonePolicy:
             bot._entry_open_clock = clock
             wallet = bot.wallets.get_total_stake_amount()
             free = bot.wallets.get_available_stake_amount()
-            return EntryFacts(pair, symbol, end, clock.observed_open, wallet, free, m5[0].quote,
+            return EntryFacts(pair, symbol, end, clock.signal_close, wallet, free, m5[0].quote,
                               h1[0].quote, meta, tiers, tuple(positions), rule == 'STRUCT40', half, True)
         except INPUT_ERRORS:
             return unavailable_order_fact('ENTRY_FACTS_EVIDENCE_ERROR')

@@ -149,17 +149,16 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 else 'ENTRY_FACTS_UNAVAILABLE'))
         order_end = facts.decision_ms
         exchange = self.exchange
-        snapshot = None
-        if type(exchange) is C11PaperExchange:
+        native_market = type(exchange) is C11PaperExchange
+        if native_market:
             from runtime_facts import EntryClock
             clock = getattr(self, '_entry_open_clock', None)
-            if (type(clock) is not EntryClock or (clock.pair,clock.end_ms,clock.observed_open)
+            if (type(clock) is not EntryClock or (clock.pair,clock.end_ms,clock.signal_close)
                     != (pair, facts.decision_ms, facts.price)
                     or time.time_ns()//1_000_000 >= clock.valid_until_ms):
                 return denied('ENTRY_FACTS_CLOCK_UNAVAILABLE')
-            snapshot = clock.snapshot
-            # The native cached price is only an earlier observation.
-            # Sizing, validation and the native simulation use one valid ask.
+            # Signals and sizing reference the proven closed candle; execution
+            # later uses a fresh public book without a price comparison.
             price = facts.price
         else:
             if price is None:
@@ -183,12 +182,12 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
             return denied('ENTRY_SUPPLEMENT_NOT_AVAILABLE')
         depth = None
         try:
-            if snapshot is not None:
+            if native_market:
                 from native_protection import paper_buy_depth_for
                 indicative = paper_entry(facts,slots=self.slots,buffered_liquidation=self.buffered_liquidation)
                 if indicative is None:
                     return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
-                depth = paper_buy_depth_for(exchange,pair,features['valid_until_ms'],indicative.quantity)
+                depth = paper_buy_depth_for(exchange,pair,clock.valid_until_ms,indicative.quantity)
                 if depth is None:
                     return denied('ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
                 plan = plan_paper_market_buy(exchange,pair,facts,self.slots,
@@ -222,7 +221,7 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 opened = next(t for t in Trade.get_open_trades() if t.pair == pair)
                 if opened.amount != plan.quantity or opened.stop_loss != plan.stop or len(opened.orders) != 1:
                     raise OperationalException('C11_ENTRY_NATIVE_RECEIPT_DRIFT')
-                if snapshot is not None:
+                if native_market:
                     self.entry_journal.acknowledge_paper_buy(pair,plan,clock,depth,opened.orders[0],opened.open_rate)
                 else:
                     self.entry_journal.acknowledge('entry', pair, plan.decision_ms, opened.orders[0].order_id)

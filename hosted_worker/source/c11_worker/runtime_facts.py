@@ -7,19 +7,16 @@ from causal_exit_basis import CausalExitBasis
 from live_signal_evidence import owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
-from native_protection import FeatureSpan, PaperAsk, archived_half_window, next_open, paper_buy_ask, replay_early, wall_ms
+from native_protection import FeatureSpan, archived_half_window, next_open, replay_early, wall_ms
 
 
 @dataclass(frozen=True)
 class EntryClock:
     pair: str
     end_ms: int
-    observed_open: float
-    side_quantity: float
+    signal_close: float
     valid_until_ms: int
     atr_entry_source_known: bool
-    signal_close: float
-    snapshot: PaperAsk
 
 
 @dataclass(frozen=True)
@@ -59,13 +56,12 @@ class NativeEvidence:
         if not close:
             return unavailable_order_fact('ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE')
         valid = end_ms+MINUTE if valid_until_ms is None else valid_until_ms
-        quote = paper_buy_ask(bot.exchange._api, symbol, end_ms, valid)
-        if quote is None:
-            return unavailable_order_fact('ENTRY_FACTS_CLOCK_UNAVAILABLE')
-        if feature['observed_at_ms'] > quote.received_ms:
-            return unavailable_order_fact('ENTRY_FACTS_ATR_AFTER_QUOTE')
-        return EntryClock(pair, end_ms, quote.price, quote.quantity, quote.expires_ms,
-                          True, close[-1].close, quote)
+        now = wall_ms()
+        if not end_ms <= now < valid or feature['observed_at_ms'] > now:
+            return unavailable_order_fact('ENTRY_FACTS_CLOCK_NOT_CURRENT')
+        # Candle reference and strategy evidence do not consult order-book
+        # quantities or compare independently observed market prices.
+        return EntryClock(pair,end_ms,close[-1].close,valid,True)
 
     def campaign_entry(self, trade):
         rows = self.policy.slots.db.execute(
