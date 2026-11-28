@@ -82,7 +82,8 @@ def seed_public_exchange_markets(exchange, *, reload):
         # async CCXT public lookup which normal market bootstrap itself uses.
         info=await exchange._api_async.fapiPublicGetExchangeInfo()
         assert info['timezone']=='UTC'
-    exchange.loop.run_until_complete(initialize())
+    if os.environ.get('C11_CI_PAPER_CRASH_PHASE')!='recover':
+        exchange.loop.run_until_complete(initialize())
     exchange._api_async.set_markets([dict(
         id=base+'USDT',symbol=pair,base=base,quote='USDT',settle='USDT',
         baseId=base,quoteId='USDT',settleId='USDT',type='swap',
@@ -1104,13 +1105,104 @@ def clock_scope():
         print('CLOCK_ALIAS_TAPE',len(units),flush=True)
         yield
 
+def recover_paper_after_process_exit(outer):
+    """New process, reacquired paper lock, actual native Worker and exit."""
+    from datetime import timezone
+    from freqtrade.enums import ExitCheckTuple, ExitType
+    from freqtrade.persistence import Order
+    from freqtrade.persistence import trade_model
+    from contextlib import ExitStack
+
+    manifest=Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()
+    assert sha256(manifest).hexdigest()==os.environ['C11_EXACT_FINAL_RUNTIME_SHA']
+    assert json.loads(manifest)['release_enabled'] is False
+    assert Path(native.__file__)==Path('/opt/c11_worker/native_worker.py')
+    outer.check_locked()
+    cfg=config_for(1000.0,[PAIR])
+    ledger=ROOT/'trades.c11.paper.sqlite'
+    policy=build_policy(ROOT)
+    count=lambda side: Trade.session.query(Order).filter_by(ft_order_side=side).count()
+    clock[0]=E+90_000
+
+    # Preserve the native publication shape without activating the scheduler.
+    feed=N(tracking_pairs=lambda:(PAIR,),ranked=lambda:())
+    observer=N(binding=B)
+    with ExitStack() as stack:
+        for owner,name,value in (
+            (requests.Session,'send',send),(aiohttp.ClientSession,'_request',async_send),
+            (Exchange,'_load_async_markets',seed_public_exchange_markets),
+            (Exchange,'check_time_offset',lambda _:None),
+            (Binance,'fill_leverage_tiers',lambda _:None),
+            (Binance,'ft_additional_exchange_init',lambda _:None),
+            (C11PaperExchange,'create_order',test_create_order),
+            (trade_model,'dt_ts',lambda *a,**kw: clock[0]),
+        ):
+            stack.enter_context(patch.object(owner,name,value))
+        w=PaperWorker(cfg,policy,feed,observer)
+        try:
+            bot=w.freqtrade
+            trade,=Trade.get_open_trades()
+            assert bot.native_paper_exchange() and trade.pair==PAIR and count('buy')==1
+            assert bot.entry_journal.ready and bot.entry_journal.owns(trade), (
+                'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED')
+            receipt=bot.entry_journal.paper_buy_receipt(PAIR,E,trade.orders[0].order_id)
+            assert receipt is not None and receipt[2:]==(trade.open_rate,E+12000), (
+                'C11_CRASH_EXACT_FILL_RECEIPT_NOT_RESTORED')
+            assert bot.entry_journal.db.execute('SELECT count(*) FROM c11_paper_buy_precommit').fetchone()==(0,)
+            assert not bot.entry_journal.allow(E,'STBLUSDT',1) and not bot.create_trade(PAIR) and count('buy')==1, (
+                'C11_CRASH_DUPLICATE_NATIVE_BUY')
+            stop=trade.initial_stop_loss
+            # Fresh synthetic public depth below the existing hard stop.
+            mark=round(stop*.999,6)
+            assert 0<mark<stop
+            market=bot.exchange.markets[PAIR]
+            market['precision']['price']=.000001
+            tier=dict(minNotional=0,maxNotional=1000000,maintenanceMarginRate=.005,
+                      maxLeverage=20,maintAmt=0.,info={'cum':0})
+            book=dict(symbol=PAIR,timestamp=clock[0],bids=[[mark,100000.]],asks=[[mark*1.0001,100000.]])
+            with patch.dict(bot.exchange._leverage_tiers,{PAIR:[tier]}), \
+                    patch.object(Exchange,'fetch_l2_order_book',return_value=book), \
+                    patch.object(bot.exchange,'get_funding_fees',return_value=0.):
+                allow_native_simulation[0]=True
+                try:
+                    accepted=bot.execute_trade_exit(trade,mark,ExitCheckTuple(ExitType.STOP_LOSS))
+                finally:
+                    allow_native_simulation[0]=False
+            assert accepted, 'C11_CRASH_NATIVE_HARD_STOP_NOT_ACCEPTED'
+            with sqlite3.connect(ledger.as_uri()+'?mode=ro',uri=True) as db:
+                rows=db.execute("SELECT o.ft_order_side,o.status,o.filled,t.is_open,t.exit_reason "
+                    "FROM orders o JOIN trades t ON t.id=o.ft_trade_id WHERE t.pair=? ORDER BY o.id",
+                    (PAIR,)).fetchall()
+            assert len(rows)==2 and rows[0][0]=='buy' and rows[1][0]=='sell' and all(
+                state=='closed' and qty>0 and not opened and reason=='stop_loss'
+                for _,state,qty,opened,reason in rows), (
+                    'C11_CRASH_PROTECTIVE_SELL_NOT_PERSISTED')
+            assert rows[0][2]==rows[1][2], 'C11_CRASH_PROTECTIVE_EXIT_QUANTITY_CHANGED'
+            assert policy.reconcile_restart(bot)
+            print('C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT',flush=True)
+            print('C11_PACKAGED_FRESH_PROCESS_EXACT_PROTECTIVE_SELL_PERSISTED',flush=True)
+        finally:
+            w.exit()
+
+
 if __name__=='__main__':
+    crash_phase=os.environ.get('C11_CI_PAPER_CRASH_PHASE')
+    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes' and crash_phase is None:
+        import subprocess
+        argv=[sys.executable,'-B',__file__]
+        first=subprocess.run(argv,env={**os.environ,'C11_CI_PAPER_CRASH_PHASE':'fill'})
+        assert first.returncode==97, 'C11_CRASH_PHASE_DID_NOT_EXIT_AFTER_DURABLE_FILL'
+        second=subprocess.run(argv,env={**os.environ,'C11_CI_PAPER_CRASH_PHASE':'recover'})
+        sys.exit(second.returncode)
     import traceback,threading
     threading.settrace(caught_trace)
     try:
       with patch.object(time,'time_ns',lambda:clock[0]*1000000), patch.object(time,'time',lambda:clock[0]/1000), clock_scope():
         with PaperState() as outer:
-          main(outer)
+          if crash_phase=='recover':
+              recover_paper_after_process_exit(outer)
+          else:
+              main(outer)
     except BaseException as e:
       print('EXACT_HOLD',type(e).__name__,str(e)[:180],[(Path(x.filename).name,x.name,x.lineno) for x in traceback.extract_tb(e.__traceback__)][-12:],flush=True)
       raise
