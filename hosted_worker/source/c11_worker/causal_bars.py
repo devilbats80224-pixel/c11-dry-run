@@ -427,15 +427,26 @@ class CausalBars:
             )
 
     def recent_primary(self,symbol,end,as_of,*,scoped_quarters=None):
-        from c11_nw15_primary_signal_port_v1.primary15 import WARM as NW_WARM, classify
-        quarters=self.strategy_quarters(symbol,end-NW_WARM*QUARTER,end,as_of,terminal_end=end) if scoped_quarters is None else scoped_quarters
-        if scoped_quarters is not None:
+        from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15,WARM as NW_WARM,classify
+        independent_terminal=False
+        if scoped_quarters is None:
+            from closed_minute_basis import project_closed_minutes
+            terminal_open=end-QUARTER
+            prefix=self.strategy_quarters(symbol,end-NW_WARM*QUARTER,terminal_open,as_of,terminal_end=end)
+            projected=project_closed_minutes(self,symbol,QUARTER,terminal_open,end,as_of)
+            direct=() if projected else self.range(symbol,QUARTER,terminal_open,end,as_of)
+            terminal=projected or direct
+            quarters=(*prefix,*terminal) if prefix and terminal else ()
+            independent_terminal=bool(direct)
+        else:
+            quarters=scoped_quarters
             need(type(quarters) is tuple and len(quarters)==NW_WARM and all(
                 type(r) is ClosedBar and r.valid(QUARTER) and r.open_ms==end-(NW_WARM-i)*QUARTER
                 and r.received_ms<=as_of for i,r in enumerate(quarters)),'C11_HISTORICAL_VERSION_GRID')
         minutes=self.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
         last=self.range(symbol,MINUTE,end-MINUTE,end,as_of)
-        candles=tuple(Candle15(r.open_ms,r.close,r.received_ms) for r in quarters)
+        candles=tuple((IndependentBackupCandle15 if independent_terminal and r.open_ms==end-QUARTER else Candle15)(
+                      r.open_ms,r.close,r.received_ms) for r in quarters)
         signal=classify(end,as_of,candles,last[0].close if last else None) if quarters else None
         return candles,minutes,signal
 
