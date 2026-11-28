@@ -50,7 +50,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     attrs=dict(known=True,observed_at_ms=end,
                loss_atr15=.10,guard_atr5=.10,guard_multiplier=2.,
                signed_er=.2,previous_signed_er=.2,
-               source_at15=end,source_at5=end,source_er=end)
+               source_at15=end,source_at5=end,source_at_er=end)
     current=clock[0]
     last_hour=end//HOUR*HOUR
     if not policy.bars.range(symbol,HOUR,last_hour-HOUR,last_hour,current):
@@ -176,7 +176,16 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                                     mark*1.001,mark*.999,mark,10_000,mark*10_000),))
         meta=(dict(tick=tick), (tier,))
         with patch.object(policy.facts,'market_meta',return_value=meta):
-            danger=policy.facts._early(bot,trade,next_close,campaign)
+            try:
+                danger=policy.facts._early(bot,trade,next_close,campaign)
+            except KeyError as exc:
+                # Only known schema field names from this public-data fixture.
+                fields={'id','tick','minNotional','maintenanceMarginRate','info','cum',
+                        'E','known','loss_atr15','guard_atr5','guard_multiplier','signed_er',
+                        'previous_signed_er','source_at15','source_at5','source_at_er'}
+                key=exc.args[0] if exc.args and isinstance(exc.args[0],str) and exc.args[0] in fields else 'UNKNOWN'
+                print('C11_LIFECYCLE_RISK_FIELD',key,flush=True)
+                raise AssertionError('C11_LIFECYCLE_RISK_FIELD_MISSING') from exc
         assert danger is not None, ('C11_LIFECYCLE_NO_EARLY_RISK_RESULT_AT_ACTUAL_FILL_PRICE',
                                     mark,stop,danger,policy.facts.risk_replay_start(trade,campaign[0])-end)
         (state,atr),replayed,_=danger

@@ -221,6 +221,9 @@ if errors:
     clock=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_CLOCK_OFFSETS(?: -?[0-9]{1,16}){3}',row)]
     if clock:
         print(clock[-1])
+    fields=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_RISK_FIELD [A-Za-z0-9_]{1,24}',row)]
+    if fields:
+        print(fields[-1])
     numbers=re.compile(r'^AssertionError: \((?:.C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH.), \[\((?:[0-9, ]{0,40})\)\]\)$')
     for row in rows:
         if numbers.fullmatch(row):
