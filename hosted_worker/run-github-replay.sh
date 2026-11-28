@@ -215,6 +215,13 @@ if errors:
     flows=[row for row in rows if re.fullmatch(r'C11_LATE_DELIVERY_FLOW(?: (?:STRATEGY|RANK|POLICY|EXPIRY|RESOLVE)_(?:ENTER|VALUE|NONE|EXCEPTION)){1,42}',row)]
     if flows:
         print(flows[-1])
+    depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
+    if depth:
+        print(depth[-1])
+    numbers=re.compile(r'^AssertionError: \((?:.C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH.), \[\((?:[0-9, ]{0,40})\)\]\)$')
+    for row in rows:
+        if numbers.fullmatch(row):
+            print(row)
     print('first failing fixture site: '+(sites[-1] if sites else 'unknown')+'; '+name+'; '+(', '.join(reasons) if reasons else 'no allowlisted code'))
 else:
     print('no exception signature; last confirmed stage: immutable image and fixture loaded')

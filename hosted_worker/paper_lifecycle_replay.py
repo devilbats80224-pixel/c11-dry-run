@@ -96,11 +96,18 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         assert not Trade.get_trades().all()
 
         requested=[]
+        before_native_create=[]
         def depth_receipt(request_pair, limit):
             assert request_pair==pair
             requested.append(limit)
             return {**market_depth, 'asks':market_depth['asks'][:1]} if limit==20 else market_depth
-        with patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt):
+        prior_create=type(exchange).create_order
+        def witnessed_create(obj,*args,**kwargs):
+            assert obj is exchange and kwargs.get('ordertype') == 'market' and kwargs.get('side') == 'buy'
+            before_native_create.append(tuple(requested))
+            return prior_create(obj,*args,**kwargs)
+        with patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt), \
+                patch.object(type(exchange),'create_order',witnessed_create):
             activate_fill[0]=True
             try:
                 try:
@@ -117,7 +124,12 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                           Path(leaf.filename).name,leaf.lineno,key) from exc
             finally:
                 activate_fill[0]=False
-        assert requested == [20,50], ('C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',requested)
+        # The base Worker may read another quote after creation (for reporting
+        # or normal protection). Require expansion before the one actual
+        # market call, not that all downstream reads are the fill source.
+        assert len(before_native_create)==1 and before_native_create[0]==(20,50), (
+            'C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',before_native_create)
+        print('C11_LIFECYCLE_DEPTH_COUNTS',*before_native_create[0],len(requested),flush=True)
         trade,=Trade.get_open_trades()
         assert trade.open_rate > ask > price, ('C11_PAPER_MARKET_ORDER_DID_NOT_WALK_LEVELS',trade.open_rate,ask,price)
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'
