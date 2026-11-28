@@ -2,6 +2,8 @@
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+import os
+import sqlite3
 from unittest.mock import patch
 
 from causal_bars import ClosedBar, HOUR, MINUTE
@@ -9,6 +11,59 @@ from entry_verdict_receipt import ADMISSION
 from atr_component import ceil_tick
 from paper_lifecycle_receipts import require_local_lifecycle
 from paper_lifecycle_tape import known_positive_inputs
+
+
+class SimulatedInterruption(BaseException):
+    """Disposable fixture only; bypass ordinary failed-order cleanup."""
+
+
+def prove_restart_routing(bot, policy, pair, end):
+    """Reopen both persistence surfaces and exercise the native stop boundary."""
+    from campaign_journal import CampaignJournal
+    from freqtrade.enums import ExitCheckTuple, ExitType
+    from freqtrade.freqtradebot import FreqtradeBot
+    from freqtrade.persistence import Trade
+
+    ledger = Path('/c11-paper/trades.c11.paper.sqlite')
+    old = policy.slots
+    journal_path = Path(old.db.execute('PRAGMA database_list').fetchone()[2]).resolve()
+    assert journal_path == Path('/c11-paper/intents.sqlite')
+
+    def receipts():
+        with sqlite3.connect(ledger.as_uri()+'?mode=ro', uri=True) as db:
+            db.execute('PRAGMA query_only=ON')
+            return db.execute(
+                "SELECT o.status,o.filled,o.average,t.open_rate,t.initial_stop_loss "
+                "FROM orders o JOIN trades t ON t.id=o.ft_trade_id "
+                "WHERE t.pair=? AND o.ft_order_side='buy'", (pair,)).fetchall()
+
+    before = receipts()
+    assert len(before)==1 and before[0][0]=='closed' and before[0][1]>0 and (
+        0<before[0][4]<before[0][2]==before[0][3]), 'C11_CRASH_NATIVE_FILL_NOT_DURABLE'
+    with sqlite3.connect(journal_path.as_uri()+'?mode=ro', uri=True) as db:
+        pending=db.execute("SELECT ref FROM intents WHERE kind='entry' AND pair=? AND end_ms=?",
+                           (pair,end)).fetchone()
+        assert pending==(None,), 'C11_CRASH_RECEIPT_ALREADY_ACKNOWLEDGED'
+    print('C11_CRASH_DURABLE_NATIVE_FILL_BEFORE_ACK',flush=True)
+
+    # Discard in-memory journal state and ORM identity map. This stage proves
+    # the restart routing boundary; a real subprocess restart and exit fill
+    # remain separate acceptance criteria before deployment.
+    old.db.close()
+    policy.slots=bot.entry_journal=bot.slots=CampaignJournal(journal_path)
+    Trade.session.remove()
+    trade,=Trade.get_open_trades()
+    reconciled=policy.reconcile_restart(bot)
+    assert not bot.create_trade(pair) and receipts()==before, 'C11_CRASH_DUPLICATE_NATIVE_BUY'
+    observed=[]
+    def native_transport(_bot,received,rate,reason,**kwargs):
+        observed.append(received.id==trade.id and reason.exit_type is ExitType.STOP_LOSS)
+        return True
+    with patch.object(FreqtradeBot,'execute_trade_exit',native_transport):
+        routed=bot.execute_trade_exit(trade,trade.initial_stop_loss,ExitCheckTuple(ExitType.STOP_LOSS))
+    print('C11_CRASH_REOPENED_FATE',int(reconciled),int(routed is True),len(observed),flush=True)
+    assert routed is True and observed==[True], 'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED'
+    print('C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT',flush=True)
 
 
 def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
@@ -130,6 +185,17 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             activate_fill[0]=True
             try:
                 try:
+                    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes':
+                        with patch.object(bot.entry_journal,'acknowledge_paper_buy',
+                                          side_effect=SimulatedInterruption):
+                            try:
+                                bot.create_trade(pair)
+                            except SimulatedInterruption:
+                                pass
+                            else:
+                                raise AssertionError('C11_CRASH_DID_NOT_REACH_ACK_BOUNDARY')
+                        prove_restart_routing(bot,policy,pair,end)
+                        return
                     assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
                 except KeyError as exc:
                     # This isolated fixture has no user records or secrets.

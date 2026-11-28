@@ -171,7 +171,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -224,6 +224,9 @@ if errors:
     fields=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_RISK_FIELD [A-Za-z0-9_]{1,24}',row)]
     if fields:
         print(fields[-1])
+    crash=[row for row in rows if re.fullmatch(r'C11_CRASH_(?:DURABLE_NATIVE_FILL_BEFORE_ACK|REOPENED_FATE [01] [01] [0-9]+)',row)]
+    for row in crash:
+        print(row)
     numbers=re.compile(r'^AssertionError: \((?:.C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH.), \[\((?:[0-9, ]{0,40})\)\]\)$')
     for row in rows:
         if numbers.fullmatch(row):
@@ -240,7 +243,9 @@ PYFAIL
         fi
         return 1
     }
-    if [ "$lifecycle" = yes ]; then
+    if [ "${C11_CI_DURABLE_FILL_RESTART:-no}" = yes ]; then
+        grep -Fx C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT "$out/warm-runtime.log" || return 1
+    elif [ "$lifecycle" = yes ]; then
         grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
     fi
     if [ "$terminal_gap" = yes ]; then
