@@ -38,7 +38,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         dict(filterType='PRICE_FILTER',tickSize='0.001'),
         dict(filterType='MIN_NOTIONAL',notional='5')]
     tier=dict(minNotional=0,maxNotional=1000000,maintenanceMarginRate=.005,
-              maxLeverage=20,info={'cum':0})
+              maxLeverage=20,maintAmt=0.,info={'cum':0})
     attrs=dict(E=end+MINUTE,known=True,observed_at_ms=end,
                loss_atr15=.10,guard_atr5=.10,guard_multiplier=2.,
                signed_er=.2,previous_signed_er=.2,
@@ -103,7 +103,18 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         with patch.object(Exchange,'fetch_l2_order_book',side_effect=depth_receipt):
             activate_fill[0]=True
             try:
-                assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
+                try:
+                    assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
+                except KeyError as exc:
+                    # This isolated fixture has no user records or secrets.
+                    # Publish only the source/line of a missing metadata key.
+                    import traceback
+                    frames=traceback.extract_tb(exc.__traceback__)
+                    leaf=frames[-1]
+                    metadata={'maintAmt','markPrice','timeInForce','contractSize','fees','timestamp'}
+                    key=exc.args[0] if exc.args and isinstance(exc.args[0],str) and exc.args[0] in metadata else 'UNKNOWN'
+                    raise AssertionError('C11_LIFECYCLE_NATIVE_METADATA_MISSING',
+                          Path(leaf.filename).name,leaf.lineno,key) from exc
             finally:
                 activate_fill[0]=False
         assert requested == [20,50], ('C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',requested)
