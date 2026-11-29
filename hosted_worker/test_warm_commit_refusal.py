@@ -307,6 +307,33 @@ assert store.range(consistent,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
 assert store.range(consistent,FIVE,E-QUARTER,E,stamp)==wide5
 assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
 
+# The Mac #65 incumbent path can have a valid, incomplete primary minute
+# sequence and a directly observed 5m candle. The exact candidate response
+# completes the minute sequence; its first projected 5m differs, even though
+# both sources give the same whole 15m OHLCV. Keep the original observations,
+# fill the absent minute, and make the coherent candidate projection usable.
+unequal = 'TWOWIDEUSDT'
+unequal_scope = SimpleNamespace(generation=21, symbol=unequal, end=E)
+revised = list(fixed)
+revised[1] = replace(revised[1], volume=2., quote=2.)
+revised[6] = replace(revised[6], volume=0., quote=0.)
+revised5 = (replace(wide5[0],volume=6.,quote=6.),
+            replace(wide5[1],volume=4.,quote=4.),wide5[2])
+old_incomplete = tuple(x for index,x in enumerate(fixed) if index != 13)
+store.record(unequal,MINUTE,old_incomplete)
+store.record(unequal,FIVE,wide5)
+store.record(unequal,QUARTER,wide15)
+notes.clear()
+route.prepared=(proof,unequal_scope,object(),((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15)),False)
+actual=route.frame(proof)
+assert actual==wide15, (
+    'C11_HELD_DISTINCT_PROVEN_FIVE_ROLLED_BACK_COMPLETE_CANDIDATE',
+    'expected exact candidate minute projection and committed usable strategy frame',
+    f'actual frame_count={len(actual)}; first conflict={[n[3] for n in notes if n[2]=="atomic_refusal"]}')
+assert store.range(unequal,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
+assert store.range(unequal,FIVE,E-QUARTER,E,stamp)==wide5
+assert store.range(unequal,QUARTER,E-QUARTER,E,stamp)==wide15
+
 # The previous exact holding might be stuck on a missing closed context
 # minute. A later validated public backfill can describe that historical
 # decision, but must not create the old next-open exit now.
