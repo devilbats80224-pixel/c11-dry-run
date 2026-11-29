@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
@@ -178,7 +178,8 @@ warm() {
     divergent_fallback=no
     mixed_history_pressure=no
     lifecycle=no
-    if [ "$2" = warm ]; then lifecycle=yes; fi
+    if [ "$2" = warm ] || [ "$2" = warm-clean-restart ]; then lifecycle=yes; fi
+    if [ "$2" = warm-clean-restart ]; then C11_CI_DURABLE_FILL_RESTART=clean; fi
     if [ "$2" = warm-divergent-fallback ]; then divergent_fallback=yes; fi
     if [ "$2" = warm-mixed-history-pressure ]; then mixed_history_pressure=yes; fi
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
@@ -276,6 +277,10 @@ PYFAIL
     if [ "${C11_CI_DURABLE_FILL_RESTART:-no}" = yes ]; then
         grep -Fx C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_FRESH_PROCESS_EXACT_PROTECTIVE_SELL_PERSISTED "$out/warm-runtime.log" || return 1
+    elif [ "${C11_CI_DURABLE_FILL_RESTART:-no}" = clean ]; then
+        for marker in C11_CLEAN_HANDOFF_OLD_WORKER_DURABLE_POSITION C11_CLEAN_HANDOFF_FRESH_WORKER_SAME_TRADE_AND_STOP C11_CLEAN_HANDOFF_SAME_POSITION_PROTECTIVE_SELL_PERSISTED; do
+            grep -Fx "$marker" "$out/warm-runtime.log" || return 1
+        done
     elif [ "$lifecycle" = yes ]; then
         grep -Fx C11_PACKAGED_OCCUPIED_WITH_ROOM_ORIGINAL_ENTRY_PERSISTS_BUY "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
@@ -487,4 +492,9 @@ PY_COLD_FAILURE
     fi
     return 1
 }
-case "$2" in package-entry) package_entry;; warm|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+case "$2" in package-entry)
+    package_entry
+    # Independently load the same artifact and fresh fixture volume.
+    sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
+    ;;
+    warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac

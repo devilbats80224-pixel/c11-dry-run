@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import os
 import sqlite3
 from unittest.mock import patch
@@ -48,6 +49,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     import freqtrade.freqtradebot as ft_mod
 
     bot = worker.freqtrade
+    restart=os.environ.get('C11_CI_DURABLE_FILL_RESTART','no')
     assert isinstance(bot, FreqtradeBot) and bot.native_paper_exchange()
     assert not Trade.get_trades().all(), 'C11_LIFECYCLE_MUST_START_WITH_EMPTY_PAPER_LEDGER'
     initial_clock=clock[0]
@@ -146,7 +148,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         # ordinary replay: the separate interruption fixture requires a flat
         # account so the recovered fill is unambiguous.
         incumbent=None
-        if os.environ.get('C11_CI_DURABLE_FILL_RESTART')!='yes':
+        if restart=='no':
             incumbent=Trade(exchange='binance',pair='FIXTUREHELD/USDT:USDT',
                 base_currency='FIXTUREHELD',stake_currency='USDT',is_open=True,
                 amount=10.,stake_amount=10.,open_rate=1.,fee_open=.0005,
@@ -171,7 +173,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             activate_fill[0]=True
             try:
                 try:
-                    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes':
+                    if restart=='yes':
                         with patch.object(bot.entry_journal,'acknowledge_paper_buy',
                                           side_effect=SimulatedInterruption):
                             try:
@@ -181,6 +183,16 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                             else:
                                 raise AssertionError('C11_CRASH_DID_NOT_REACH_ACK_BOUNDARY')
                         durable_interruption(policy,pair,end)
+                    if restart=='clean':
+                        assert bot.create_trade(pair), 'C11_CLEAN_HANDOFF_INITIAL_FILL_FAILED'
+                        held,=Trade.get_open_trades()
+                        order,=held.orders
+                        assert policy.slots.owns(held) and policy.slots.paper_buy_receipt(pair,end,order.order_id)
+                        assert not order.ft_is_open
+                        proof=[held.id,held.pair,held.amount,held.open_rate,held.initial_stop_loss,order.order_id]
+                        Path('/c11-paper/clean-handoff-fixture.json').write_text(json.dumps(proof))
+                        print('C11_CLEAN_HANDOFF_OLD_WORKER_DURABLE_POSITION',flush=True)
+                        return
                     assert incumbent is not None
                     incumbent_id=incumbent.id
                     from freqtrade.persistence import PairLocks
