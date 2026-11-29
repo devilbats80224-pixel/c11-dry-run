@@ -132,7 +132,7 @@ import runpy,sys
 sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy","/lista-fixture"]
 sys.argv = ["/lista-fixture/lista_native_cold_replay.py","/lista-public"]
 runpy.run_path(sys.argv[0], run_name="__main__")'
-    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
             --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \
@@ -225,7 +225,7 @@ import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
 frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
-code=re.compile(r'\bC11_[A-Z0-9_]{4,85}\b')
+code=re.compile(r'\b(?:C11_[A-Z0-9_]{4,85}|NO_PAPER_ORDER_TEST_BOUNDARY)\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
 errors=[(m[1],sorted(set(code.findall(row)))) for row in rows if (m:=fault.match(row))]
 if errors:
@@ -262,6 +262,10 @@ if errors:
     for row in rows:
         if numbers.fullmatch(row):
             print(row)
+    evidence=[(kind, codes) for kind,codes in errors[:-1] if codes]
+    if evidence:
+        inner, reasons_inner=evidence[-1]
+        print('prior bounded fixture error: '+inner+'; '+', '.join(reasons_inner))
     print('first failing fixture site: '+(sites[-1] if sites else 'unknown')+'; '+name+'; '+(', '.join(reasons) if reasons else 'no allowlisted code'))
 else:
     print('no exception signature; last confirmed stage: immutable image and fixture loaded')

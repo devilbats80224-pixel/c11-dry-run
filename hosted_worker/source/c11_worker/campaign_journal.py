@@ -1,5 +1,6 @@
 """Couple archived slot state to Freqtrade's durable native order identities."""
-from decimal import Decimal
+from decimal import Decimal, DecimalException
+import re
 import math
 import sqlite3
 
@@ -239,16 +240,25 @@ class CampaignJournal(EntryJournal):
                               (trade.id,)).fetchone()
         if row is None or row[0]!=trade.pair or row[2]!=trade.exit_reason or row[2] not in EXIT_REASONS:
             return None
-        pair,clock,reason,quantity,price,reference = row
-        matched = [o for o in sells if o.order_id==reference and o.safe_filled==quantity and o.average==price]
+        pair,clock,reason,quantity,_reference_rate,reference = row
+        # The reservation rate is not the native market fill price. Settle
+        # only the exact local native terminal order and its recorded average.
+        matched = [o for o in sells if o.order_id==reference and o.ft_pair==pair
+                   and o.ft_order_side=='sell' and o.ft_is_open is False and o.status=='closed'
+                   and o.safe_filled==quantity and type(o.average) in (int,float)
+                   and math.isfinite(o.average) and o.average>0]
         if len(matched)!=1:
             return None
-        stamp = matched[0].order_filled_utc
-        if stamp is None or not clock <= int(stamp.timestamp()*1000) < clock+60000:
+        native = matched[0]
+        created, filled = native.order_date_utc, native.order_filled_utc
+        if created is None or filled is None:
             return None
-        # Archive slot clock is the end-label of the bar whose open/intrabar
-        # action just settled. Native real time and this logical label differ.
-        return clock+60000,reason
+        created_ms, filled_ms = (int(value.timestamp()*1000) for value in (created,filled))
+        if not clock <= created_ms < clock+MINUTE or filled_ms < created_ms:
+            return None
+        # A dispatch must still be assigned to the original active minute.
+        # An exact native fill arriving later cannot retroactively free a slot.
+        return (filled_ms//MINUTE+1)*MINUTE,reason
 
     def owns(self, trade):
         rows = self.db.execute(
@@ -257,6 +267,51 @@ class CampaignJournal(EntryJournal):
             (trade.pair,),
         )
         return any(self.native_entry(trade, reference, quantity) for reference, quantity in rows)
+
+    def paper_correction(self, trade, order, entry_ms, closed_ms):
+        """Check an explicitly tagged historical adjustment, never a native fill."""
+        key = 'c11_paper_historical_adjustment_v1'
+        if trade.exit_order_status != 'paper_history_adjusted':
+            return None
+        proof = trade.get_custom_data(key)
+        if type(proof) is not dict or set(proof) != {
+            'schema', 'trade_id', 'pair', 'buy_ref', 'entry_ms', 'close_ms',
+            'quantity', 'open_rate', 'close_rate', 'fee_open', 'fee_close',
+            'funding', 'net', 'cause', 'archive_sha256', 'funding_sha256', 'approval',
+            'before',
+        }:
+            return None
+        if (proof['schema'] != key or proof['trade_id'] != trade.id or
+                proof['pair'] != trade.pair or proof['buy_ref'] != order.order_id or
+                proof['entry_ms'] != entry_ms or proof['close_ms'] != closed_ms or
+                proof['cause'] != 'EARLY2_QUOTE_BREAK_NEXT_OPEN' or
+                trade.exit_reason != proof['cause'] or trade.close_rate_requested is not None or
+                type(closed_ms) is not int or not entry_ms < closed_ms or closed_ms % MINUTE or
+                type(proof['before']) is not dict or not proof['before'] or
+                any(type(proof[k]) is not str or re.fullmatch(r'[0-9a-f]{64}', proof[k]) is None
+                    for k in ('archive_sha256', 'funding_sha256')) or
+                type(proof['approval']) is not str or not proof['approval']):
+            return None
+        try:
+            numbers = [Decimal(proof[k]) for k in (
+                'quantity', 'open_rate', 'close_rate', 'fee_open', 'fee_close', 'funding', 'net')]
+            if not all(v.is_finite() for v in numbers):
+                return None
+            quantity, opening, closing, entry_fee, exit_fee, funding, net = numbers
+            if min(quantity, opening, closing) <= 0 or min(entry_fee, exit_fee) < 0:
+                return None
+            cost = quantity * opening * (1+entry_fee)
+            calculated = (quantity * closing * (1-exit_fee) - cost + funding).quantize(Decimal('0.00000001'))
+            ratio = float(calculated / cost * Decimal(5))
+            if (numbers != [Decimal(str(v)) for v in (
+                    order.safe_filled, trade.open_rate, trade.close_rate, trade.fee_open, trade.fee_close,
+                    trade.funding_fees, trade.close_profit_abs)] or
+                    trade.realized_profit != trade.close_profit_abs or net != calculated or
+                    not math.isclose(trade.close_profit, ratio, rel_tol=1e-12, abs_tol=1e-12)):
+                return None
+        except (DecimalException, TypeError, ValueError):
+            return None
+        return closed_ms + MINUTE, proof['cause']
 
     def recover_exact_paper_buy(self, trades):
         # A durable reservation alone is never an order identity. Only a
@@ -351,11 +406,22 @@ class CampaignJournal(EntryJournal):
                 closed = int(trade.close_date_utc.timestamp() * 1000)
                 sells = [o for o in trade.orders if o.ft_order_side == 'sell' and o.ft_is_open is False
                          and o.status == 'closed' and o.safe_filled > 0 and o.order_id.startswith('dry_run_sell_')]
-                if (closed <= end or not sells or not all(not o.ft_is_open for o in trade.orders)
-                        or not self.closed_quantity(sells, qty)):
+                if closed <= end or any(o.ft_is_open for o in trade.orders):
                     return False
-                settled = ((closed,ORDINARY_HARD_EXIT) if trade.exit_reason==ORDINARY_HARD_EXIT
-                           else self.settled_route(trade,sells))
+                if getattr(trade,'exit_order_status',None) == 'paper_history_adjusted':
+                    if len(trade.orders)!=1 or self.exit_reserved(trade.id):
+                        return False
+                    key=f'{trade.id}:{trade.pair}'
+                    if self.db.execute(
+                        "SELECT 1 FROM intents WHERE kind<>'entry' AND (pair=? OR pair=?)",
+                        (trade.pair,key)).fetchone():
+                        return False
+                    settled = self.paper_correction(trade,trade.orders[0],end,closed)
+                else:
+                    if not sells or not self.closed_quantity(sells, qty):
+                        return False
+                    settled = ((closed,ORDINARY_HARD_EXIT) if trade.exit_reason==ORDINARY_HARD_EXIT
+                               else self.settled_route(trade,sells))
                 if settled is None:
                     return False
                 release, exit_reason = settled
@@ -377,5 +443,4 @@ class CampaignJournal(EntryJournal):
 
     @staticmethod
     def closed_quantity(sells, quantity):
-        from decimal import Decimal
         return sum(Decimal(str(order.safe_filled)) for order in sells) == Decimal(str(quantity))

@@ -9,7 +9,7 @@ from entry_verdict_receipt import ADMISSION, ORDER_FACT, publish
 
 from c11_native_runner_v1 import C11PreAmountOfflineRunnerV1, SyntheticExchange
 from c11_native_rules import ceil_tick, paper_entry
-from c11_paper_exchange import C11PaperExchange, PaperEntryQuoteRefused
+from c11_paper_exchange import C11PaperExchange, PaperEntryQuoteRefused, PaperExecutionUnavailable
 from freqtrade.enums import ExitType
 from freqtrade.exceptions import OperationalException
 from freqtrade.persistence import Trade
@@ -31,16 +31,26 @@ class EntryJournal:
             fill_price REAL NOT NULL, stop REAL NOT NULL, created_ms INTEGER NOT NULL,
             PRIMARY KEY(pair,end_ms))""")
 
-    def prepare_paper_buy(self, pair, plan, clock, depth, order):
+    def prepare_paper_buy(self, pair, plan, clock, depth, order, *, observed_ask=None, price_tick=None):
         ref=order.get('id')
         created=order.get('timestamp')
-        values=(plan.quantity,clock.signal_close,depth.asks[0][0],plan.price,plan.stop)
+        if depth is None:
+            ask = observed_ask
+            average = order.get('average')
+            if (type(average) not in (int,float) or not math.isfinite(average) or average <= 0
+                    or type(ask) not in (int,float) or not math.isfinite(ask) or ask <= 0):
+                raise OperationalException('C11_PAPER_NATIVE_RECEIPT_PRICE_INVALID')
+            stop = ceil_tick(average * .94, price_tick)
+            values = (plan.quantity, clock.signal_close, ask, average, stop)
+            valid_created = type(created) is int and plan.decision_ms <= created < clock.valid_until_ms
+        else:
+            values=(plan.quantity,clock.signal_close,depth.asks[0][0],plan.price,plan.stop)
+            valid_created = type(created) is int and plan.decision_ms<=depth.received_ms<=created<depth.expires_ms
         if (type(ref) is not str or not ref.startswith(f'dry_run_buy_{pair}_')
                 or order.get('symbol')!=pair or order.get('type')!='market'
                 or order.get('side')!='buy' or order.get('status')!='closed'
                 or order.get('filled')!=plan.quantity or order.get('remaining')!=0
-                or order.get('average')!=plan.price or type(created) is not int
-                or not plan.decision_ms<=depth.received_ms<=created<depth.expires_ms
+                or order.get('average')!=values[3] or not valid_created
                 or not all(math.isfinite(x) and x>0 for x in values)):
             raise OperationalException('C11_PAPER_NATIVE_PRECOMMIT_INVALID')
         with self.db:
@@ -73,9 +83,12 @@ class EntryJournal:
 
     def acknowledge_paper_buy(self, pair, plan, clock, depth, order, fill_price):
         stamp = order.order_filled_utc
+        actual = self.db.execute('SELECT observed_ask,fill_price FROM c11_paper_buy_precommit '
+                                 'WHERE pair=? AND end_ms=? AND reference=?',
+                                 (pair,plan.decision_ms,order.order_id)).fetchone()
         if (stamp is None or order.ft_is_open or order.status != 'closed'
                 or order.ft_order_side != 'buy' or order.safe_filled != plan.quantity
-                or fill_price != plan.price or not order.order_id.startswith('dry_run_buy_')):
+                or actual is None or fill_price != actual[1] or not order.order_id.startswith('dry_run_buy_')):
             raise OperationalException('C11_PAPER_ENTRY_FILLED_RECEIPT_INVALID')
         filled = int(stamp.timestamp()*1000)
         if filled < plan.decision_ms:
@@ -88,8 +101,7 @@ class EntryJournal:
             if row.rowcount != 1:
                 raise OperationalException('C11_ENTRY_INTENT_RECEIPT_CONFLICT')
             self.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
-                            (pair,plan.decision_ms,order.order_id,clock.signal_close,
-                             depth.asks[0][0],fill_price,filled))
+                            (pair,plan.decision_ms,order.order_id,clock.signal_close,actual[0],fill_price,filled))
             if self.db.execute('DELETE FROM c11_paper_buy_precommit WHERE pair=? AND end_ms=? AND reference=?',
                                (pair,plan.decision_ms,order.order_id)).rowcount!=1:
                 raise OperationalException('C11_PAPER_NATIVE_PRECOMMIT_NOT_MATCHED')
@@ -205,35 +217,24 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 or {t.pair: (t.amount, t.open_rate, t.initial_stop_loss) for t in open_trades} !=
                    {p.pair: (p.quantity, p.entry, p.initial_stop) for p in facts.incumbent}):
             return denied('ENTRY_POSITION_STATE_CHANGED')
-        if enter_tag=='c11_primary' and self.strategy.preview_primary(**features).state!='PRIMARY_SIGNAL_ONLY':
+        # A managed analyzed frame already went through this exact original
+        # strategy once. Synthetic direct runners still use their own preview.
+        primary_already_decided = (trace is not None and trace['pair'] == pair
+                                   and trace.get('primary_receipt_accepted') is True)
+        if (enter_tag == 'c11_primary' and not primary_already_decided
+                and self.strategy.preview_primary(**features).state != 'PRIMARY_SIGNAL_ONLY'):
             return denied('ENTRY_PRIMARY_RECHECK_DENIED')
         if enter_tag=='c11_nw5' and (len(open_trades)>=2 or not self.entry_journal.nw5_bound(
                 pair,facts.decision_ms,self.entry_journal.pending_nw5)):
             return denied('ENTRY_NW5_ROUTE_NOT_BOUND')
         if enter_tag=='c11_supplement' and (self.entry_journal.pending_sweep is None or open_trades):
             return denied('ENTRY_SUPPLEMENT_NOT_AVAILABLE')
-        depth = None
         stage = 'ENTRY_PLAN_REFERENCE_ERROR'
         try:
-            if native_market:
-                from native_protection import paper_buy_depth_for
-                indicative = paper_entry(facts,slots=self.slots,buffered_liquidation=self.buffered_liquidation)
-                if indicative is None:
-                    return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
-                stage = 'ENTRY_PLAN_DEPTH_ERROR'
-                depth_failure = [None]
-                token = ORDER_FACT.set(depth_failure)
-                try:
-                    depth = paper_buy_depth_for(exchange,pair,clock.valid_until_ms,indicative.quantity)
-                finally:
-                    ORDER_FACT.reset(token)
-                if depth is None:
-                    return denied(depth_failure[0] or 'ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
-                stage = 'ENTRY_PLAN_EXECUTION_ERROR'
-                plan = plan_paper_market_buy(exchange,pair,facts,self.slots,
-                    self.buffered_liquidation,depth,indicative.quantity)
-            else:
-                plan = paper_entry(facts, slots=self.slots, buffered_liquidation=self.buffered_liquidation)
+            # Original strategy/account sizing uses the exact signal basis.
+            # Freqtrade alone obtains the execution observation and reports
+            # the completed market price; C11 does not forecast a price.
+            plan = paper_entry(facts, slots=self.slots, buffered_liquidation=self.buffered_liquidation)
         except (ValueError, ArithmeticError, TypeError, KeyError, AssertionError) as exc:
             # Expose only reviewed reason codes; native exceptions can
             # include requests or other fields unsuitable for diagnostics.
@@ -245,20 +246,23 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                           and type(exc.args[0]) is str else stage)
         if plan is None:
             return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
-        if depth is not None:
-            if time.time_ns()//1_000_000 >= depth.expires_ms:
-                return denied('ENTRY_PAPER_ASK_NOT_EXECUTABLE')
-            price = plan.price
         self.strategy.entry_plan = plan
+        def native_witness(order):
+            self.entry_journal.prepare_paper_buy(pair,plan,clock,None,order,
+                observed_ask=guard['observed_ask'],price_tick=facts.meta['tick'])
         try:
-            context = (exchange.observed_paper_buy(pair,plan.quantity,plan.price,depth,
-                       witness=lambda order: self.entry_journal.prepare_paper_buy(pair,plan,clock,depth,order))
-                       if depth else nullcontext())
+            context = (exchange.native_paper_buy(pair,plan.quantity,plan.price,plan.decision_ms,
+                       clock.valid_until_ms,witness=native_witness) if native_market else nullcontext())
             with context as guard:
                 if not self.entry_journal.reserve('entry', pair, plan.decision_ms, plan.quantity):
                     return denied('ENTRY_RESERVATION_REFUSED')
                 try:
                     ok = super().execute_entry(pair, plan.stake, price=price, enter_tag=enter_tag)
+                except PaperExecutionUnavailable:
+                    if guard is None or not guard['started'] or guard['completed']:
+                        raise
+                    self.entry_journal.release_unsent_paper_buy(pair,plan.decision_ms,plan.quantity)
+                    return denied('NATIVE_PAPER_EXECUTION_NO_MARKET_RESPONSE')
                 except PaperEntryQuoteRefused:
                     if guard is None or guard['started']:
                         raise
@@ -268,10 +272,11 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                     self.entry_journal.release_unsent_paper_buy(pair,plan.decision_ms,plan.quantity)
             if ok:
                 opened = next(t for t in Trade.get_open_trades() if t.pair == pair)
-                if opened.amount != plan.quantity or opened.stop_loss != plan.stop or len(opened.orders) != 1:
+                expected_stop = ceil_tick(opened.open_rate*.94, facts.meta['tick']) if native_market else plan.stop
+                if opened.amount != plan.quantity or opened.stop_loss != expected_stop or len(opened.orders) != 1:
                     raise OperationalException('C11_ENTRY_NATIVE_RECEIPT_DRIFT')
                 if native_market:
-                    self.entry_journal.acknowledge_paper_buy(pair,plan,clock,depth,opened.orders[0],opened.open_rate)
+                    self.entry_journal.acknowledge_paper_buy(pair,plan,clock,None,opened.orders[0],opened.open_rate)
                 else:
                     self.entry_journal.acknowledge('entry', pair, plan.decision_ms, opened.orders[0].order_id)
                 self.slots.enter(facts.decision_ms, facts.symbol)

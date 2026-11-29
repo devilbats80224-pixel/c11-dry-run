@@ -734,3 +734,71 @@ with patch('causal_exit_basis.wall_ms',return_value=clock_now):
         assert (basis is not None)==(frontier==long_end)
 assert frontier==long_end and len(requests_made)==1
 print('C11_LONG_HELD_REPLAY_PERSISTS_FRONTIER_READER_REPLACED_ONCE')
+
+# BANANA-shaped causality: actual isolated market receipt carried exactly the
+# post-fill context minute on a different clock than the starting risk phase.
+# 29 newer bars and policy facts are already validated; no private data.
+live_errors=[]
+for phase in ('prewarm_before_decision','refill_during_decision','candidate_owner_already_pending',
+              'native_reply_after_deadline'):
+    clock_now=finished+(10_000 if phase=='refill_during_decision' else -MINUTE+2_000)
+    prepared=CausalBars(':memory:')
+    prepared.record(history_symbol,MINUTE,ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now))
+    for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+        prepared.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+    prepared.record(history_symbol,QUARTER,
+        tuple(ClosedBar(t,t+QUARTER+1000,100.,100.,98.,98.,1.,100.)
+              for t in range(opened,finished,QUARTER)))
+    first_full_after_fill=opened+MINUTE
+    original_binding=sha256(f'{key}:post-fill:{first_full_after_fill}'.encode()).hexdigest()
+    with prepared.db:
+        prepared.db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+        prepared.db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(1,original_binding,held.pack()))
+    calls=[]
+    def acquire_lead(_bot,sym,width,start,end,limit,**kw):
+        global clock_now
+        calls.append((sym,width,start,end,limit,kw))
+        assert (sym,width,start,end,limit)==(history_symbol,MINUTE,opened,opened+MINUTE,1)
+        if phase=='native_reply_after_deadline':
+            clock_now=finished+MINUTE+1_000
+        prepared.record(sym,width,(replace(late_context,received_ms=clock_now),))
+    probe.policy.bars=prepared
+    probe.policy.candles=SimpleNamespace(query=acquire_lead)
+    probe.policy.facts.risk_replay_start=lambda *_:first_full_after_fill
+    probe.policy.facts._paper_fill_uses_executable_quote=lambda *_:True
+    reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+    with patch('causal_exit_basis.wall_ms',side_effect=lambda:clock_now):
+        if phase=='prewarm_before_decision':
+            lookahead=reader.read(probe,owned_trade,finished-MINUTE)
+            assert lookahead is not None and not lookahead.state.queue()
+            if len(calls)!=1:
+                live_errors.append((phase,'expected held scope to request missing leading minute before deadline',calls))
+        clock_now=finished+10_000
+        if phase=='candidate_owner_already_pending':
+            probe._c11_owned_data_lane=SimpleNamespace(covers_native_public=lambda sym,width,start,end,count:
+                (sym,width,start,end,count)==(history_symbol,MINUTE,opened,finished,30))
+            assert reader.read(probe,owned_trade,finished) is None and not calls
+            clock_now+=1_000
+            prepared.record(history_symbol,MINUTE,(replace(late_context,received_ms=clock_now),))
+        latest=reader.read(probe,owned_trade,finished)
+        # Subsequent passes may inspect the same durable decision; they must
+        # not rerequest the exact input, replay old actions, or create orders.
+        again=reader.read(probe,owned_trade,finished)
+    if phase=='candidate_owner_already_pending':
+        del probe._c11_owned_data_lane
+    expected=[] if phase=='candidate_owner_already_pending' else [
+        (history_symbol,MINUTE,opened,opened+MINUTE,1,{'contiguous':True})]
+    found=latest.state.queue() if latest is not None else None
+    wanted=None if phase=='native_reply_after_deadline' else 'EARLY2_QUOTE_BREAK_NEXT_OPEN'
+    if calls!=expected or found!=wanted:
+        live_errors.append((phase,'expected exact measured receipt and original valid E2 decision',
+                            'requests',calls,'decision',found))
+    if phase=='native_reply_after_deadline':
+        past=Holding.restore(prepared.db.execute(
+            'SELECT payload FROM c11_holding WHERE trade_id=1').fetchone()[0])
+        assert latest is None and again is None and past.old.last_E==finished and not past.queue()
+    if latest is not None:
+        assert again is not None and again.state.pack()==latest.state.pack()
+        assert latest.state.old.hard_stop==94. and latest.state.old.held
+assert not live_errors, ('C11_HELD_EARLY2_LEADING_CONTEXT_NOT_REQUESTED_WHILE_ACTIONABLE',live_errors)
+print('C11_HELD_EARLY2_CONTEXT_REFILLED_BEFORE_OR_WITHIN_DECISION_NO_DUPLICATE')
