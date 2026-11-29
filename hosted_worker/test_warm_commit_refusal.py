@@ -251,9 +251,20 @@ owner_bot=SimpleNamespace(
         query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
 reader=NativeHoldingEvidence(None)
 with patch('causal_exit_basis.wall_ms',return_value=E+1000):
-    reader._refresh_current(owner_bot,owner_symbol,E,E+1000)
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
 assert (owner_symbol,MINUTE) in native_reads
 assert not any(w in (FIVE,QUARTER) for _,w in native_reads), (
     'C11_HELD_PROTECTION_PREEMPTED_CANDIDATE_WIDE_CANDLE_OWNER',
     'expected held protection leaves 5m/15m ownership with the current exact candidate',
     f'actual widths={[width for _,width in native_reads]}')
+
+# Without an authenticated matching candidate, the same protection-only
+# route still owns its original direct fallback. Do not make it dependent
+# on an ineligible or expired roster.
+for candidate in (None, SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=0)):
+    native_reads.clear()
+    owner_bot.feed.candidate=lambda _p:candidate
+    with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+        reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+    assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER]
+print('C11_HELD_AND_CURRENT_CANDIDATE_SHARE_WIDER_CANDLE_OWNER')
