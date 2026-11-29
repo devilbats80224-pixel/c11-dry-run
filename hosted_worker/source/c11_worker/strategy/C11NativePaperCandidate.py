@@ -1,11 +1,32 @@
 """Freqtrade strategy callbacks for the bounded, verified C11 primary path."""
+from dataclasses import dataclass
 from math import isfinite
+from types import MappingProxyType
+
+from analyzed_frame import exact_analyzed_ohlcv
+from committed_projection import frame_sha
 
 from C11OfflineAssemblyV2 import C11OfflineAssemblyV2
 from entry_verdict_receipt import ADMISSION, mark_primary
 from c11_arithmetic import partial_geometry, partial_open_plan
 from freqtrade.exchange import timeframe_to_msecs
 from freqtrade.exceptions import OperationalException
+
+
+@dataclass(frozen=True)
+class PrimaryExecutionReceipt:
+    pair: str
+    end: int
+    frame_digest: str
+    inputs: MappingProxyType
+    clock: object
+
+
+def primary_frame_digest(frame, end):
+    try:
+        return frame_sha(exact_analyzed_ohlcv(frame), end)[0]
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
+        return None
 
 
 class C11NativePaperCandidate(C11OfflineAssemblyV2):
@@ -18,11 +39,14 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
 
     def populate_entry_trend(self, dataframe, metadata):
         out = super().populate_entry_trend(dataframe, metadata)
+        receipts = self.__dict__.setdefault('_c11_primary_execution_receipts', {})
+        pair = metadata['pair']
+        receipts.pop(pair, None)
         inputs = getattr(self, 'primary_inputs', None)
         if inputs is None or out.empty:
             mark_primary('NATIVE_INPUT_UNAVAILABLE')
             return out
-        evidence = inputs(metadata['pair'])
+        evidence = inputs(pair)
         if not evidence:
             mark_primary('NATIVE_INPUT_UNAVAILABLE')
             return out
@@ -35,6 +59,15 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
                   else 'NO_PRIMARY_SIGNAL' if decision.state == 'NO_SIGNAL' else decision.reason)
         mark_primary(reason, force=True)
         if decision.state == 'PRIMARY_SIGNAL_ONLY':
+            digest = primary_frame_digest(out, scope.end_ms)
+            if digest is not None:
+                for key, previous in tuple(receipts.items()):
+                    if previous.end != scope.end_ms:
+                        del receipts[key]
+                capture = getattr(self, 'capture_primary_clock', None)
+                clock = capture(pair, evidence) if callable(capture) else None
+                receipts[pair] = PrimaryExecutionReceipt(
+                    pair, scope.end_ms, digest, MappingProxyType(dict(evidence)), clock)
             out.iat[-1, out.columns.get_loc('enter_long')] = 1
             out.iat[-1, out.columns.get_loc('enter_tag')] = 'c11_primary'
         return out
@@ -42,12 +75,19 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
     def get_entry_signal(self, pair, timeframe, dataframe):
         result = super().get_entry_signal(pair, timeframe, dataframe)
         trace = ADMISSION.get()
-        if trace is not None and trace['pair'] == pair and result[0] and result[1] == 'c11_primary':
-            try:
-                closed = dataframe.iloc[-1]['date']
-                trace['end'] = int(closed.timestamp()*1000) + timeframe_to_msecs(timeframe)
-            except (ValueError, AttributeError, KeyError, TypeError, IndexError, OverflowError):
-                pass
+        if trace is not None and trace['pair'] == pair:
+            trace['primary_receipt'] = None
+            if result[0] and result[1] == 'c11_primary':
+                try:
+                    closed = dataframe.iloc[-1]['date']
+                    end = int(closed.timestamp()*1000) + timeframe_to_msecs(timeframe)
+                    trace['end'] = end
+                    saved = self.__dict__.get('_c11_primary_execution_receipts', {}).get(pair)
+                    if (type(saved) is PrimaryExecutionReceipt and saved.end == end
+                            and primary_frame_digest(dataframe, end) == saved.frame_digest):
+                        trace['primary_receipt'] = saved
+                except (ValueError, AttributeError, KeyError, TypeError, IndexError, OverflowError):
+                    pass
         return result
 
     def is_pair_locked(self, pair, *args, **kwargs):

@@ -115,14 +115,14 @@ class StandalonePolicy:
             mark_primary('NATIVE_EVIDENCE_ERROR')
             return None
 
-    def entry_facts(self, bot, pair, features):
+    def entry_facts(self, bot, pair, features, *, entry_clock=None):
         scope = features['scope']
         end, symbol = scope.end_ms, scope.symbol
         now = time.time_ns() // 1_000_000
         if not self.slots.ready:
             return unavailable_order_fact('ENTRY_FACTS_JOURNAL_NOT_READY')
         try:
-            clock = self.facts.entry_clock(bot, pair, end, features['valid_until_ms'])
+            clock = entry_clock or self.facts.entry_clock(bot, pair, end, features['valid_until_ms'])
             if (type(clock) is not EntryClock or (clock.pair, clock.end_ms) != (pair, end)
                     or not end <= now < min(features['valid_until_ms'], clock.valid_until_ms)
                     or not math.isfinite(clock.signal_close) or clock.signal_close <= 0

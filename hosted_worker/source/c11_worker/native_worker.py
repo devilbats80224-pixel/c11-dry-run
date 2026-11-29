@@ -1,7 +1,7 @@
 """C11 worker using Freqtrade's normal bot constructor and loop."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from decimal import localcontext
+from decimal import Decimal, localcontext
 from importlib.metadata import version
 import math
 import sqlite3
@@ -373,13 +373,64 @@ class PaperBot(C11PaperRecoveryRunner):
         return {**features, 'bound_oi': bound, 'as_of_ms': wall_now,
                 'valid_until_ms': min(wall_now + remaining, features['valid_until_ms'])}
 
+    def capture_primary_clock(self, pair, inputs):
+        from primary_coverage_gate import NativePrimaryHandoff
+        view = getattr(self, '_c11_native_primary_handoff', None)
+        if type(view) is not NativePrimaryHandoff or (view.scoped_warm is None and view.scoped_atr is None):
+            return None
+        clock = self.policy.facts.entry_clock(self, pair, inputs['scope'].end_ms,
+                                              inputs['valid_until_ms'])
+        # False means a specific authenticated ATR selection was required
+        # but absent; never replace it with a different history revision.
+        return clock if clock is not None else False
+
     def entry_inputs(self, pair):
         self._entry_open_clock = None
-        inputs = self.primary_inputs(pair)
-        if inputs is None:
+        trace = ADMISSION.get()
+        if trace is None or 'primary_receipt' not in trace:
+            # The synthetic direct runner does not use a strategy analyzed frame.
+            inputs = self.primary_inputs(pair)
+            if inputs is None:
+                unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+                return None, None
+            return self.policy.entry_facts(self, pair, inputs), inputs
+
+        from C11NativePaperCandidate import PrimaryExecutionReceipt
+        saved = trace['primary_receipt']
+        now = time.time_ns()//1_000_000
+        if (type(saved) is not PrimaryExecutionReceipt or trace['pair'] != pair
+                or (saved.pair,saved.end)!=(pair,trace['end'])
+                or not saved.end <= now < saved.inputs['valid_until_ms']
+                or now // 900_000 * 900_000 != saved.end):
             unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
             return None, None
-        return self.policy.entry_facts(self, pair, inputs), inputs
+        candidate = self.feed.candidate(pair)
+        if (candidate is None or not self.observed_ranked(candidate)
+                or (candidate.pair,candidate.symbol)!=(pair,saved.inputs['scope'].symbol)
+                or type(candidate.ratio) is not Decimal or not candidate.ratio.is_finite()
+                or candidate.ratio < Decimal('.20')):
+            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+            return None, None
+        available = (candidate.expires_ns - time.monotonic_ns())//1_000_000
+        # Use the original decision input unmodified; never reopen its window
+        # on renewal or rerank, and never reacquire this already-seen frame.
+        if available <= 0:
+            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+            return None, None
+        inputs = dict(saved.inputs)
+        inputs['valid_until_ms'] = min(inputs['valid_until_ms'], now+available)
+        self._entry_generation = (pair,candidate.generation)
+        if saved.clock is False:
+            unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
+            return None, None
+        if saved.clock is not None:
+            clock = replace(saved.clock, valid_until_ms=min(saved.clock.valid_until_ms,inputs['valid_until_ms']))
+            facts = self.policy.entry_facts(self,pair,inputs,entry_clock=clock)
+        else:
+            facts = self.policy.entry_facts(self,pair,inputs)
+        if facts is not None:
+            trace['primary_receipt_accepted'] = True
+        return facts, inputs
 
     def get_valid_enter_price_and_stake(self, pair, *args, **kwargs):
         rate, stake, leverage = super().get_valid_enter_price_and_stake(pair, *args, **kwargs)
@@ -387,8 +438,20 @@ class PaperBot(C11PaperRecoveryRunner):
         clock = getattr(self, '_entry_open_clock', None)
         plan = getattr(self.strategy, 'entry_plan', None)
         held = getattr(self.exchange,'_observed_paper_buy',None)
+        trace = ADMISSION.get()
+        bound = self._entry_generation
+        valid_generation = candidate is not None and bound == (pair, candidate.generation)
+        if (candidate is not None and trace is not None and trace['pair'] == pair
+                and trace.get('primary_receipt_accepted') is True
+                and type(bound) is tuple and bound[0] == pair and type(candidate.generation) is int
+                and candidate.generation >= bound[1]):
+            scope = trace['primary_receipt'].inputs['scope']
+            valid_generation = ((candidate.pair,candidate.symbol) == (pair,scope.symbol)
+                                and type(candidate.ratio) is Decimal and candidate.ratio.is_finite()
+                                and candidate.ratio >= Decimal('.20')
+                                and time.monotonic_ns() < candidate.expires_ns)
         if (candidate is None or not self.observed_ranked(candidate)
-                or self._entry_generation != (pair, candidate.generation)
+                or not valid_generation
                 or clock is None or plan is None or (clock.pair,clock.end_ms) != (pair,plan.decision_ms)
                 or held is None or held['pair'] != pair or held['rate'] != rate
                 or held['depth'].market_cost(plan.quantity) is None
