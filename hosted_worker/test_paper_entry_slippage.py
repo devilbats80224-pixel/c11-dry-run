@@ -171,9 +171,88 @@ def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
     print('C11_OUSDT_NATIVE_NORMALIZED_TIER_REACHES_PAPER_ORDER_PLAN')
 
 
+def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth():
+    from json import loads
+    from pathlib import Path
+    from freqtrade.exchange import Exchange
+    from freqtrade.persistence import Trade
+    from c11_native_rules import EntryFacts, archived_buffered_liquidation
+    from c11_native_paper_runner import C11NativePaperRunner, C11PreAmountOfflineRunnerV1
+
+    pair, symbol, end = 'O/USDT:USDT', 'OUSDT', 1795894200000
+    mark = .9229
+    source = Path('/freqtrade/freqtrade/exchange/binance_leverage_tiers.json')
+    tiers = tuple(Exchange.parse_leverage_tier(None, t) for t in loads(source.read_bytes())[pair])
+    meta = dict(lot=1., tick=.0001, minqty=1., maxqty=200000., minnotional=5., maxcost=float('inf'))
+    f = EntryFacts(pair, symbol, end, mark, 1000., 1000., 1443975.0762, 46502645.5493,
+                   meta, tiers, (), False, False, True)
+    for case in ('short_visible_depth', 'no_depth', 'no_strategy_signal', 'no_risk_capacity', 'expired_decision'):
+        timeline = end + (61_000 if case == 'expired_decision' else 8_740)
+        ex = object.__new__(C11PaperExchange)
+        ex._config = {'dry_run': True}
+        ex._dry_run_open_orders = {}
+        ex.exchange_has = lambda _: True
+        ex.price_to_precision = lambda _p, v: round(v, 4)
+        ex.amount_to_contract_precision = lambda _p, q: round(q)
+        ex.amount_to_precision = lambda _p, q: round(q)
+        ex._amount_to_contracts = lambda _p, q: q
+        ex._contracts_to_amount = lambda _p, q: q
+        ex.add_dry_order_fee = lambda _p, order, _mode: {
+            **order, 'fee': {'cost': order['cost']*.0005, 'currency': 'USDT', 'rate': .0005}}
+        fetch = ex.fetch_l2_order_book
+        def quote(requested, limit):
+            if getattr(ex, '_observed_paper_buy', None):
+                return fetch(requested, limit)
+            if case == 'short_visible_depth':
+                return {'symbol': pair, 'timestamp': timeline, 'asks': [[.929, 1.]]}
+            return None
+        ex.fetch_l2_order_book = quote
+        bot = object.__new__(C11NativePaperRunner)
+        bot.config = {'dry_run': True, 'stake_currency': 'USDT'}
+        bot.exchange = ex
+        bot.native_paper_exchange = lambda: True
+        bot._entry_open_clock = EntryClock(pair, end, mark, end + 60_000, True)
+        bot.entry_inputs = lambda _: (f, {'scope': N(symbol=symbol, end_ms=end)})
+        bot.strategy = N(entry_plan=None, preview_primary=lambda **_: N(
+            state='NO_PRIMARY_SIGNAL' if case == 'no_strategy_signal' else 'PRIMARY_SIGNAL_ONLY'))
+        bot.buffered_liquidation = archived_buffered_liquidation
+        fills = []
+        reserve = []
+        bot.slots = N(allow=lambda *_: case != 'no_risk_capacity', enter=lambda *_: None)
+        bot.entry_journal = N(reserve=lambda *_: reserve.append(1) or True,
+                              prepare_paper_buy=lambda *args: None,
+                              acknowledge_paper_buy=lambda *_: None)
+
+        def native_entry(self, *_a, **_kw):
+            plan = self.strategy.entry_plan
+            order = ex.create_order(pair=pair, ordertype='market', side='buy',
+                                    amount=plan.quantity, rate=plan.price, leverage=5)
+            assert order['status'] == 'closed' and order['filled'] == plan.quantity and order['remaining'] == 0
+            fills.append(N(pair=pair, amount=plan.quantity, stop_loss=plan.stop,
+                           orders=[order], open_rate=order['average']))
+            return True
+
+        trace = {'pair':pair,'end':end,'reason':None,'attempted':False}
+        from entry_verdict_receipt import ADMISSION
+        token = ADMISSION.set(trace)
+        try:
+            with patch('time.time_ns', return_value=timeline*1_000_000), \
+                    patch.object(Trade, 'get_open_trades', side_effect=lambda: list(fills)), \
+                    patch.object(C11PreAmountOfflineRunnerV1, 'execute_entry', native_entry):
+                result = bot.execute_entry(pair, 10., enter_tag='c11_primary')
+        finally:
+            ADMISSION.reset(token)
+        expected = case in ('short_visible_depth', 'no_depth')
+        assert (result, len(fills), len(reserve)) == (expected, int(expected), int(expected)), (
+            'C11_NATIVE_DRY_RUN_RECEIVE_ONLY_ORDER_VETO', 'case', case,
+            'expected', (expected, int(expected)), 'actual', (result, len(fills)))
+    print('C11_NATIVE_DRY_RUN_ALLOWED_ENTRY_NO_BOOK_RECEPTION_VETO')
+
+
 if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
     test_depth_failure_exposes_first_stage_without_guessing(clock)
     test_short_first_book_expands_and_does_not_block_buy(clock)
     test_native_simulator_uses_one_fresh_snapshot(clock)
     test_native_normalized_ousdt_tiers_reach_paper_order_plan()
+    test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth()
