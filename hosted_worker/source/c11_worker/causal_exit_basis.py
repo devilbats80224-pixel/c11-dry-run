@@ -188,6 +188,12 @@ def advance_close(state, bar, *, hour, feature, tick, buffer, supplemental, weak
     return Holding(old,atr,mature,peak,run,weak_pending,pending)
 
 
+def expired_early2_context(state,E,now,supplemental):
+    early2_clock=(state.old.entry_E+QUARTER-1)//QUARTER*QUARTER+2*QUARTER
+    return (not supplemental and E==early2_clock and now>=E+MINUTE
+            and not state.queue() and not state.old.pending and not state.atr.pending)
+
+
 class NativeHoldingEvidence:
     def __init__(self, weak_reader):
         self.weak_reader=weak_reader
@@ -214,9 +220,7 @@ class NativeHoldingEvidence:
         start=E-30*MINUTE
         minutes=store.range(symbol,MINUTE,start,E,deadline)
         context_only=False
-        early2_clock=(state.old.entry_E+QUARTER-1)//QUARTER*QUARTER+2*QUARTER
-        if (not minutes and not supplemental and E==early2_clock and now>=E+MINUTE
-                and not state.queue() and not state.old.pending and not state.atr.pending):
+        if not minutes and expired_early2_context(state,E,now,supplemental):
             # Recover exactly the missing leading context candle. The last
             # 29 and the decision inputs must belong to the original clock.
             # Do not backdate its receipt or replay any skipped native order.
@@ -260,6 +264,22 @@ class NativeHoldingEvidence:
                 if now>=active+MINUTE:
                     break
         return now
+
+    def _refill_expired_leading_context(self,bot,symbol,state,now,supplemental):
+        E=state.old.last_E+MINUTE
+        if (bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
+                or not expired_early2_context(state,E,now,supplemental)):
+            return now
+        store=bot.policy.bars
+        start=E-30*MINUTE
+        if (store.range(symbol,MINUTE,start,start+MINUTE,now)
+                or len(store.range(symbol,MINUTE,start+MINUTE,E,E+MINUTE-1))!=29):
+            return now
+        # The same native public reader charges normal capacity and writes
+        # its actual receipt time. Ask for the one known leading input;
+        # never create an order or rewrite the established causal input.
+        bot.policy.candles.query(bot,symbol,MINUTE,start,start+MINUTE,1,contiguous=True)
+        return wall_ms()
 
     def read(self,bot,trade,active):
         from c11_native_rules import archived_buffered_liquidation
@@ -308,6 +328,7 @@ class NativeHoldingEvidence:
             # Only fill the new current minute using guarded native data. An
             # older unsampled gap stays blocked even if the API can backfill it.
             now=self._refresh_current(bot,symbol,active,now)
+            now=self._refill_expired_leading_context(bot,symbol,state,now,supp is not None)
             count=min(30,(active-first)//MINUTE)
             rows=store.range(symbol,MINUTE,first,first+count*MINUTE,now)
             for row in rows:
