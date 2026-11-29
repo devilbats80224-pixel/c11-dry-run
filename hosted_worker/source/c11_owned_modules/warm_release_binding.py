@@ -323,7 +323,8 @@ class WarmReleaseBinding:
                 store.owner_atomic_phases=()
                 try:
                     self._retained_minutes=store.record_owner_primary_batch(
-                        s.symbol,batches,lambda:self._current(s),scope=s,wall=sc.wall,preserve_warm_prefix=True)
+                        s.symbol,batches,lambda:self._current(s),scope=s,wall=sc.wall,preserve_warm_prefix=True,
+                        warm_receipt=row if hasattr(row,'ticket') else None)
                     return True
                 finally:
                     for phase in store.owner_atomic_phases:
@@ -339,6 +340,7 @@ class WarmReleaseBinding:
                     'C11_OWNER_BATCH_SHAPE':'ATOMIC_BATCH_SHAPE',
                     'C11_OWNER_BATCH_AUTHORITY':'ATOMIC_AUTHORITY_UNSPECIFIED',
                     'C11_CANDLE_CAUSAL_ROW':'ATOMIC_INVALID_ROW',
+                    'C11_WARM_SELECTION_SOURCE':'ATOMIC_WARM_MINUTE_SELECTION_UNPROVED',
                     'C11_CLOSED_CANDLE_CHANGED':'ATOMIC_CANONICAL_CONFLICT',
                 }.get(str(exc),'ATOMIC_OTHER_REFUSED')
                 self._atomic_detail(s,'atomic_refusal',reason)

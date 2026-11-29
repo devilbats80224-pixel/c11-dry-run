@@ -320,7 +320,96 @@ class CausalBars:
                 retained.append((FIVE,t))
         return tuple(retained)
 
-    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False):
+    def _warm_has_terminal_conflict(self, symbol, batches, scope, as_of):
+        for width,rows in batches:
+            for incoming in rows:
+                if incoming.open_ms<scope.end-QUARTER:
+                    continue
+                old=self.range(symbol,width,incoming.open_ms,incoming.open_ms+width,as_of)
+                if old and old[0].payload()!=incoming.payload():
+                    return True
+        return False
+
+    def _stage_warm_minute_selection(self, symbol, batches, scope, receipt, as_of):
+        """Append a complete native minute observation; never replace raw history."""
+        import re
+
+        from minute_rollup import roll
+
+        end=scope.end
+        first=end-QUARTER
+        proof=receipt.source_proof
+        seen=receipt.received_ms
+        raw=receipt.raw
+        expiry=scope.expires
+        need(self.db.in_transaction and receipt.ticket.scope is scope
+             and receipt.ticket.lane=='1m' and isinstance(proof,str)
+             and re.fullmatch(r'[0-9a-f]{64}',proof) is not None
+             and type(seen) is type(as_of) is type(expiry) is int
+             and end<=seen<=as_of<expiry and type(raw) is tuple,
+             'C11_WARM_SELECTION_SOURCE')
+        chosen=tuple((width,tuple(r for r in rows if r.open_ms>=first))
+                     for width,rows in batches)
+        for width,rows in chosen:
+            need(tuple(r.open_ms for r in rows)==tuple(range(first,end,width))
+                 and all(r.valid(width) and r.received_ms==seen for r in rows),
+                 'C11_WARM_SELECTION_SOURCE')
+        original=tuple(r for r in raw if first<=r[0]<end)
+        need(tuple(r[0] for r in original)==tuple(range(first,end,MINUTE)),
+             'C11_WARM_SELECTION_SOURCE')
+        keys=[]
+        for width,rows in chosen:
+            for bar in rows:
+                try:
+                    expected=roll(original,bar.open_ms,width)
+                except (ValueError,TypeError,IndexError,ArithmeticError):
+                    raise Refused('C11_WARM_SELECTION_SOURCE') from None
+                need(expected is not None and
+                     bar.payload()==tuple(float(expected[i]) for i in (1,2,3,4,5,7)),
+                     'C11_WARM_SELECTION_SOURCE')
+                stored=self.range(symbol,width,bar.open_ms,bar.open_ms+width,as_of)
+                if stored and stored[0].payload()!=bar.payload():
+                    keys.append((width,bar.open_ms))
+        if not keys:
+            return ()
+        payload=json.dumps(tuple((w,tuple(astuple(r) for r in rows)) for w,rows in chosen),
+                           separators=(',',':'),allow_nan=False)
+        # Separate observation from the first raw row. Bind it to the
+        # authenticated receipt and original owner scope in the same transaction.
+        self.db.execute('CREATE TABLE IF NOT EXISTS warm_minute_selection ('
+                        'symbol TEXT, boundary INTEGER, generation INTEGER, source_pin TEXT, '
+                        'observed INTEGER, payload TEXT, PRIMARY KEY(symbol,boundary,generation))')
+        key=(symbol,end,scope.generation)
+        existing=self.db.execute('SELECT source_pin,observed,payload FROM warm_minute_selection '
+                                 'WHERE symbol=? AND boundary=? AND generation=?',key).fetchone()
+        if existing is None:
+            self.db.execute('INSERT INTO warm_minute_selection VALUES (?,?,?,?,?,?)',
+                            (*key,proof,as_of,payload))
+        else:
+            need(existing[0]==proof and existing[1]<=as_of and existing[2]==payload,
+                 'C11_WARM_SELECTION_SOURCE')
+        return tuple(keys)
+
+    def warm_minute_selection(self, symbol, end, generation, source_pin, as_of):
+        """Return the exact persisted owner view; raw reads remain unchanged."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                           "AND name='warm_minute_selection'").fetchone() is None:
+            return None
+        row=self.db.execute('SELECT source_pin,observed,payload FROM warm_minute_selection '
+                            'WHERE symbol=? AND boundary=? AND generation=?',
+                            (symbol,end,generation)).fetchone()
+        if row is None:
+            return None
+        need(row[0]==source_pin and end<=row[1]<=as_of,'C11_WARM_SELECTION_SOURCE')
+        result=tuple((width,tuple(ClosedBar(*r) for r in rows))
+                     for width,rows in json.loads(row[2]))
+        need(tuple(w for w,_ in result)==(MINUTE,FIVE,QUARTER)
+             and all(tuple(r.open_ms for r in rows)==tuple(range(end-QUARTER,end,width))
+                     and all(r.valid(width) and r.received_ms<=row[1] for r in rows)
+                     for width,rows in result),'C11_WARM_SELECTION_SOURCE')
+        return result
+
+    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False, warm_receipt=None):
         # Only the original owner may call through its guarded session. Scope
         # callback belongs to the actual current original worker, not receipt data.
         phases=['ATOMIC_PRECHECK']
@@ -372,6 +461,13 @@ class CausalBars:
                     if same_basis:
                         reviewed_keys+=same_basis
                         phases.append('ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED')
+                    if (warm_receipt is not None and
+                            self._warm_has_terminal_conflict(symbol,batches,scope,clock)):
+                        revised=self._stage_warm_minute_selection(
+                            symbol,batches,scope,warm_receipt,clock)
+                        reviewed_keys+=revised
+                        if revised:
+                            phases.append('ATOMIC_WARM_MINUTE_SELECTION_RETAINED')
 
                 if multi is not None:
                     from multilane_history_view import FrozenReadView

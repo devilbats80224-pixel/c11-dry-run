@@ -313,7 +313,7 @@ assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
 # both sources give the same whole 15m OHLCV. Keep the original observations,
 # fill the absent minute, and make the coherent candidate projection usable.
 unequal = 'TWOWIDEUSDT'
-unequal_scope = SimpleNamespace(generation=21, symbol=unequal, end=E)
+unequal_scope = SimpleNamespace(generation=21, symbol=unequal, end=E, expires=E+60_000)
 revised = list(fixed)
 revised[1] = replace(revised[1], volume=2., quote=2.)
 revised[6] = replace(revised[6], volume=0., quote=0.)
@@ -324,7 +324,13 @@ store.record(unequal,MINUTE,old_incomplete)
 store.record(unequal,FIVE,wide5)
 store.record(unequal,QUARTER,wide15)
 notes.clear()
-route.prepared=(proof,unequal_scope,object(),((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15)),False)
+def exact_minute_wire(rows):
+    return tuple((r.open_ms,str(r.op),str(r.high),str(r.low),str(r.close),
+                  str(r.volume),r.open_ms+MINUTE-1,str(r.quote),0,'0','0','0') for r in rows)
+
+witness=SimpleNamespace(ticket=SimpleNamespace(scope=unequal_scope,lane='1m'),
+                        received_ms=stamp,raw=exact_minute_wire(revised),source_proof='a'*64)
+route.prepared=(proof,unequal_scope,witness,((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15)),False)
 actual=route.frame(proof)
 assert actual==wide15, (
     'C11_HELD_DISTINCT_PROVEN_FIVE_ROLLED_BACK_COMPLETE_CANDIDATE',
@@ -333,6 +339,29 @@ assert actual==wide15, (
 assert store.range(unequal,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
 assert store.range(unequal,FIVE,E-QUARTER,E,stamp)==wide5
 assert store.range(unequal,QUARTER,E-QUARTER,E,stamp)==wide15
+
+assert store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,stamp+5000)==(
+    (MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15))
+assert any(n[2:4]==('atomic_phase','ATOMIC_WARM_MINUTE_SELECTION_RETAINED') for n in notes)
+
+# A declared wide row with no exact use of its receipt is still invalid.
+for kind in ('unproved-wide','expired','no-minute'):
+    bad='UNPROVEDUSDT'
+    bad_scope=SimpleNamespace(generation=21,symbol=bad,end=E,expires=E+60_000)
+    store.record(bad,MINUTE,old_incomplete)
+    store.record(bad,FIVE,wide5)
+    store.record(bad,QUARTER,wide15)
+    bad_receipt=SimpleNamespace(ticket=SimpleNamespace(scope=bad_scope,lane='1m'),
+        received_ms=stamp,source_proof='b'*64,raw=witness.raw)
+    if kind=='expired':
+        bad_scope.expires=stamp
+    if kind=='no-minute':
+        bad_receipt.raw=bad_receipt.raw[:-1]
+    bad_five=(replace(revised5[0],volume=7.),*revised5[1:]) if kind=='unproved-wide' else revised5
+    route.prepared=(proof,bad_scope,bad_receipt,((MINUTE,tuple(revised)),(FIVE,bad_five),(QUARTER,wide15)),False)
+    assert route.frame(proof)==(), ('C11_WARM_SELECTION_UNVERIFIED_RECEIPT_ACCEPTED',kind)
+    assert not store.range(bad,MINUTE,E-QUARTER,E,stamp)
+    assert not store.db.execute('SELECT 1 FROM warm_minute_selection WHERE symbol=?',(bad,)).fetchone()
 
 # The previous exact holding might be stuck on a missing closed context
 # minute. A later validated public backfill can describe that historical
