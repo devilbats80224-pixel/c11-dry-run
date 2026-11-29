@@ -215,6 +215,42 @@ class CausalBars:
             strategy[at] = projected[0]
         return tuple(strategy[row.open_ms] for row in raw)
 
+    def _equivalent_retained_terminal_minutes(self, symbol, batches, end):
+        """Keep complete stored minutes only if both full proofs derive exactly the same wider bars."""
+        terminal=end-QUARTER
+        by_open={r.open_ms:r for r in batches[0][1] if r.open_ms>=terminal}
+        if any(not row.valid(MINUTE) for row in by_open.values()) or len(by_open)!=15:
+            return {}
+        now=max(r.received_ms for r in by_open.values())
+        old=self.range(symbol,MINUTE,terminal,end,now)
+        opens=tuple(range(terminal,end,MINUTE))
+        if (tuple(r.open_ms for r in old)!=opens or tuple(sorted(by_open))!=opens
+                or not any(row.payload()!=by_open[row.open_ms].payload() for row in old)):
+            return {}
+        def wide_payload(rows):
+            with localcontext() as ctx:
+                ctx.prec=50
+                return (rows[0].op,max(r.high for r in rows),min(r.low for r in rows),
+                        rows[-1].close,*(float(sum(Decimal(str(getattr(r,k))) for r in rows))
+                                         for k in ('volume','quote')))
+        try:
+            for width, candidates in batches[1:]:
+                plan={r.open_ms:r for r in candidates if r.open_ms>=terminal}
+                if set(plan)!=set(range(terminal,end,width)):
+                    return {}
+                for opened,bar in plan.items():
+                    i=(opened-terminal)//MINUTE
+                    count=width//MINUTE
+                    persisted=self.range(symbol,width,opened,opened+width,now)
+                    if (not bar.valid(width) or len(persisted)!=1
+                            or persisted[0].payload()!=bar.payload()
+                            or wide_payload(old[i:i+count])!=bar.payload()
+                            or wide_payload([by_open[x] for x in opens[i:i+count]])!=bar.payload()):
+                        return {}
+        except (ValueError,OverflowError,InvalidOperation):
+            return {}
+        return {r.open_ms:r for r in old}
+
     def _warm_immutable_minutes(self, symbol, batches, scope):
         """Select stored prefix rows only when no planned 5m aggregate depends on that new value."""
         end=scope.end
@@ -225,8 +261,14 @@ class CausalBars:
         fives={bar.open_ms:bar for bar in batches[1][1]}
         chosen=[]
         retained=[]
+        terminal=self._equivalent_retained_terminal_minutes(symbol,batches,end)
         for bar in batches[0][1]:
             replacement=bar
+            proven=terminal.get(bar.open_ms)
+            if proven is not None and proven.payload()!=bar.payload():
+                chosen.append(proven)
+                retained.append(proven)
+                continue
             if bar.valid(MINUTE) and bar.open_ms+MINUTE<=end-QUARTER:
                 previous=self.range(symbol,MINUTE,bar.open_ms,bar.open_ms+MINUTE,bar.received_ms)
                 if previous and previous[0].payload()!=bar.payload():

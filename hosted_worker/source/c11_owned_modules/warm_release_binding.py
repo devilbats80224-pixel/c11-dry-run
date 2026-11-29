@@ -388,7 +388,9 @@ class WarmReleaseBinding:
         if closed.known is not True:return 'HOLD_NATIVE_RPD_LINEAGE',None
         material=store.recent_primary(s.symbol,s.end,sc.wall())
         durable=[]
-        for width,bar in terminal:
+        terminal_retained={r.open_ms:r for r in self._retained_minutes if r.open_ms>=s.end-QUARTER}
+        for width,incoming in terminal:
+            bar=terminal_retained.get(incoming.open_ms,incoming) if width==MINUTE else incoming
             saved=store.db.execute(query,(s.symbol,width,bar.open_ms)).fetchone()
             if not _durable_terminal_matches(saved,bar,width):
                 return 'HOLD_NATIVE_RPD_LINEAGE',None
@@ -409,8 +411,11 @@ class WarmReleaseBinding:
         # The archived incoming receipt and the already-durable old raw
         # rows are distinct. No retained old minute is a new 5m/15m input.
         proof=('AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED',key,receipt.source_proof,batches,durable)
-        if self._retained_minutes:
-            proof=(*proof,('PREEXISTING_UNUSED_MINUTES',self._retained_minutes))
+        prior=tuple(r for r in self._retained_minutes if r.open_ms<s.end-QUARTER)
+        if prior:
+            proof=(*proof,('PREEXISTING_UNUSED_MINUTES',prior))
+        if terminal_retained:
+            proof=(*proof,('PREEXISTING_EQUIVALENT_TERMINAL_MINUTES',tuple(terminal_retained.values())))
         provenance=canonical(proof)
         lineage=canonical((provenance,packed,origin.open_ms,origin.proven_at_ms))
         last=max(receipt.received_ms,st.observed,*(r.observed_ms for r in material[0]),*(r.received_ms for r in material[1]))
