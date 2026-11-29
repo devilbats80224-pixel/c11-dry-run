@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import get_ident
-from entry_verdict_receipt import mark_primary
+from entry_verdict_receipt import PRIMARY_READ_ATTEMPT, mark_primary
 
 MINUTE=60_000
 
@@ -20,7 +20,7 @@ class NativePrimaryEvidence:
 
 class NativePrimaryHandoff:
     def __init__(self, *, wall, original_scope, frame_sha, scoped_atr=None, scoped_candidate=None,
-                 verified_ready_at=None):
+                 verified_ready_at=None, renewal_scope=None):
         self.owner=get_ident()
         self.wall=wall
         self.original_scope=original_scope
@@ -30,6 +30,7 @@ class NativePrimaryHandoff:
         self.scoped_atr=scoped_atr
         self.scoped_candidate=scoped_candidate
         self.verified_ready_at=verified_ready_at
+        self.renewal_scope=renewal_scope
 
     @contextmanager
     def committed(self,event):
@@ -84,13 +85,25 @@ class NativePrimaryHandoff:
 
 
 def native_primary_read(owner_hook, bot, policy, pair, candidate, end, errors, original_readiness):
+    attempt=PRIMARY_READ_ATTEMPT.get()
     if owner_hook is None:
+        if attempt is not None:attempt.append(None)  # A different input route was tried.
         return original_readiness(bot,policy,pair,candidate.symbol,end,errors)
     if type(owner_hook) is not NativePrimaryHandoff:
+        if attempt is not None:attempt.append(None)
         return None,None
     bound=owner_hook.resolve(pair,candidate,end)
     if bound is None:
         mark_primary(owner_hook.last_denial)
+    if attempt is not None:
+        event,scope=owner_hook.active,owner_hook.renewal_scope
+        safe_crossing=(bound is None and owner_hook.last_denial=='NATIVE_HANDOFF_GENERATION_CHANGED'
+                       and type(event) is NativePrimaryEvidence and scope is not None
+                       and (scope.pair,scope.symbol,scope.end,scope.generation)==
+                           (pair,event.symbol,end,event.generation)
+                       and type(candidate.generation) is int and candidate.generation>event.generation
+                       and end<=event.owner_committed_ms<=owner_hook.wall()<event.expires_ms)
+        attempt.append((event,scope,candidate.generation) if safe_crossing else None)
     # An active provisional route holds on uncertainty rather than falling
     # through to a known-incompatible incumbent primary cache.
     return bound if bound is not None else (None,None)

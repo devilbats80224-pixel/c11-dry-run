@@ -4,6 +4,7 @@ import json
 import time
 
 ACTIVE = ContextVar("c11_entry_verdict", default=None)
+PRIMARY_READ_ATTEMPT = ContextVar("c11_primary_read_attempt", default=None)
 ADMISSION = ContextVar("c11_native_admission", default=None)
 ORDER_FACT = ContextVar("c11_order_fact_first_denial", default=None)
 DIAGNOSTIC_SINK = ContextVar("c11_entry_verdict_diagnostic_sink", default=None)

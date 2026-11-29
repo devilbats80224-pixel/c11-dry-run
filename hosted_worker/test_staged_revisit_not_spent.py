@@ -186,7 +186,7 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
     pair, symbol = 'EVAA/USDT:USDT', 'EVAAUSDT'
     old = SimpleNamespace(symbol=symbol, generation=7377)
     renewed = SimpleNamespace(symbol=symbol, generation=7378)
-    first = SimpleNamespace(pair=pair, end=E, expires=E+7432, generation=7377)
+    first = SimpleNamespace(pair=pair, symbol=symbol, end=E, expires=E+7432, generation=7377)
     exact = ((), (), 'immutable-verified-minute-proof')
     state = object()
     now = [E+7389]
@@ -194,6 +194,7 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
     evidence_row = [old]
     stages = []
     evaluated = []
+    render_positive = [False]
 
     def owner_publish(p, end, native_frame, callback):
         assert (p, end) == (pair, E) and native_frame() is not None
@@ -203,7 +204,7 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
         gate = NativePrimaryHandoff(
             wall=lambda: now[0],
             original_scope=lambda c, e, t: c is row and e is evidence and t < evidence.expires_ms,
-            frame_sha=lambda *_:'same-durable-frame')
+            frame_sha=lambda *_:'same-durable-frame',renewal_scope=first if row is old else None)
         strategy.gate = gate
         try:
             with gate.committed(evidence):
@@ -219,13 +220,14 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
                 evaluated.append(candidate[0].generation)
                 from entry_verdict_receipt import mark_primary
                 mark_primary('NO_PRIMARY_SIGNAL')
-        return _frame
+        return _frame.assign(enter_long=int(render_positive[0]),enter_short=0)
 
     strategy = SimpleNamespace(timeframe='15m', config={'dry_run':True, 'candle_type_def':'futures'},
                   dp=SimpleNamespace(ohlcv=lambda *_, **__: frame), primary_inputs=lambda _:None)
     owner = NativeEntryOwner(trusted_owner_input=owner_publish, record=lambda *_:None,
             provisional=lambda p,e:first if (p,e)==(pair,E) else None,
-            revisit_ready=lambda p,s,e: p is first and (s,e)==(pair,E)
+            revisit_ready=lambda *_:False,
+            renewal_ready=lambda p,s,e,g: p is first and (s,e,g)==(pair,E,7378)
                                    and evidence_row[0] is renewed and E+7468 < now[0] < E+60000)
     owner.holds[pair] = first
     tok = DIAGNOSTIC_SINK.set(lambda line: stages.append(line.decode("utf-8")))
@@ -248,6 +250,14 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
         owner.advise(strategy, original, frame, {'pair': pair})
         assert evaluated == [7378] and 'NO_PRIMARY_SIGNAL' in stages[-1]
         assert not owner.one_public_revisit(strategy, pair)
+
+        # A genuinely emitted signal is never an eligible retry witness.
+        owner.renewal_spent.clear()
+        now[0], evidence_row[0], render_positive[0] = E+7389, old, True
+        owner.holds[pair] = first
+        owner.advise(strategy, original, frame, {'pair': pair})
+        assert not owner.renewal_pending and (pair,E) in owner.spent
+        assert evaluated == [7378]
     finally:
         DIAGNOSTIC_SINK.reset(tok)
     print('C11_RENEWED_PRIMARY_READ_ONCE_WITH_SAME_DURABLE_FRAME')

@@ -1,7 +1,7 @@
 """Build-only entry boundary. Requires genuine original scheduler owner contract."""
 from threading import get_ident
 from analyzed_frame import exact_analyzed_ohlcv
-from entry_verdict_receipt import ACTIVE, publish
+from entry_verdict_receipt import ACTIVE, PRIMARY_READ_ATTEMPT, publish
 
 PROVISIONAL=frozenset(('HOLD_NO_OWNED_SCOPE','HOLD_NOT_READY','HOLD_NO_UNUSED_RECONFIRM_CHAIN',
     'HOLD_NATIVE_MINUTE_NOT_COMMITTED','HOLD_UNPROVEN_ANALYZED_FRAME',
@@ -56,7 +56,7 @@ class NativeEntryAdviceMixin:
         return lane.advise(self,original,dataframe,metadata)
 
 class NativeEntryOwner:
-    def __init__(self, *, trusted_owner_input, record, provisional=None, revisit_ready=None,revisit_diagnostic=None,revisit_frame=None,revisit_frame_current=None,discard_revisit_frame=None,requires_staged_revisit_frame=None,analysis_diagnostic=None,visible_warm_minute=None):
+    def __init__(self, *, trusted_owner_input, record, provisional=None, revisit_ready=None,revisit_diagnostic=None,revisit_frame=None,revisit_frame_current=None,discard_revisit_frame=None,requires_staged_revisit_frame=None,analysis_diagnostic=None,visible_warm_minute=None,renewal_ready=None):
         self.thread=get_ident()
         self.trusted_owner_input=trusted_owner_input
         self.record=record
@@ -73,6 +73,9 @@ class NativeEntryOwner:
         self.requires_staged_revisit_frame=requires_staged_revisit_frame
         self.holds={}
         self.spent=set()
+        self.renewal_ready=renewal_ready
+        self.renewal_pending={}
+        self.renewal_spent=set()
 
     def _analysis_trace(self,pair,end,label):
         if self.analysis_diagnostic is None:return
@@ -120,6 +123,7 @@ class NativeEntryOwner:
             return False
         proof=self.holds[pair]
         key=(pair,proof.end)
+        renewal=self.renewal_pending.get(key)
         if key in self.spent:return False
         try:
             # This is the public Freqtrade OHLCV cache read used by its own
@@ -128,7 +132,9 @@ class NativeEntryOwner:
             if exact_frame_end(frame)!=proof.end:
                 if self.revisit_diagnostic is not None:self.revisit_diagnostic(proof,'REVISIT_FT_FRAME_END_MISMATCH')
                 return False
-            if not self.revisit_ready(proof,pair,proof.end):return False
+            if renewal is not None:
+                if not callable(self.renewal_ready) or not self.renewal_ready(proof,pair,proof.end,renewal):return False
+            elif not self.revisit_ready(proof,pair,proof.end):return False
         except (KeyError,AttributeError,ValueError,TypeError,IndexError):
             if self.revisit_diagnostic is not None:self.revisit_diagnostic(proof,'REVISIT_FT_FRAME_UNAVAILABLE')
             return False
@@ -147,6 +153,9 @@ class NativeEntryOwner:
         self.spent={v for v in self.spent if v[1]>=proof.end}
         self.spent.add(key)
         self.holds.pop(pair,None)
+        if renewal is not None:
+            self.renewal_pending.pop(key,None)
+            self.renewal_spent.add(key)
         return True
 
     def reset_revisit_frame(self):
@@ -174,6 +183,10 @@ class NativeEntryOwner:
         # provisional analyses or transfer its one opportunity into a new g.
         self.holds={p:v for p,v in self.holds.items() if v.end>=end}
         self.spent={v for v in self.spent if v[1]>=end}
+        self.renewal_pending={k:v for k,v in self.renewal_pending.items() if k[1]>=end}
+        self.renewal_spent={k for k in self.renewal_spent if k[1]>=end}
+        if (pair,end) in self.renewal_pending and status in PROVISIONAL:return
+        self.renewal_pending.pop((pair,end),None)
         if status not in PROVISIONAL:
             self.holds.pop(pair,None)
             self.spent.add((pair,end))
@@ -203,25 +216,51 @@ class NativeEntryOwner:
         invoked=False
         original_output=None
         verdict=[None]
+        attempt=[]
         def native_callback():
             nonlocal invoked,original_output
             if invoked:raise RuntimeError('NATIVE_PRIMARY_CALLBACK_ALREADY_INVOKED')
             invoked=True
             token=ACTIVE.set(verdict)
+            reading=PRIMARY_READ_ATTEMPT.set(attempt)
             try:
                 original_output=original(dataframe,metadata)
+                if (callable(self.renewal_ready) and strategy.config.get('dry_run') is True
+                        and (pair,end) not in self.renewal_spent
+                        and verdict[0]=='NATIVE_HANDOFF_GENERATION_CHANGED'
+                        and len(attempt)==1 and attempt[0] is not None):
+                    event,scope,_=attempt[0]
+                    try:
+                        # A known neutral original result is required. Never
+                        # retry an output with a signal or unknown ownership.
+                        last=original_output.iloc[-1]
+                        neutral=bool(last['enter_long']==0 and last['enter_short']==0)
+                    except (TypeError,ValueError,AttributeError,IndexError,KeyError):
+                        neutral=False
+                    if neutral and (scope.pair,scope.end)==(pair,end):
+                        native_callback.renewal_event=event
                 return original_output
-            finally:ACTIVE.reset(token)
+            finally:
+                PRIMARY_READ_ATTEMPT.reset(reading)
+                ACTIVE.reset(token)
         self._analysis_trace(pair,end,'ANALYSIS_ADVICE_ENTERED')
         status,result=self.trusted_owner_input(pair,end,lambda:exact_analyzed_ohlcv(dataframe),native_callback)
         self.record(pair,status)
         self._analysis_trace(pair,end,status)
-        if type(pair) is str and callable(self.provisional):self._record_provisional(pair,end,status)
         if invoked:
             if status!='ORIGINAL_NATIVE_CALLBACK' or result is not original_output:
                 raise RuntimeError('NATIVE_PRIMARY_RESULT_OWNERSHIP')
+            if getattr(native_callback,'renewal_event',None) is not None:
+                _,scope,minimum_generation=attempt[0]
+                self._record_provisional(pair,end,status)
+                self.spent.discard((pair,end))
+                self.holds[pair]=scope
+                self.renewal_pending[(pair,end)]=minimum_generation
+            elif type(pair) is str and callable(self.provisional):
+                self._record_provisional(pair,end,status)
             publish(pair,end,'primary',verdict[0] or 'NATIVE_UNRECORDED_PRIMARY')
             return original_output
+        if type(pair) is str and callable(self.provisional):self._record_provisional(pair,end,status)
         if status=='ORIGINAL_NATIVE_CALLBACK':raise RuntimeError('NATIVE_PRIMARY_CALLBACK_SKIPPED')
         if self.fallback_frame is not None:
             saved,indicators=self.fallback_frame
