@@ -708,7 +708,7 @@ def main(outer):
             assert cold.stdout.readline().startswith(b'WARM_NO_AUTHORITY_CONFIRMED_ABI_')
             assert cold.poll() is None
         race_case=os.environ.get('C11_WARM_PRIMARY_RENEWAL_RACE')=='yes'
-        missing_analysis_case=os.environ.get('C11_WARM_MISSING_ANALYSIS_CASE')=='yes' or race_case
+        missing_analysis_case=os.environ.get('C11_WARM_MISSING_ANALYSIS_CASE')=='yes'
         race_before=[]
         race_reads=[]
         race_verdicts=[]
@@ -804,14 +804,17 @@ def main(outer):
             # Advance the actual fixture publisher during the existing warm
             # callback: after durable commit, before the primary provider read.
             strategy=w.freqtrade.strategy
-            original_inputs=strategy.primary_inputs
+            original_candidate=f.candidate
+            from entry_verdict_receipt import ACTIVE
             original_bars=policy.bars.inputs
             import native_entry_owner as owner_module
             original_publish=owner_module.publish
-            def read_during_publication(pair):
+            def candidate_during_publication(pair):
                 gate=getattr(w.freqtrade,'_c11_native_primary_handoff',None)
-                if pair==PAIR and getattr(gate,'renewal_scope',None) is not None and not race_before:
-                    scheduler=w._c11_owned_scheduler.active.scheduler
+                if (pair==PAIR and ACTIVE.get() is not None and
+                        getattr(gate,'renewal_scope',None) is not None and not race_before):
+                    wrapper=w._c11_owned_scheduler
+                    scheduler=getattr(wrapper,'active',wrapper).scheduler
                     durable=scheduler.warm.readable[(PAIR,'STBLUSDT',E)]
                     assert durable.durable_check() is True
                     race_before.append((gate.active.generation,durable))
@@ -819,7 +822,7 @@ def main(outer):
                     publication.late_fixture=gate.active.generation+1
                     fresh=next(x for x in f.read() if x.pair==PAIR)
                     assert fresh.generation==publication.late_fixture and w.freqtrade.observed_ranked(fresh)
-                return original_inputs(pair)
+                return original_candidate(pair)
             def actual_bars(symbol,end,as_of,**kwargs):
                 gate=getattr(w.freqtrade,'_c11_native_primary_handoff',None)
                 if symbol=='STBLUSDT' and gate is not None and gate.active is not None and race_before:
@@ -829,11 +832,11 @@ def main(outer):
                 if (pair,end,phase)==(PAIR,E,'primary'):
                     race_verdicts.append(reason)
                 return original_publish(pair,end,phase,reason,*args)
-            with patch.object(strategy,'primary_inputs',side_effect=read_during_publication), \
+            with patch.object(f,'candidate',side_effect=candidate_during_publication), \
                  patch.object(policy.bars,'inputs',side_effect=actual_bars), \
                  patch.object(owner_module,'publish',side_effect=actual_verdict):
                 w.freqtrade.process()
-                if race_before:
+                if i>=1:
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
           elif mixed_pressure and i==1:
@@ -891,6 +894,9 @@ def main(outer):
           if i<2: w._sleep(w._throttle_secs)
         if race_case:
             print('C11_RENEWAL_RACE_COUNTS',len(race_before),len(race_reads),len(race_verdicts),flush=True)
+            print('C11_RENEWAL_RACE_LAST_STAGE',
+                  len([v for v in advice if v[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]),
+                  int((PAIR,E) in sc.warm.claimed),len(sc.warm.readable),flush=True)
             assert len(race_before)==1 and len(race_reads)==1, 'C11_PACKAGED_RENEWAL_RACE_NEEDED_ONE_NATIVE_READ'
             old,durable=race_before[0]
             generation,end,primary,state=race_reads[0]

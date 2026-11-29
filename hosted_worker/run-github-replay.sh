@@ -223,6 +223,9 @@ if errors:
     race=[row for row in rows if re.fullmatch(r'C11_RENEWAL_RACE_COUNTS [0-9]+ [0-9]+ [0-9]+',row)]
     if race:
         print('renewal (expected old crossing=1, completed native read=1, verdicts=2): '+race[-1])
+    renewal_stage=[row for row in rows if re.fullmatch(r'C11_RENEWAL_RACE_LAST_STAGE [0-9]+ [0-9]+ [0-9]+',row)]
+    if renewal_stage:
+        print('renewal follow-up (callbacks, claimed, readable): '+renewal_stage[-1])
     clock=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_CLOCK_OFFSETS(?: -?[0-9]{1,16}){3}',row)]
     if clock:
         print(clock[-1])
