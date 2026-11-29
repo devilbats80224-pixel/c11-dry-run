@@ -150,3 +150,33 @@ for seq,kind in enumerate(("different-quantity","different-minute","terminal"),5
     assert not store.range(sym,QUARTER,E-QUARTER,E,stamp)
     assert not any(n[3]=="ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED" for n in notes)
 print("C11_WARM_FIVE_BASIS_NEGATIVES_EXACTLY_REFUSED")
+
+# 14:45 next-close regression: a previous-window paper position must not
+# prohibit the data offer for unrelated eligible symbols after protection.
+# This does not grant an execution intent or allow early protected work.
+from unittest.mock import patch
+held_bot = SimpleNamespace(config={'dry_run':True}, _owned_revisit_no_positions=False,
+                           _owned_revisit_reconciled=True,
+                           _owned_revisit_protection_completed=True)
+held_sc = SimpleNamespace(worker=SimpleNamespace(freqtrade=held_bot),
+                          adapter=SimpleNamespace(ready=SimpleNamespace(store=store)),
+                          commit_and_decide=SimpleNamespace(wants_multilane=lambda _s:False),
+                          wall=lambda:E+7000)
+# A real Scope is hashable. No quote, size, buy or exit method is allowed in
+# this isolated test of original closed-minute planning.
+from collections import namedtuple
+S=namedtuple('S','generation end symbol')
+held_scope=S(3,E,'OTHERUSDT')
+offering=WarmReleaseBinding(held_sc)
+with patch('warm_release_binding.warm_prefix',return_value=((),())):
+    actual=offering.eligible(held_scope,E-QUARTER)
+    assert actual is True, (
+        'C11_OPEN_PAPER_POSITION_STOPPED_UNRELATED_DATA_OFFER',
+        'expected original closed-minute acquisition eligible after protection',
+        f'actual offer={actual}')
+    held_bot._owned_revisit_protection_completed=False
+    assert not offering.eligible(S(3,E,'UNSAFEUSDT'),E-QUARTER)
+    held_bot._owned_revisit_protection_completed=True
+    held_bot._owned_revisit_reconciled=False
+    assert not offering.eligible(S(3,E,'UNKNOWNUSDT'),E-QUARTER)
+print('C11_OTHER_CANDIDATES_KEEP_DATA_OFFER_WITH_MANAGED_OPEN_PAPER_POSITION')
