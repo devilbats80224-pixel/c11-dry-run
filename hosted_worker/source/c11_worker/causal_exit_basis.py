@@ -108,17 +108,17 @@ def stop_reason(state, gap):
 
 
 def live_choice(basis, opening, bid):
-    """Compare real executable prices against preceding publications only."""
+    """Select the archived reason from market observations and prior publications."""
     state = basis.state
     floor = state.floor()
     if (state.blocked or state.old.pending or state.atr.pending
             or opening <= state.old.hard_stop or bid <= state.old.hard_stop):
         return None
     if opening<=floor:
-        return (stop_reason(state,True),opening) if bid==opening else None
+        return stop_reason(state,True),opening
     queued=state.queue()
     if queued:
-        return (queued,opening) if bid==opening else None
+        return queued,opening
     original=None
     if bid<=floor:
         original=dict(why=stop_reason(state,False),clock='INTRABAR_IDEAL',price=floor)
@@ -128,8 +128,8 @@ def live_choice(basis, opening, bid):
         return None
     contour=contour_choice(state,basis.active,basis.previous_close,basis.prior_highs,opening,bid,original)
     if contour is not None:
-        return contour if contour[1]==bid else None
-    if original is not None and bid==floor:
+        return contour
+    if original is not None:
         return original['why'],floor
     return None
 
