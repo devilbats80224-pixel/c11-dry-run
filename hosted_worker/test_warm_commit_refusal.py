@@ -268,3 +268,16 @@ for candidate in (None, SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expi
         reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
     assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER]
 print('C11_HELD_AND_CURRENT_CANDIDATE_SHARE_WIDER_CANDLE_OWNER')
+
+# A deferred original scheduler has a wrapper before it installs an
+# actual owner; rank presence alone in that state cannot take away the
+# only wider-data fallback that the incumbent has during startup.
+native_reads.clear()
+owner_bot.feed.candidate=lambda _p:owner_row
+owner_bot._c11_owned_data_lane=SimpleNamespace(active=None, covers_native_public=lambda *_:False)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER], (
+    'C11_HELD_WIDE_FALLBACK_DEFERRED_WITHOUT_AN_INSTALLED_OWNER',
+    'expected protective data fallback remains reachable before native owner installation',
+    f'actual widths={[width for _,width in native_reads]}')
