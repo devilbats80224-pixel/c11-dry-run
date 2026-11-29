@@ -149,6 +149,7 @@ class PaperBot(C11PaperRecoveryRunner):
     def process(self):
         self._owned_revisit_no_positions=False
         self._owned_revisit_reconciled=False
+        self._owned_revisit_protection_completed=False
         owned=getattr(self,'_c11_owned_data_lane',None)
         if owned is None:
             self.policy.reconcile_restart(self)
@@ -168,9 +169,15 @@ class PaperBot(C11PaperRecoveryRunner):
             from native_refresh_cycle import flat_native_refresh
             with flat_native_refresh(self) as due_terminal:
                 super().process()
-            self.policy.reconcile_restart(self)
+            post_reconciled=self.policy.reconcile_restart(self) is True
             self.observe_native_positions()
-            owned.after_protection()
+            # Authorizes ordinary data planning only, within the exact
+            # original owner phase after native protection and reconciliation.
+            self._owned_revisit_protection_completed=post_reconciled
+            try:
+                owned.after_protection()
+            finally:
+                self._owned_revisit_protection_completed=False
             # Read the just-authenticated native roster, not the provider
             # again while dispatched detached sends recheck owner authority.
             observed_now=self.feed.warmup_observation_since(observed_before)

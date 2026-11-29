@@ -174,9 +174,13 @@ class WarmReleaseBinding:
         if sc.commit_and_decide.wants_multilane(s):
             return False
         bot=sc.worker.freqtrade
+        # Already-held positions only disable the early flat shortcut.
+        # After the native protection pass, ordinary authenticated market
+        # data can be planned regardless of unused entry slots.
         if not (bot.config.get('dry_run') is True and
-            getattr(bot,'_owned_revisit_no_positions',False) is True and
-            getattr(bot,'_owned_revisit_reconciled',False) is True):
+            getattr(bot,'_owned_revisit_reconciled',False) is True and
+            (getattr(bot,'_owned_revisit_no_positions',False) is True or
+             getattr(bot,'_owned_revisit_protection_completed',False) is True)):
             return False
         store=sc.adapter.ready.store
         x=optional_observation(lambda:warm_prefix(store,s.symbol,start,s.end,sc.wall()),(store.db,))
