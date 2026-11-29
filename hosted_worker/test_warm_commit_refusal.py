@@ -205,8 +205,10 @@ sched.advise_managed_after_protection=lambda bot:UnifiedScheduler.advise_managed
 wrapper=SimpleNamespace(bot=held_bot,scheduler=sched,fence=SimpleNamespace(
     release_after_observation=lambda:observations.append(('protection_released',True))),
     owner=get_ident(),yielded=True)
-assert sched.advise_managed_after_protection(held_bot)==0
-assert not observations
+# Reset the previous acquisition case explicitly; it ended after protection.
+held_bot._owned_revisit_protection_completed=False
+assert sched.advise_managed_after_protection(held_bot)==0, 'C11_ADVICE_RAN_BEFORE_POSITION_PROTECTION'
+assert not observations, observations
 held_bot._owned_revisit_protection_completed=True
 OwnedWrapper.after_protection(wrapper)
 assert observations==[('protection_released',True),('offer',True),('advice',pair1)],observations
