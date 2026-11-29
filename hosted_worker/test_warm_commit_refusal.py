@@ -402,6 +402,23 @@ wrong_frame.loc[len(wrong_frame)-1,'volume']=16.
 assert route.publish(unequal_scope,lambda:wrong_frame,native_check)==(
     'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None)
 assert not seen
+# The incumbent may already have advanced current derived state from old
+# observations before a complete candidate receipt is ready. Finish that
+# older advance deliberately instead of waiting for an actual race.
+old_current=store.rpd_progress(unequal,E,stamp)
+assert old_current.next_open==E and old_current.bars[-1][2]==1.
+for width in (FIVE,QUARTER):
+    assert facts.features.checkpoint.extend(unequal,width,segment,E,stamp)==E
+assert store.range(unequal,QUARTER,anchor,E,stamp)==wide15
+before=[]
+if store.rpd_progress(unequal,E,stamp,selected_fives=revised5) is None:
+    before.append('RPD')
+picked=store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,stamp)
+if facts.features.selected_entry(unequal_bot,unequal_scope.pair,E,picked,stamp) is None:
+    before.append('ATR')
+assert not before, ('C11_ALREADY_ADVANCED_DIFFERS_FROM_VERIFIED_MINUTES',
+                    'expected refresh from last unchanged pre-quarter state and preserve raw observations',
+                    f'actual indicators absent: {before}')
 status,value=route.publish(unequal_scope,lambda:exact_frame,native_check)
 assert (status,value)==('ORIGINAL_NATIVE_CALLBACK','DECIDED'),(
     'C11_WARM_SELECTED_BASIS_NEVER_REACHED_NATIVE_CALLBACK',status)
