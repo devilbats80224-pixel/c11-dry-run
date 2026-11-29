@@ -34,6 +34,7 @@ class ReadableWarmInput:
     last_receipt:int
     durable_check:object
     quarters:tuple
+    selected_quarters:tuple|None=None
 
 
 class WarmReleaseBinding:
@@ -121,7 +122,8 @@ class WarmReleaseBinding:
             return 'HOLD_NO_ORIGINAL_ACCEPTED_RANK',None
         at=sc.wall()
         before=frame()
-        same=optional_observation(lambda:same_native_frame(store,s,before,at),(store.db,))
+        same=optional_observation(lambda:same_native_frame(store,s,before,at,
+            quarter_view=getattr(p,'selected_quarters',None)),(store.db,))
         if same!=p.frame_hash:
             return 'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None
         key=(s.pair,s.symbol,s.generation,s.end)
@@ -376,11 +378,27 @@ class WarmReleaseBinding:
         _,_,receipt,batches,_=p
         now=sc.wall()
         before=frame()
-        identity=same_native_frame(store,s,before,now)
+        terminal_batches=tuple((w,tuple(r for r in rows if r.open_ms>=s.end-QUARTER)) for w,rows in batches)
+        def stored_selection():
+            read=getattr(store,'warm_minute_selection',None)
+            return read(s.symbol,s.end,s.generation,receipt.source_proof,sc.wall()) if callable(read) else None
+        try:
+            selection=stored_selection()
+        except (Refused,ValueError):
+            return 'HOLD_NATIVE_RPD_LINEAGE',None
+        if selection is not None and selection!=terminal_batches:
+            return 'HOLD_NATIVE_RPD_LINEAGE',None
+        quarters=batches[-1][1] if selection is not None else None
+        identity=(same_native_frame(store,s,before,now,quarter_view=quarters)
+                  if quarters is not None else same_native_frame(store,s,before,now))
         if identity is None:return 'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None
-        terminal=tuple((w,r) for w,rows in batches for r in rows if r.open_ms>=s.end-QUARTER)
+        terminal=tuple((w,r) for w,rows in terminal_batches for r in rows)
         query='SELECT received_ms,op,high,low,close,volume,quote FROM candle WHERE symbol=? AND width=? AND open_ms=?'
-        st=optional_observation(lambda:store.rpd_progress(s.symbol,s.end,sc.wall()),(store.db,))
+        if selection is not None:
+            st=optional_observation(lambda:store.rpd_progress(s.symbol,s.end,sc.wall(),
+                authority=lambda:self._current(s),selected_fives=selection[1][1]),(store.db,))
+        else:
+            st=optional_observation(lambda:store.rpd_progress(s.symbol,s.end,sc.wall()),(store.db,))
         if st is None or isinstance(st,str):return 'HOLD_NATIVE_RPD_LINEAGE',None
         origin=store.segment(s.symbol)
         if origin is None or (st.symbol,st.next_open,st.origin)!=(s.symbol,s.end,origin.open_ms):
@@ -388,13 +406,17 @@ class WarmReleaseBinding:
         packed=st.pack()
         closed=st.closed()
         if closed.known is not True:return 'HOLD_NATIVE_RPD_LINEAGE',None
-        material=store.recent_primary(s.symbol,s.end,sc.wall())
+        material=(store.recent_primary(s.symbol,s.end,sc.wall(),scoped_quarters=quarters,
+                   scoped_minutes=selection[0][1]) if selection is not None
+                  else store.recent_primary(s.symbol,s.end,sc.wall()))
         durable=[]
         terminal_retained={r.open_ms:r for r in self._retained_minutes if r.open_ms>=s.end-QUARTER}
         for width,incoming in terminal:
             bar=terminal_retained.get(incoming.open_ms,incoming) if width==MINUTE else incoming
             saved=store.db.execute(query,(s.symbol,width,bar.open_ms)).fetchone()
-            if not _durable_terminal_matches(saved,bar,width):
+            if selection is None and not _durable_terminal_matches(saved,bar,width):
+                return 'HOLD_NATIVE_RPD_LINEAGE',None
+            if selection is not None and (saved is None or saved[0]>sc.wall()):
                 return 'HOLD_NATIVE_RPD_LINEAGE',None
             durable.append((width,bar.open_ms,saved))
         durable=tuple(durable)
@@ -404,6 +426,11 @@ class WarmReleaseBinding:
                 return False
             if store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(s.symbol,)).fetchone()!=(packed,):
                 return False
+            if selection is not None:
+                try:
+                    if stored_selection()!=selection:return False
+                except (Refused,ValueError):
+                    return False
             for width,opened,saved in durable:
                 if store.db.execute(query,(s.symbol,width,opened)).fetchone()!=saved:
                     return False
@@ -418,6 +445,8 @@ class WarmReleaseBinding:
             proof=(*proof,('PREEXISTING_UNUSED_MINUTES',prior))
         if terminal_retained:
             proof=(*proof,('PREEXISTING_EQUIVALENT_TERMINAL_MINUTES',tuple(terminal_retained.values())))
+        if selection is not None:
+            proof=(*proof,('IMMUTABLE_SELECTED_MINUTE_BASIS',selection))
         provenance=canonical(proof)
         lineage=canonical((provenance,packed,origin.open_ms,origin.proven_at_ms))
         last=max(receipt.received_ms,st.observed,*(r.observed_ms for r in material[0]),*(r.received_ms for r in material[1]))
@@ -433,7 +462,7 @@ class WarmReleaseBinding:
         # no stale rank permission, and source-clock refresh never restamps it.
         key_input=(s.pair,s.symbol,s.end)
         self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
-                          provenance,lineage,last,durable_check,tuple(batches[-1][1])))
+                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters))
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
             frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s)
         bot._c11_native_primary_handoff=gate

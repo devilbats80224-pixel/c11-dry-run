@@ -537,7 +537,7 @@ class CausalBars:
             start = boundary
         return tuple(out)
 
-    def rpd_progress(self, symbol, end, as_of, *, budget=499, authority=None):
+    def rpd_progress(self, symbol, end, as_of, *, budget=499, authority=None, selected_fives=None):
         proof=self.segment(symbol)
         if proof is None or proof.proven_at_ms>as_of or end%FIVE or end>as_of:
             return None
@@ -551,12 +551,30 @@ class CausalBars:
             if state.observed>as_of or state.next_open>end:
                 return None
             first=state.next_open
+            selected={}
+            if selected_fives is not None:
+                anchor=end-QUARTER
+                need(type(selected_fives) is tuple
+                     and tuple(r.open_ms for r in selected_fives)==tuple(range(anchor,end,FIVE))
+                     and all(type(r) is ClosedBar and r.valid(FIVE) and r.received_ms<=as_of
+                             for r in selected_fives),'C11_WARM_SELECTION_SOURCE')
+                selected={r.open_ms:r for r in selected_fives}
+                for at,bar in selected.items():
+                    if at>=first:
+                        break
+                    # If another owner already advanced using different inputs,
+                    # never attribute that state to this receipt. Only exact
+                    # high/low/close/volume are consumed by RPD.
+                    distance=(first-at)//FIVE
+                    values=[bar.high,bar.low,bar.close,bar.volume]
+                    if (distance>len(state.bars) or state.bars[-distance]!=values):
+                        return None
             for raw in self.db.execute(
                 'SELECT open_ms,received_ms,op,high,low,close,volume,quote FROM candle '
                 'WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<? AND received_ms<=? '
                 'ORDER BY open_ms LIMIT ?', (symbol,FIVE,first,end,as_of,budget),
             ):
-                bar=ClosedBar(*raw)
+                bar=selected.get(raw[0]) or ClosedBar(*raw)
                 if bar.open_ms!=state.next_open:
                     break
                 state.advance(bar,as_of)
@@ -576,7 +594,7 @@ class CausalBars:
                 [(symbol,feature,end,as_of,status) for feature,status in states.items()],
             )
 
-    def recent_primary(self,symbol,end,as_of,*,scoped_quarters=None):
+    def recent_primary(self,symbol,end,as_of,*,scoped_quarters=None,scoped_minutes=None):
         from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15,WARM as NW_WARM,classify
         independent_terminal=False
         if scoped_quarters is None:
@@ -593,8 +611,16 @@ class CausalBars:
             need(type(quarters) is tuple and len(quarters)==NW_WARM and all(
                 type(r) is ClosedBar and r.valid(QUARTER) and r.open_ms==end-(NW_WARM-i)*QUARTER
                 and r.received_ms<=as_of for i,r in enumerate(quarters)),'C11_HISTORICAL_VERSION_GRID')
-        minutes=self.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
-        last=self.range(symbol,MINUTE,end-MINUTE,end,as_of)
+        if scoped_minutes is None:
+            minutes=self.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
+            last=self.range(symbol,MINUTE,end-MINUTE,end,as_of)
+        else:
+            need(type(scoped_minutes) is tuple
+                 and tuple(r.open_ms for r in scoped_minutes)==tuple(range(end-QUARTER,end,MINUTE))
+                 and all(type(r) is ClosedBar and r.valid(MINUTE) and r.received_ms<=as_of
+                         for r in scoped_minutes),'C11_WARM_SELECTION_SOURCE')
+            minutes=scoped_minutes[-10:]
+            last=minutes[-1:]
         candles=tuple((IndependentBackupCandle15 if independent_terminal and r.open_ms==end-QUARTER else Candle15)(
                       r.open_ms,r.close,r.received_ms) for r in quarters)
         signal=classify(end,as_of,candles,last[0].close if last else None) if quarters else None

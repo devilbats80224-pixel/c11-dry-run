@@ -344,6 +344,60 @@ assert store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.so
     (MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15))
 assert any(n[2:4]==('atomic_phase','ATOMIC_WARM_MINUTE_SELECTION_RETAINED') for n in notes)
 
+# Run actual same-owner publication and the original decision-input guard,
+# not just the persistence step. RPD must consume the new 5m series rather
+# than quietly attributing a checkpoint advanced on the old 5m to this frame.
+from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
+from pandas import DataFrame, to_datetime
+from committed_projection import FRAME_COLUMNS
+
+anchor=E-QUARTER
+origin=E-260*QUARTER
+unequal_scope.pair='TWOWIDE/USDT:USDT'
+store.set_segment(SegmentStart(unequal,origin,origin))
+def warmed_rows(width):
+    return tuple(ClosedBar(at,at+width,px,px,px,px,1.,1.) for at in range(origin,anchor,width)
+                 for px in (1.0+((at-origin)//QUARTER%19)*.002,))
+
+prior_fives=warmed_rows(FIVE)
+prior_quarters=warmed_rows(QUARTER)
+store.record(unequal,FIVE,prior_fives)
+store.record(unequal,QUARTER,prior_quarters)
+first_page=store.rpd_progress(unequal,anchor,stamp)
+second_page=store.rpd_progress(unequal,anchor,stamp)
+assert first_page.next_open<anchor and second_page.next_open==anchor, 'C11_TEST_PREVIOUS_RPD_UNAVAILABLE'
+unequal_bot=SimpleNamespace()
+sc.worker=SimpleNamespace(freqtrade=unequal_bot)
+sc.plan=SimpleNamespace(accepted_candidate=lambda scope:unequal_scope)
+full_quarters=prior_quarters+wide15
+route.prepared=(proof,unequal_scope,witness,
+               ((MINUTE,tuple(revised)),(FIVE,prior_fives[-3:]+revised5),(QUARTER,full_quarters)),True)
+exact_frame=DataFrame(
+    [(to_datetime(r.open_ms,unit='ms',utc=True),*r.payload()[:5]) for r in full_quarters],
+    columns=FRAME_COLUMNS)
+seen=[]
+def native_check():
+    gate=unequal_bot._c11_native_primary_handoff
+    material,closed=gate.resolve(unequal_scope.pair,unequal_scope,E)
+    seen.append((material,closed))
+    return 'DECIDED'
+
+wrong_frame=exact_frame.copy()
+wrong_frame.loc[len(wrong_frame)-1,'volume']=16.
+assert route.publish(unequal_scope,lambda:wrong_frame,native_check)==(
+    'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None)
+assert not seen
+status,value=route.publish(unequal_scope,lambda:exact_frame,native_check)
+assert (status,value)==('ORIGINAL_NATIVE_CALLBACK','DECIDED'),(
+    'C11_WARM_SELECTED_BASIS_NEVER_REACHED_NATIVE_CALLBACK',status)
+assert len(seen)==1 and seen[0][0][1]==tuple(revised[-10:])
+assert store.rpd_progress(unequal,E,stamp).bars[-3:]==[
+    [r.high,r.low,r.close,r.volume] for r in revised5]
+assert route.publish(unequal_scope,lambda:exact_frame,native_check)==('HOLD_ALREADY_DRAINED',None)
+assert len(seen)==1
+assert store.range(unequal,FIVE,anchor,E,stamp)==wide5
+print('C11_WARM_SELECTED_BASIS_NATIVE_CALLBACK_AND_RPD_SAME_SOURCE')
+
 # A declared wide row with no exact use of its receipt is still invalid.
 for kind in ('unproved-wide','expired','no-minute'):
     bad='UNPROVEDUSDT'
