@@ -221,9 +221,14 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 if indicative is None:
                     return denied('ENTRY_SIZING_OR_RISK_PLAN_REFUSED')
                 stage = 'ENTRY_PLAN_DEPTH_ERROR'
-                depth = paper_buy_depth_for(exchange,pair,clock.valid_until_ms,indicative.quantity)
+                depth_failure = [None]
+                token = ORDER_FACT.set(depth_failure)
+                try:
+                    depth = paper_buy_depth_for(exchange,pair,clock.valid_until_ms,indicative.quantity)
+                finally:
+                    ORDER_FACT.reset(token)
                 if depth is None:
-                    return denied('ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
+                    return denied(depth_failure[0] or 'ENTRY_PAPER_MARKET_DEPTH_UNVERIFIED')
                 stage = 'ENTRY_PLAN_EXECUTION_ERROR'
                 plan = plan_paper_market_buy(exchange,pair,facts,self.slots,
                     self.buffered_liquidation,depth,indicative.quantity)

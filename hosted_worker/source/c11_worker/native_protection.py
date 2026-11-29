@@ -93,30 +93,38 @@ class PaperBuyDepth:
 def paper_buy_depth(exchange, pair, valid_until, limit):
     start = wall_ms()
     if start >= valid_until:
-        return None
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_DEADLINE')
     book = exchange.fetch_l2_order_book(pair, limit)
     now = wall_ms()
-    if not isinstance(book,dict) or not start <= now < valid_until or book.get('symbol') != pair:
-        return None
+    if now >= valid_until:
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_DEADLINE')
+    if not start <= now:
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_CLOCK_INVALID')
+    if not isinstance(book,dict):
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_INVALID_RESPONSE')
+    if book.get('symbol') != pair:
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_WRONG_PAIR')
     source_ms = book.get('timestamp')
     if source_ms is None:
         source_ms = now  # synchronous public HTTPS receipt, not a cached candle
     if type(source_ms) is not int or not 0 < source_ms <= now:
-        return None
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_CLOCK_INVALID')
     expires = min(valid_until, source_ms + BOOK_AGE_MS)
     if now >= expires:
-        return None
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_STALE')
     levels = []
     try:
         rows = book['asks']
         for row in rows:
             p,q = float(row[0]),float(row[1])
             if not all(math.isfinite(x) and x > 0 for x in (p,q)) or (levels and p < levels[-1][0]):
-                return None
+                return unavailable_order_fact('ENTRY_PAPER_DEPTH_INVALID_ASKS')
             levels.append((p,q))
     except (KeyError, IndexError, ValueError, TypeError, OverflowError):
-        return None
-    return PaperBuyDepth(pair,tuple(levels),now,expires) if levels else None
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_INVALID_ASKS')
+    if not levels:
+        return unavailable_order_fact('ENTRY_PAPER_DEPTH_INVALID_ASKS')
+    return PaperBuyDepth(pair,tuple(levels),now,expires)
 
 
 def paper_buy_depth_for(exchange, pair, valid_until, quantity):
@@ -130,8 +138,7 @@ def paper_buy_depth_for(exchange, pair, valid_until, quantity):
             return None
         if depth.market_cost(quantity) is not None:
             return depth
-    return None
-
+    return unavailable_order_fact('ENTRY_PAPER_DEPTH_AVAILABLE_SIZE_SHORT')
 
 
 class FeatureSpan:
