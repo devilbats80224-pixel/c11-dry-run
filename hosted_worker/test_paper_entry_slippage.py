@@ -141,7 +141,7 @@ def test_icnt_native_depth_uses_venue_clock_when_mac_is_behind():
         (raw['T'] + 18, local_received + 40, local_received + 20, False),
     )
     for venue, local_end, until, should_fill in checks:
-        clock = iter((local_received-40, local_received, local_received, local_end))
+        clock = iter((local_received-40, local_received, local_end))
         parsed = ccxt.binance().parse_order_book(raw, pair, raw['T'])
         ex = object.__new__(C11PaperExchange)
         ex._api = N(fapiPublicGetTime=lambda: {'serverTime': venue})
@@ -158,7 +158,9 @@ def test_icnt_native_depth_uses_venue_clock_when_mac_is_behind():
             'actual_executable', got is not None, 'reason', reason[0])
         if got:
             assert got.market_cost(4.) == (.252, .253)
-            assert got.received_ms == local_end and got.expires_ms == E + 10_722
+            assert (got.received_ms, got.expires_ms) == (local_end, E + 10_722), (
+                'C11_ICNT_VENUE_CLOCK_BOUNDS', 'expected', (local_end, E+10_722),
+                'actual', (got.received_ms, got.expires_ms))
             test_native_simulator_uses_one_fresh_snapshot(got, observed_depth=got)
     print('C11_ICNT_CLOCK_SKEW_EXACT_SYMBOL_FRESH_DEPTH_RECOVERED')
 
