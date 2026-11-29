@@ -55,3 +55,24 @@ for supplied_stage, supplied_parent in ((stage,B),(stage+f"RELEASE_PARENT_IMAGE=
     else:
         raise AssertionError("C11_POSTMERGE_SCOPE_PINNED_WRONG_IMAGE")
 print("C11_REVIEWED_CURRENT_PREDECESSOR_AND_WRONG_PARENT_CONTROL_PASS")
+
+# LISTA's contemporaneous 0.08686 differs from the independently reviewed
+# 0.08689 close. The latter may allow prospective LISTA-only recovery; a price
+# difference must not force reviewed LISTA back into the old quarantine.
+review = "e" * 64
+lista = raw(schema="C11_PAPER_LISTA_REVIEWED_HISTORY_V1",
+            quarantined=["AIOTUSDT"], lista_review_sha=review)
+with patch.object(stage_pin,"RELEASE_PARENT_IMAGE",A,create=True):
+    with patch.object(stage_pin,"LISTA_HISTORY_REVIEW_SHA",review,create=True):
+        reason=denial_reason(lista,sha(lista),R,C,1_250_000)
+        assert reason is None, (
+            "C11_LISTA_VERIFIED_HISTORY_STILL_EXCLUDED: "
+            "stage=baked_scope expected=LISTA prospectively eligible, AIOT remains isolated; "
+            "actual="+str(reason))
+        assert not check(raw(schema="C11_PAPER_LISTA_REVIEWED_HISTORY_V1",
+                             quarantined=[],lista_review_sha=review))
+        assert not check(raw(schema="C11_PAPER_LISTA_REVIEWED_HISTORY_V1",
+                             quarantined=["AIOTUSDT"],lista_review_sha="f"*64))
+        assert not check(raw(quarantined=["AIOTUSDT"]))
+    assert not check(lista), "C11_LISTA_UNPINNED_HISTORY_REVIEW_ACCEPTED"
+print("C11_LISTA_EXACT_REVIEW_PERMITS_PROSPECTIVE_INTAKE_ONLY")
