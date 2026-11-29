@@ -189,16 +189,67 @@ class CausalBars:
         return sha256(json.dumps(astuple(bar), separators=(',', ':'),
                                  allow_nan=False).encode()).hexdigest()
 
+    def accept_warm_basis(self,symbol,end,generation,source_pin,as_of,authority):
+        """Pin one proven minute-derived view for use by later closes."""
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            need(callable(authority) and authority() is True,'C11_WARM_SELECTION_SOURCE')
+            row=self.db.execute('SELECT payload FROM warm_minute_selection WHERE symbol=? AND boundary=? '
+                                'AND generation=? AND source_pin=? AND observed<=?',
+                                (symbol,end,generation,source_pin,as_of)).fetchone()
+            need(row is not None,'C11_WARM_SELECTION_SOURCE')
+            pin=sha256(row[0].encode()).hexdigest()
+            self.db.execute('CREATE TABLE IF NOT EXISTS accepted_warm_basis (symbol TEXT, boundary INTEGER, '
+                            'generation INTEGER, source_pin TEXT, applied INTEGER, rows_pin TEXT, '
+                            'PRIMARY KEY(symbol,boundary))')
+            previous=self.db.execute('SELECT applied,rows_pin FROM accepted_warm_basis '
+                                     'WHERE symbol=? AND boundary=?',(symbol,end)).fetchone()
+            if previous is None:
+                self.db.execute('INSERT INTO accepted_warm_basis VALUES (?,?,?,?,?,?)',
+                                (symbol,end,generation,source_pin,as_of,pin))
+            else:
+                need(previous[0]<=as_of and previous[1]==pin,'C11_WARM_SELECTION_SOURCE')
+            need(authority() is True,'C11_WARM_SELECTION_SOURCE')
+        return True
+
+    def _accepted_warm_rows(self,symbol,width,start,end,as_of):
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_warm_basis'").fetchone() is None:
+            return {}
+        source=self.db.execute('SELECT boundary,generation,source_pin,applied,rows_pin '
+                               'FROM accepted_warm_basis WHERE symbol=? AND boundary>? '
+                               'AND boundary<=? AND applied<=? ORDER BY boundary',
+                               (symbol,start,end,as_of)).fetchall()
+        result={}
+        for boundary,generation,pin,applied,rows_pin in source:
+            saved=self.db.execute('SELECT observed,payload FROM warm_minute_selection WHERE symbol=? '
+                                  'AND boundary=? AND generation=? AND source_pin=?',
+                                  (symbol,boundary,generation,pin)).fetchone()
+            need(saved is not None and boundary<=saved[0]<=applied<=as_of
+                 and sha256(saved[1].encode()).hexdigest()==rows_pin,'C11_WARM_SELECTION_SOURCE')
+            view=self.warm_minute_selection(symbol,boundary,generation,pin,as_of)
+            if view is not None:
+                result.update((bar.open_ms,bar) for bar in dict(view)[width] if start<=bar.open_ms<end)
+        return result
+
+    def strategy_fives(self,symbol,start,end,as_of):
+        rows=self.range(symbol,FIVE,start,end,as_of)
+        if not rows:
+            return rows
+        selected=self._accepted_warm_rows(symbol,FIVE,start,end,as_of)
+        return tuple(selected.get(bar.open_ms,bar) for bar in rows)
+
     def strategy_quarters(self, symbol, start, end, as_of, *, terminal_end=None):
         """Read proven retained projections while leaving raw observations untouched."""
         raw = self.range(symbol, QUARTER, start, end, as_of)
-        if not raw or self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retained_quarter_selection'"
-        ).fetchone() is None:
+        if not raw:
             return raw
         from closed_minute_basis import project_closed_minutes
         strategy = {row.open_ms: row for row in raw}
         eligible_end = end if terminal_end is None else min(end, terminal_end - QUARTER)
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                           "AND name='retained_quarter_selection'").fetchone() is None:
+            warm=self._accepted_warm_rows(symbol,QUARTER,start,eligible_end,as_of)
+            return tuple(warm.get(bar.open_ms,bar) for bar in raw)
         selected = self.db.execute(
             'SELECT q.opened,q.captured,q.raw_pin,q.projected_pin '
             'FROM retained_quarter_selection q JOIN retained_bootstrap_contract c '
@@ -217,6 +268,7 @@ class CausalBars:
                  self._retained_bar_sha(projected[0]) == projected_pin,
                  'C11_RETAINED_QUARTER_READ_PIN')
             strategy[at] = projected[0]
+        strategy.update(self._accepted_warm_rows(symbol,QUARTER,start,eligible_end,as_of))
         return tuple(strategy[row.open_ms] for row in raw)
 
     def _equivalent_retained_terminal_minutes(self, symbol, batches, end):
@@ -255,7 +307,7 @@ class CausalBars:
             return {}
         return {r.open_ms:r for r in old}
 
-    def _warm_immutable_minutes(self, symbol, batches, scope):
+    def _warm_immutable_minutes(self, symbol, batches, scope, as_of):
         """Select stored prefix rows only when no planned 5m aggregate depends on that new value."""
         end=scope.end
         need(scope.symbol==symbol and type(end) is int and end%QUARTER==0,
@@ -263,6 +315,9 @@ class CausalBars:
         need(all(type(bar) is ClosedBar for _,rows in batches for bar in rows),
              'C11_CANDLE_CAUSAL_ROW')
         fives={bar.open_ms:bar for bar in batches[1][1]}
+        prefix=tuple(r for r in batches[0][1] if r.open_ms<end-QUARTER)
+        selected=(self._accepted_warm_rows(symbol,FIVE,prefix[0].open_ms//FIVE*FIVE,
+                                          end-QUARTER,as_of) if prefix else {})
         chosen=[]
         retained=[]
         terminal=self._equivalent_retained_terminal_minutes(symbol,batches,end)
@@ -278,7 +333,8 @@ class CausalBars:
                 if previous and previous[0].payload()!=bar.payload():
                     at=bar.open_ms//FIVE*FIVE
                     use=fives.get(at)
-                    if use is None or self.range(symbol,FIVE,at,at+FIVE,bar.received_ms)==(use,):
+                    if (use is None or selected.get(at)==use
+                            or self.range(symbol,FIVE,at,at+FIVE,bar.received_ms)==(use,)):
                         replacement=previous[0]
                         retained.append(replacement)
             chosen.append(replacement)
@@ -439,7 +495,9 @@ class CausalBars:
                     need(historical is None and multi is None and revision_append is None and scope is not None,
                          'C11_OWNER_BATCH_SHAPE')
                     original_minutes=batches[0][1]
-                    batches,preserved=self._warm_immutable_minutes(symbol,batches,scope)
+                    clock=wall() if callable(wall) else max(
+                        (r.received_ms for r in original_minutes),default=scope.end)
+                    batches,preserved=self._warm_immutable_minutes(symbol,batches,scope,clock)
                     if preserved:
                         phases.append('ATOMIC_HISTORICAL_MINUTE_RETAINED')
                     ready = tuple(r for r in dict(batches)[QUARTER]
@@ -458,8 +516,11 @@ class CausalBars:
                                 if incoming.open_ms == direct.open_ms == projected.open_ms
                                 and projected.payload() != direct.payload()
                                 and incoming.payload() == projected.payload())
-                    clock=wall() if callable(wall) else max(
-                        (r.received_ms for r in original_minutes),default=scope.end)
+                    old_fives=tuple(r for r in batches[1][1] if r.open_ms<scope.end-QUARTER)
+                    if old_fives:
+                        known=self._accepted_warm_rows(symbol,FIVE,old_fives[0].open_ms,
+                                                       scope.end-QUARTER,clock)
+                        reviewed_keys+=tuple((FIVE,r.open_ms) for r in old_fives if known.get(r.open_ms)==r)
                     same_basis=self._same_basis_historical_fives(
                         symbol,original_minutes,batches[1][1],scope.end,clock)
                     if same_basis:

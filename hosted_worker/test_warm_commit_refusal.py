@@ -472,6 +472,9 @@ with TemporaryDirectory() as td:
             'C11_RESTART_DROPPED_SELECTED_ATR_LINEAGE',width,
             'expected uninterrupted selected input', 'actual next-close sample differs')
     assert resumed.range(unequal,QUARTER,anchor,E,stamp2)==wide15
+    assert resumed.strategy_fives(unequal,anchor,E,stamp)==wide5
+    assert resumed.strategy_quarters(unequal,anchor,E,stamp)==wide15
+    assert resumed.strategy_quarters(unequal,anchor,E,stamp2,terminal_end=E)==wide15
     from warm_store_prefix import warm_prefix
     prefix5,prefix15=warm_prefix(resumed,unequal,anchor,E2,stamp2)
     assert (prefix5,prefix15[-1:])==(revised5,selected15), (

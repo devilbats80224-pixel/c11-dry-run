@@ -474,6 +474,14 @@ class WarmReleaseBinding:
             current_authority=lambda _c,r,_t:r is seal and still(),
             trusted_rpd_pin=lambda c,e,_t:lineage if (c.pair,c.symbol,c.generation,e)==key and still() else None)
         event=projector.project(seal,candidate,before,material,closed)
+        if selection is not None:
+            try:
+                ready=optional_observation(lambda:store.accept_warm_basis(s.symbol,s.end,s.generation,
+                    receipt.source_proof,sc.wall(),lambda:self._current(s)),(store.db,))
+            except (Refused,ValueError):
+                ready=None
+            if ready is not True or not still():
+                return 'HOLD_WARM_PRIOR_VIEW_NOT_PINNED',None
         # Record the earliest actual owner-proved complete input. This grants
         # no stale rank permission, and source-clock refresh never restamps it.
         key_input=(s.pair,s.symbol,s.end)
