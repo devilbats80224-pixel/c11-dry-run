@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import test_stopped_paper_adjustment as stopped_adjustment_tests
 
 HERE = Path(__file__).resolve().parent
 image = runpy.run_path(str(HERE / 'check_one_minute_image.py'))
@@ -228,6 +229,10 @@ class PublicTrackedFilesChecks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StoppedPaperAdjustmentChecks(stopped_adjustment_tests.StoppedPaperAdjustment):
+    """Register the stopped-ledger transaction checks in the required suite."""
 
 
 class StoppedPaperBindingChecks(unittest.TestCase):

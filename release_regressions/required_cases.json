@@ -1,5 +1,7 @@
 {
   "portable": {
+    "stopped_paper_single_exact_posting": "StoppedPaperAdjustmentChecks.test_one_posting_and_no_native_order",
+    "stopped_paper_lost_writer_lease_is_atomic_refusal": "StoppedPaperAdjustmentChecks.test_never_write_when_lease_never_valid_or_lost",
     "observer_classifier_lease_rollover": "ObserverLeaseChecks.test_refreshed_same_generation_proof_is_current_not_backdated",
     "transient_stopped_paper_binding_strict_recheck": "StoppedPaperBindingChecks.test_transient_mismatch_can_only_retry_the_same_exact_proof",
     "persistent_binding_mismatch_or_writer_denied": "StoppedPaperBindingChecks.test_persistent_mismatch_or_active_writer_never_passes",
