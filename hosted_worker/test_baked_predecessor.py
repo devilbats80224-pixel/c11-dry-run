@@ -76,3 +76,42 @@ with patch.object(stage_pin,"RELEASE_PARENT_IMAGE",A,create=True):
         assert not check(raw(quarantined=["AIOTUSDT"]))
     assert not check(lista), "C11_LISTA_UNPINNED_HISTORY_REVIEW_ACCEPTED"
 print("C11_LISTA_EXACT_REVIEW_PERMITS_PROSPECTIVE_INTAKE_ONLY")
+
+from lista_history_review import (ARCHIVE_PIN, END, ROOT as LISTA_ROOT, START, TRADE_PIN,
+                                 reviewed_history_quarantine)
+lista_scope = json.loads(lista)
+observed = END + 5
+receipt = dict(schema='C11_LISTA_OFFICIAL_TRADE_HISTORY_REVIEW_V1', symbol='LISTAUSDT',
+               start_ms=START, end_ms=END, trade_archive_sha=TRADE_PIN, quarter_archive_sha=ARCHIVE_PIN,
+               observed_close='0.08686', trade_close='0.08689', archive_close='0.0868900',
+               last_trade_ms=1795447799960, trade_count=8728, reviewed_at_ms=observed,
+               runtime_sha=R, owner_event=SCOPE['verified_owner_event'])
+
+def check_receipt(fields, *, retag=False, should_accept=False):
+    raw_receipt = json.dumps(fields, sort_keys=True).encode()
+    reference = sha(raw_receipt if retag else json.dumps(receipt, sort_keys=True).encode())
+    payload = raw(schema=lista_scope['schema'], quarantined=['AIOTUSDT'], lista_review_sha=reference)
+    with patch('lista_history_review.read_bounded', return_value=raw_receipt) as read:
+        try:
+            result = reviewed_history_quarantine(payload, observed)
+        except ValueError:
+            assert not should_accept, 'C11_EXACT_LISTA_HISTORY_EVIDENCE_REFUSED'
+        else:
+            assert should_accept and result==('AIOTUSDT',), 'C11_WRONG_LISTA_EVIDENCE_ACCEPTED'
+        read.assert_called_once_with(LISTA_ROOT/'lista-review.json', 8192, immutable=True)
+
+check_receipt(receipt, should_accept=True)
+check_receipt({**receipt, 'trade_close': '0.08686'})
+check_receipt({**receipt, 'symbol':'AIOTUSDT'}, retag=True)
+check_receipt({**receipt, 'runtime_sha':'f'*64}, retag=True)
+check_receipt({**receipt, 'reviewed_at_ms':observed+1}, retag=True)
+with patch('lista_history_review.read_bounded', side_effect=FileNotFoundError) as read:
+    assert reviewed_history_quarantine(data, observed)==('AIOTUSDT','LISTAUSDT')
+    read.assert_not_called()
+    try:
+        reviewed_history_quarantine(lista, observed)
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError('C11_MISSING_LISTA_REVIEW_ACCEPTED')
+print('C11_LISTA_EXACT_OFFICIAL_PROOF_BEFORE_STATE_ACCESS')
