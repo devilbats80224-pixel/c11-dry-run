@@ -52,6 +52,7 @@ class ExitOrder:
     quantity: float
     deadline_ms: int
     bar: int
+    native_rate_bound: bool = False
 
 
 def book_bid(api, symbol, active):
@@ -187,15 +188,18 @@ class ArchivedRoutes:
         price_open=float(opening[0][1])
         if not math.isfinite(price_open) or price_open<=0:
             return None
-        book=book_bid(api,symbol,active)
-        if book is None:
+        # Use Freqtrade's existing observed executable-side rate once for the
+        # causal check and dispatch. Never derive a market order from an
+        # invented quote, top-of-book available size or time equality.
+        price = bot.exchange.get_rate(trade.pair,side='exit',is_short=False,refresh=True)
+        deadline = active+MINUTE
+        if type(price) not in (int,float) or not math.isfinite(price) or price<=0:
             return None
-        price,size,deadline=book
         choice=live_choice(basis,price_open,price)
-        if (choice is None or choice[0] not in EXIT_REASONS or choice[1]!=price
-                or not math.isfinite(trade.amount) or not 0<trade.amount<=size or wall_ms()>=deadline):
+        if (choice is None or choice[0] not in EXIT_REASONS
+                or not math.isfinite(trade.amount) or trade.amount<=0 or wall_ms()>=deadline):
             return None
-        return ExitOrder(choice[0],price,trade.amount,deadline,active)
+        return ExitOrder(choice[0],price,trade.amount,deadline,active,native_rate_bound=True)
 
     def after_native_protection(self, bot, trade):
         journal = bot.entry_journal
@@ -207,8 +211,10 @@ class ArchivedRoutes:
         choice = self.exit_order(bot,trade)
         if choice is None:
             return False
-        rate = bot.exchange.get_rate(trade.pair,side='exit',is_short=False,refresh=True)
-        if (rate!=choice.price or rate<=max(trade.initial_stop_loss or 0.,trade.stop_loss or 0.)
+        rate = (choice.price if choice.native_rate_bound
+                else bot.exchange.get_rate(trade.pair,side='exit',is_short=False,refresh=True))
+        if ((not choice.native_rate_bound and rate!=choice.price)
+                or rate<=max(trade.initial_stop_loss or 0.,trade.stop_loss or 0.)
                 or wall_ms()>=choice.deadline_ms):
             return False
         if not journal.reserve_route_exit(trade.id,trade.pair,choice.bar,choice.reason,choice.quantity,choice.price):

@@ -58,6 +58,7 @@ def test_managed_full_sell_dispatch():
             record.orders.append(N(order_id=f'dry_run_sell_full_{i}', ft_order_side='sell', ft_pair=PAIR,
                                    status='closed', ft_is_open=False, safe_amount=20., safe_filled=20.,
                                    average=round(rate-.2,4),
+                                   order_date_utc=datetime.fromtimestamp(now/1000,timezone.utc),
                                    order_filled_utc=datetime.fromtimestamp(now/1000,timezone.utc)))
             return True
 
@@ -81,11 +82,16 @@ def test_managed_full_sell_dispatch():
     j.acknowledge_route_exit(99,ref)
     trade = N(id=99,pair=PAIR,exit_reason=EARLY2)
     order = N(order_id=ref,ft_order_side='sell',ft_pair=PAIR,status='closed',ft_is_open=False,
-              average=100.8,safe_filled=20.,order_filled_utc=datetime.fromtimestamp((END+40)/1000,timezone.utc))
+              average=100.8,safe_filled=20.,order_date_utc=datetime.fromtimestamp((END+40)/1000,timezone.utc),
+              order_filled_utc=datetime.fromtimestamp((END+40)/1000,timezone.utc))
     if j.settled_route(trade,[order])!=(END+M,EARLY2):
         errors.append(('native_receipt', 'expected recorded average 100.8 accepted even though reference=101'))
+    delayed = N(**{**vars(order), 'order_filled_utc':datetime.fromtimestamp((END+M+40)/1000,timezone.utc)})
+    if j.settled_route(trade,[delayed])!=(END+2*M,EARLY2):
+        errors.append(('native_delayed_receipt', 'expected release only after actual verified late fill'))
     for change in ({'order_id':'dry_run_sell_different'}, {'safe_filled':19.}, {'average':0.},
-                   {'ft_pair':'OTHER/USDT:USDT'}, {'status':'open','ft_is_open':True}):
+                   {'ft_pair':'OTHER/USDT:USDT'}, {'status':'open','ft_is_open':True},
+                   {'order_date_utc':delayed.order_filled_utc}):
         assert j.settled_route(trade,[N(**{**vars(order),**change})]) is None
     j.db.close()
     assert not errors, ('C11_FULL_EXIT_MARKET_NONSTRATEGY_VETO',errors)
