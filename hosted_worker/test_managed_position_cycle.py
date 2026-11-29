@@ -96,6 +96,11 @@ def exercise(count, *, expected_slots, pair=PAIR, boundary=E, now=None, actual_a
         assert [v for v in events if isinstance(v,tuple) and v[0]==ORDER_PATH]==(
             [(ORDER_PATH,expected_slots)] if expected_slots else []), (
             'C11_MANAGED_NATIVE_CAPACITY_WRONG',events)
+        if expected_slots:
+            assert events.index(advice)<events.index((ORDER_PATH,expected_slots)), (
+                'C11_MANAGED_POSITIVE_ADVICE_AFTER_NATIVE_ENTRY_PHASE',
+                'expected current eligible verdict before existing entry phase with available capacity',
+                events)
         assert bot._owned_revisit_protection_completed is False
     finally:
         Trade.session.remove()
