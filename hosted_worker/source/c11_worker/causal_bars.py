@@ -60,6 +60,10 @@ class CausalBars:
             CREATE TABLE IF NOT EXISTS rpd_checkpoint (
                 symbol TEXT PRIMARY KEY, payload TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS rpd_quarter_anchor (
+                symbol TEXT NOT NULL, origin INTEGER NOT NULL, clock INTEGER NOT NULL,
+                payload TEXT NOT NULL, PRIMARY KEY(symbol,origin,clock)
+            );
             CREATE TABLE IF NOT EXISTS feature_status (
                 symbol TEXT NOT NULL, feature TEXT NOT NULL, end_ms INTEGER NOT NULL,
                 observed_ms INTEGER NOT NULL, state TEXT NOT NULL,
@@ -550,7 +554,8 @@ class CausalBars:
             need(state.symbol==symbol and state.origin==proof.open_ms,'C11_RPD_CHECKPOINT_BINDING')
             if state.observed>as_of or state.next_open>end:
                 return None
-            first=state.next_open
+            initial=state.next_open
+            first=initial
             selected={}
             if selected_fives is not None:
                 anchor=end-QUARTER
@@ -567,8 +572,17 @@ class CausalBars:
                     # high/low/close/volume are consumed by RPD.
                     distance=(first-at)//FIVE
                     values=[bar.high,bar.low,bar.close,bar.volume]
-                    if (distance>len(state.bars) or state.bars[-distance]!=values):
-                        return None
+                    if distance>len(state.bars) or state.bars[-distance]!=values:
+                        saved=self.db.execute('SELECT payload FROM rpd_quarter_anchor '
+                            'WHERE symbol=? AND origin=? AND clock=?',
+                            (symbol,proof.open_ms,anchor)).fetchone()
+                        if saved is None:
+                            return None
+                        state=RpdState.restore(saved[0])
+                        need((state.symbol,state.origin,state.next_open)==(symbol,proof.open_ms,anchor)
+                             and proof.proven_at_ms<=state.observed<=as_of,'C11_RPD_CHECKPOINT_BINDING')
+                        first=anchor
+                        break
             for raw in self.db.execute(
                 'SELECT open_ms,received_ms,op,high,low,close,volume,quote FROM candle '
                 'WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<? AND received_ms<=? '
@@ -577,8 +591,14 @@ class CausalBars:
                 bar=selected.get(raw[0]) or ClosedBar(*raw)
                 if bar.open_ms!=state.next_open:
                     break
+                if bar.open_ms%QUARTER==0 and bar.open_ms>=end-QUARTER:
+                    self.db.execute('INSERT OR IGNORE INTO rpd_quarter_anchor VALUES (?,?,?,?)',
+                                    (symbol,proof.open_ms,bar.open_ms,state.pack()))
                 state.advance(bar,as_of)
             if state.next_open!=first:
+                need(first==initial or state.next_open==end,'C11_RPD_CHECKPOINT_BINDING')
+                if selected and state.next_open==end:
+                    state.observed=max(state.observed,as_of)
                 self.db.execute(
                     'INSERT INTO rpd_checkpoint VALUES (?,?) ON CONFLICT(symbol) '
                     'DO UPDATE SET payload=excluded.payload',(symbol,state.pack()))

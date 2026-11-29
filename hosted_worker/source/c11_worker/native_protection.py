@@ -190,7 +190,7 @@ class FeatureSpan:
         return 'ATR_ER_KNOWN', dict(result, origin_ms=proof.open_ms,
             observed_at_ms=max(x['actual_received_ms'] for x in (m5, m15, previous)))
 
-    def selected_entry(self,bot,pair,end,selection,now):
+    def selected_entry(self,bot,pair,end,selection,now,*,authority=None):
         """Current candidate ATR/ER from the same verified 1m-derived frame."""
         market=bot.exchange.markets[pair]
         symbol,launch=market['id'],market['info'].get('onboardDate')
@@ -201,14 +201,15 @@ class FeatureSpan:
                 or (end-proof.open_ms)//QUARTER<REQUIRED_QUARTERS):
             return None
         anchor=end-QUARTER
-        inputs={}
-        for width,rows in selection[1:]:
+        for width,_ in selection[1:]:
             before=self.checkpoint.cursor(symbol,width,proof)
             if before<anchor:
-                self.checkpoint.extend(symbol,width,proof,anchor,now)
-            inputs[width]=self.checkpoint.project_selected_tail(symbol,width,proof,end,now,rows)
+                self.checkpoint.extend(symbol,width,proof,anchor,now,authority=authority)
         prior=self.checkpoint.sample(symbol,QUARTER,proof,anchor,now)
-        if not (prior and inputs.get(FIVE) and inputs.get(QUARTER)):
+        if prior is None:
+            return None
+        inputs=self.checkpoint.apply_selected_quarter(symbol,proof,end,now,selection[1:],authority=authority)
+        if inputs is None:
             return None
         m5,m15=inputs[FIVE],inputs[QUARTER]
         result,=sample([end],{end:m5},{end:m15,anchor:prior})

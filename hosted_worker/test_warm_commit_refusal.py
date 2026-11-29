@@ -373,6 +373,7 @@ scope_market={'id':unequal,'info':{'onboardDate':origin}}
 unequal_bot=SimpleNamespace(exchange=SimpleNamespace(markets={unequal_scope.pair:scope_market}),
                             native_paper_exchange=lambda:True)
 facts=NativeEvidence(SimpleNamespace(bars=store,candles=None),None)
+unequal_bot.policy=SimpleNamespace(facts=facts)
 segment=store.segment(unequal)
 for width in (FIVE,QUARTER):
     for _ in range(3):
@@ -411,7 +412,7 @@ for width in (FIVE,QUARTER):
     assert facts.features.checkpoint.extend(unequal,width,segment,E,stamp)==E
 assert store.range(unequal,QUARTER,anchor,E,stamp)==wide15
 before=[]
-if store.rpd_progress(unequal,E,stamp,selected_fives=revised5) is None:
+if store.rpd_progress(unequal,E,sc.wall(),selected_fives=revised5) is None:
     before.append('RPD')
 picked=store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,sc.wall())
 if facts.features.selected_entry(unequal_bot,unequal_scope.pair,E,picked,sc.wall()) is None:
@@ -423,7 +424,7 @@ status,value=route.publish(unequal_scope,lambda:exact_frame,native_check)
 assert (status,value)==('ORIGINAL_NATIVE_CALLBACK','DECIDED'),(
     'C11_WARM_SELECTED_BASIS_NEVER_REACHED_NATIVE_CALLBACK',status)
 assert len(seen)==1 and seen[0][0][1]==tuple(revised[-10:])
-assert store.rpd_progress(unequal,E,stamp).bars[-3:]==[
+assert store.rpd_progress(unequal,E,sc.wall()).bars[-3:]==[
     [r.high,r.low,r.close,r.volume] for r in revised5]
 assert route.publish(unequal_scope,lambda:exact_frame,native_check)==('HOLD_ALREADY_DRAINED',None)
 assert len(seen)==1

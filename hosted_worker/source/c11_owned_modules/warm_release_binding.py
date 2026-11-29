@@ -36,6 +36,7 @@ class ReadableWarmInput:
     quarters:tuple
     selected_quarters:tuple|None=None
     selection:tuple|None=None
+    selected_feature:object=None
 
 
 class WarmReleaseBinding:
@@ -149,7 +150,8 @@ class WarmReleaseBinding:
             raise
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
                     frame_sha=lambda p,e:frame_sha(frame(),e)[0],verified_ready_at=projector.readiness_for,
-                    scoped_warm=getattr(p,'selection',None),scoped_candidate=candidate)
+                    scoped_warm=getattr(p,'selection',None),scoped_candidate=candidate,
+                    scoped_warm_feature=getattr(p,'selected_feature',None))
         bot._c11_native_primary_handoff=gate
         try:
             with gate.committed(event):
@@ -439,6 +441,18 @@ class WarmReleaseBinding:
             return True
         def still():
             return self._current(s) and durable_check()
+        feature=None
+        if selection is not None and still():
+            facts=getattr(getattr(bot,'policy',None),'facts',None)
+            prepare=getattr(getattr(facts,'features',None),'selected_entry',None)
+            if callable(prepare):
+                try:
+                    feature=optional_observation(lambda:prepare(bot,s.pair,s.end,selection,sc.wall(),
+                        authority=lambda:self._current(s)),(store.db,))
+                except Refused:
+                    feature=None
+                if feature is None:
+                    self._report_hold(s,'WARM_SELECTED_ATR_NOT_READY')
         # The archived incoming receipt and the already-durable old raw
         # rows are distinct. No retained old minute is a new 5m/15m input.
         proof=('AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED',key,receipt.source_proof,batches,durable)
@@ -464,10 +478,10 @@ class WarmReleaseBinding:
         # no stale rank permission, and source-clock refresh never restamps it.
         key_input=(s.pair,s.symbol,s.end)
         self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
-                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters,selection))
+                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters,selection,feature))
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
             frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s,
-            scoped_warm=selection,scoped_candidate=candidate)
+            scoped_warm=selection,scoped_candidate=candidate,scoped_warm_feature=feature)
         bot._c11_native_primary_handoff=gate
         try:
             with gate.committed(event):

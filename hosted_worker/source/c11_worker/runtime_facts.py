@@ -51,8 +51,8 @@ class NativeEvidence:
             selection=view.scoped_warm
             if material[1]!=selection[0][1][-10:]:
                 return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
-            feature=self.features.selected_entry(bot,pair,end_ms,selection,wall_ms())
-            if feature is None or view.resolve(pair,view.scoped_candidate,end_ms) is None:
+            feature=view.scoped_warm_feature
+            if feature is None:
                 return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
             selected_close=material[1][-1].close
         elif type(view) is NativePrimaryHandoff and view.scoped_atr is not None:
