@@ -326,10 +326,14 @@ class PaperBot(C11PaperRecoveryRunner):
         if not self.entry_journal.owns(trade):
             return False
         if exit_check.exit_type == ExitType.PARTIAL_EXIT:
-            facts = self.policy.partial_facts(self, trade)
             pending = getattr(self.strategy, 'pending_trim', None)
-            if (facts is None or facts.observed_open != limit or pending is None
-                    or facts.side_quantity < pending[3] or time.time_ns()//1_000_000 >= facts.deadline_ms):
+            now = time.time_ns()//1_000_000
+            if (not self.native_paper_exchange() or not math.isfinite(limit) or limit <= 0
+                    or trade.has_open_orders or pending is None or pending[0] != trade.id
+                    or pending[1] != self.campaign(trade) or exit_tag != self.trim_order_tag
+                    or kwargs.get('sub_trade_amt') != pending[3]
+                    or not pending[2] <= now < pending[2]+MINUTE
+                    or not self.hard_guard.trim_can_resume(pending[1])):
                 return False
         if (exit_check.exit_type == ExitType.STOP_LOSS and self.native_paper_exchange()
                 and exit_tag is None and not trade.has_open_orders and self.hard_guard.trim_can_resume(self.campaign(trade))

@@ -191,7 +191,7 @@ class StandalonePolicy:
             return SimpleNamespace(
                 campaign=bot.campaign(trade), entered=clock.entered_ms, decided=clock.decided_ms,
                 open_end=clock.decided_ms + MINUTE, observed_open=clock.observed_open,
-                side_quantity=clock.side_quantity, deadline_ms=clock.valid_until_ms, buffer=clock.buffer,
+                deadline_ms=clock.valid_until_ms, buffer=clock.buffer,
                 lot=meta['lot'], tick=meta['tick'], min_qty=meta['minqty'], min_notional=meta['minnotional'],
                 senior_clear=True, stress=False,
                 rows=tuple((b.open_ms+MINUTE,b.op,b.high,b.low,b.close) for b in bars),
