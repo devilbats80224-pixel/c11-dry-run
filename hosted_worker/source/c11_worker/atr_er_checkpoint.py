@@ -160,6 +160,36 @@ class AtrErCheckpoint:
             need(authority is None or authority() is True,'C11_ATR_ER_PREP_AUTHORITY')
         return {width:outputs[-1] for width,(_,outputs,_) in prepared.items()}
 
+    def original_clock_sample(self,symbol,width,proof,end,as_of):
+        """Recover a timely, unmaterialized sample without altering current state."""
+        found=self.sample(symbol,width,proof,end,as_of)
+        if found is not None:
+            return found
+        start=(end-1)//QUARTER*QUARTER
+        if (width not in (FIVE,QUARTER) or start<proof.open_ms or end%width
+                or not proof.proven_at_ms<=as_of or not start<end<=as_of):
+            return None
+        saved=self.db.execute('SELECT proven,observed,payload FROM atr_er_quarter_anchor '
+                              'WHERE symbol=? AND width=? AND origin=? AND clock=?',
+                              (symbol,width,proof.open_ms,start)).fetchone()
+        if saved is None:
+            return None
+        proven,observed,payload=saved
+        source=json.loads(payload)
+        need(proven==proof.proven_at_ms and source['clock']==start
+             and start==proof.open_ms+source['n']*width,'C11_ATR_ER_CHECKPOINT_CLOCK')
+        if not proven<=observed<=as_of:
+            return None
+        rows=self.store.range(symbol,width,start,end,as_of)
+        if not rows:
+            return None
+        for row in rows:
+            if not row.valid(width):
+                return None
+            result=advance(source,row,width)
+            observed=max(observed,row.received_ms)
+        return dict(result,actual_received_ms=observed)
+
     def sample(self,symbol,width,proof,end,as_of):
         if self.cursor(symbol,width,proof)<end or proof.proven_at_ms>as_of:
             return None

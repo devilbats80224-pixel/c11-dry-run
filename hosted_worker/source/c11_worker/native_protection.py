@@ -190,6 +190,38 @@ class FeatureSpan:
         return 'ATR_ER_KNOWN', dict(result, origin_ms=proof.open_ms,
             observed_at_ms=max(x['actual_received_ms'] for x in (m5, m15, previous)))
 
+    def read_original_clock(self,bot,pair,end,as_of):
+        """Read held-position evidence on the historical decision clock."""
+        if (type(end) is not int or type(as_of) is not int or end%MINUTE
+                or not end<=as_of<end+MINUTE or as_of>wall_ms()):
+            return None
+        market=bot.exchange.markets[pair]
+        symbol,launch=market['id'],market['info'].get('onboardDate')
+        if type(launch) is not int or not 0<launch<=end or launch%FIVE:
+            return None
+        proof=self.store.contract_segment(symbol,launch,as_of)
+        if (proof is None or proof.open_ms%QUARTER
+                or (end-proof.open_ms)//QUARTER<REQUIRED_QUARTERS):
+            return None
+        close5=end//FIVE*FIVE
+        close15=end//QUARTER*QUARTER
+        for width,target in ((FIVE,close5),(QUARTER,close15)):
+            if self.checkpoint.cursor(symbol,width,proof)<target:
+                # Advance only through rows whose original receipts are
+                # available on this clock. In particular, never query the venue.
+                self.checkpoint.extend(symbol,width,proof,target,as_of)
+        read=self.checkpoint.original_clock_sample
+        m5=read(symbol,FIVE,proof,close5,as_of)
+        m15=read(symbol,QUARTER,proof,close15,as_of)
+        previous=read(symbol,QUARTER,proof,close15-QUARTER,as_of)
+        if not (m5 and m15 and previous):
+            return None
+        result,=sample([end],{close5:m5},{close15:m15,close15-QUARTER:previous})
+        if not result['known']:
+            return None
+        return dict(result,origin_ms=proof.open_ms,
+                    observed_at_ms=max(x['actual_received_ms'] for x in (m5,m15,previous)))
+
     def selected_entry(self,bot,pair,end,selection,now,*,authority=None):
         """Current candidate ATR/ER from the same verified 1m-derived frame."""
         market=bot.exchange.markets[pair]

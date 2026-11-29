@@ -512,6 +512,64 @@ with TemporaryDirectory() as td:
     reference.db.close()
 print('C11_SELECTED_INDICATORS_CONTINUE_NEXT_CLOSE_AFTER_REOPEN')
 
+# Field shape from #68 first close: at 20:45 candidate selection advanced
+# derived 5m samples for 20:35/20:40 before holdings caught up. The exact raw
+# 20:35 candle had arrived +1.241 s, but no raw ATR sample existed; selecting
+# only the late sample left the still-open trade stalled at 20:34.
+from native_protection import FeatureSpan
+
+middle=anchor+FIVE
+deadline=middle+MINUTE-1
+raw_at_close=tuple(replace(r,received_ms=r.open_ms+FIVE+1241) for r in wide5)
+raw_quarter=tuple(replace(r,received_ms=r.open_ms+QUARTER+3205) for r in wide15)
+feature_results=[]
+for mode in ('original','selected','selected-late-raw'):
+    selected=mode!='original'
+    scratch=CausalBars(':memory:')
+    scratch.set_segment(segment)
+    raw=(replace(raw_at_close[0],received_ms=deadline+1),*raw_at_close[1:]) if mode=='selected-late-raw' else raw_at_close
+    scratch.record(unequal,FIVE,prior_fives+raw)
+    scratch.record(unequal,QUARTER,prior_quarters+raw_quarter)
+    f=FeatureSpan(scratch,None)
+    for w in (FIVE,QUARTER):
+        for _ in range(3):
+            got=f.checkpoint.extend(unequal,w,segment,anchor,sc.wall())
+        assert got==anchor
+    if selected:
+        assert f.checkpoint.sample(unequal,FIVE,segment,middle,sc.wall()) is None
+        assert f.checkpoint.apply_selected_quarter(
+            unequal,segment,E,sc.wall(),((FIVE,revised5),(QUARTER,selected15)))
+        assert f.checkpoint.sample(unequal,FIVE,segment,middle,sc.wall())['actual_received_ms']>deadline
+    else:
+        assert f.checkpoint.extend(unequal,FIVE,segment,middle,deadline)==middle
+    policy_bot=SimpleNamespace(exchange=SimpleNamespace(markets={unequal_scope.pair:scope_market}))
+    changes=scratch.db.total_changes
+    observed=f.read_original_clock(policy_bot,unequal_scope.pair,middle,deadline)
+    assert scratch.db.total_changes==changes, 'C11_HISTORICAL_ATR_READ_MUTATED_ACTIVE_CHECKPOINT'
+    usable=observed if observed is not None and observed['observed_at_ms']<=deadline else None
+    feature_results.append(usable)
+    if mode=='selected':
+        assert scratch.range(unequal,FIVE,anchor,middle,deadline)==raw_at_close[:1]
+        # The native holding consumer must use the as-of view rather than
+        # read the latest selection and silently lose historical evidence.
+        from causal_exit_basis import Holding, NativeHoldingEvidence
+        reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+        policy_bot.policy=SimpleNamespace(bars=scratch,facts=SimpleNamespace(features=f))
+        hold=Holding.start(middle-MINUTE,1.,.90)
+        recent=ClosedBar(middle-MINUTE,middle+1000,1.,1.,1.,1.,1.,1.)
+        with patch('causal_exit_basis.advance_close',return_value=hold) as consume:
+            assert reader._step(policy_bot,SimpleNamespace(pair=unequal_scope.pair),unequal,hold,
+                                recent,.001,.75,False,sc.wall()) is hold
+        assert consume.call_args.kwargs['feature']==usable, 'C11_NATIVE_HELD_DID_NOT_USE_ORIGINAL_CLOCK_ATR'
+    scratch.db.close()
+baseline,repaired,too_late=feature_results
+assert too_late is None, 'C11_RECEIPT_KNOWN_ONLY_AFTER_HOLDING_DEADLINE_WAS_FORGED'
+assert baseline is not None and repaired==baseline, (
+    'C11_HELD_ASOF_ATR_LOST_AFTER_LATE_CANDIDATE_SELECTION',
+    'expected original timely 5m receipt to reconstruct the identical as-of ATR/ER',
+    f'actual baseline={baseline is not None}, recovered={repaired is not None}')
+print('C11_HELD_ATR_ORIGINAL_CLOCK_SURVIVES_LATE_SELECTED_CANDIDATE')
+
 # A declared wide row with no exact use of its receipt is still invalid.
 for kind in ('unproved-wide','expired','no-minute'):
     bad='UNPROVEDUSDT'
