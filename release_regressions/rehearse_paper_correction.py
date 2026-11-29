@@ -58,7 +58,7 @@ def rehearsal(root, request):
         if (trade is None or len(buys)!=1 or buys[0]['order_id']!=request['buy_ref'] or
             buys[0]['ft_order_side']!='buy' or buys[0]['ft_pair']!=request['pair'] or
             buys[0]['status']!='closed' or buys[0]['ft_is_open'] or
-            trade['is_short'] or trade['leverage']!=5 or trade['trading_mode']!='futures'):
+            trade['is_short'] or trade['leverage']!=5 or str(trade['trading_mode']).lower()!='futures'):
             raise ValueError('C11_ADJUSTMENT_ORIGINAL_BUY_DIVERGED')
         q,op,cl,fee1,fee2,funding,approved_net = [Decimal(request[k]) for k in (
             'quantity','open_rate','close_rate','fee_open','fee_close','funding','net')]
