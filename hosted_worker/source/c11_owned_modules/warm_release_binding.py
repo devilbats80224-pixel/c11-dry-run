@@ -342,6 +342,9 @@ class WarmReleaseBinding:
                     'C11_CLOSED_CANDLE_CHANGED':'ATOMIC_CANONICAL_CONFLICT',
                 }.get(str(exc),'ATOMIC_OTHER_REFUSED')
                 self._atomic_detail(s,'atomic_refusal',reason)
+                if reason=='ATOMIC_CANONICAL_CONFLICT':
+                    for label in getattr(store,'owner_atomic_conflict',()):
+                        self._atomic_detail(s,'atomic_refusal',label)
                 return ()
         if not self._current(s):
             self._atomic_detail(s,'atomic_refusal','ATOMIC_AUTHORITY_AFTER_ROWS')

@@ -155,6 +155,12 @@ for seq,kind in enumerate(("different-quantity","different-minute","terminal"),5
     assert route.frame(proof)==(), ("C11_WARM_FIVE_BASIS_ON_UNPROVEN_INPUT",kind)
     assert not store.range(sym,QUARTER,E-QUARTER,E,stamp)
     assert not any(n[3]=="ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED" for n in notes)
+    if kind=="terminal":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_TERMINAL'} <= d
+    if kind=="different-quantity":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_PRIOR'} <= d
 print("C11_WARM_FIVE_BASIS_NEGATIVES_EXACTLY_REFUSED")
 
 # 14:45 next-close regression: a previous-window paper position must not

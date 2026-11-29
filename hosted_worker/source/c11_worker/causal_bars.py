@@ -120,7 +120,7 @@ class CausalBars:
             self.db.execute('BEGIN IMMEDIATE')
             self._record_checked_rows(symbol, width, rows)
 
-    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=()):
+    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=(), conflict_scope_end=None):
         for bar in rows:
             need(type(bar) is ClosedBar and bar.valid(width), 'C11_CANDLE_CAUSAL_ROW')
             if (width==QUARTER and archived_open==bar.open_ms) or (width,bar.open_ms) in reviewed_keys:
@@ -134,6 +134,16 @@ class CausalBars:
                 key,
             ).fetchone()
             if prior is not None:
+                if prior != values and conflict_scope_end is not None:
+                    widths={MINUTE:'1M',FIVE:'5M',QUARTER:'15M'}
+                    lane=widths.get(width)
+                    if lane is not None:
+                        category='PRICE' if prior[:4]!=values[:4] else 'QUANTITY'
+                        self.owner_atomic_conflict=(
+                            'ATOMIC_CANONICAL_CONFLICT_'+lane+'_'+category,
+                            'ATOMIC_CANONICAL_PRIOR' if bar.open_ms+width<=conflict_scope_end-QUARTER
+                            else 'ATOMIC_CANONICAL_TERMINAL',
+                        )
                 need(prior == values, 'C11_CLOSED_CANDLE_CHANGED')
             else:
                 self.db.execute('INSERT INTO candle VALUES (?,?,?,?,?,?,?,?,?,?)', (*key, bar.received_ms, *values))
@@ -273,6 +283,7 @@ class CausalBars:
         # callback belongs to the actual current original worker, not receipt data.
         phases=['ATOMIC_PRECHECK']
         self.owner_atomic_phases=phases
+        self.owner_atomic_conflict=()
         began=False
         committing=False
         version=None
@@ -333,7 +344,8 @@ class CausalBars:
                         self._record_checked_rows(symbol,width,rows,archived_open=version.archived_open)
                 else:
                     for width,rows in batches:
-                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys)
+                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys,
+                            conflict_scope_end=scope.end if preserve_warm_prefix else None)
                 if revision_append is not None:
                     need(multi is not None and callable(revision_append)
                          and revision_append(self,scope,multi) is True,'C11_OPG_CORRECTED_LINEAGE_APPEND')
