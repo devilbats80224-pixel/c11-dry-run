@@ -150,3 +150,69 @@ for seq,kind in enumerate(("different-quantity","different-minute","terminal"),5
     assert not store.range(sym,QUARTER,E-QUARTER,E,stamp)
     assert not any(n[3]=="ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED" for n in notes)
 print("C11_WARM_FIVE_BASIS_NEGATIVES_EXACTLY_REFUSED")
+
+# 14:45 next-close regression: a previous-window paper position must not
+# prohibit the data offer for unrelated eligible symbols after protection.
+# This does not grant an execution intent or allow early protected work.
+from unittest.mock import patch
+held_bot = SimpleNamespace(config={'dry_run':True}, _owned_revisit_no_positions=False,
+                           _owned_revisit_reconciled=True,
+                           _owned_revisit_protection_completed=True)
+held_sc = SimpleNamespace(worker=SimpleNamespace(freqtrade=held_bot),
+                          adapter=SimpleNamespace(ready=SimpleNamespace(store=store)),
+                          commit_and_decide=SimpleNamespace(wants_multilane=lambda _s:False),
+                          wall=lambda:E+7000)
+# A real Scope is hashable. No quote, size, buy or exit method is allowed in
+# this isolated test of original closed-minute planning.
+from collections import namedtuple
+S=namedtuple('S','generation end symbol')
+held_scope=S(3,E,'OTHERUSDT')
+offering=WarmReleaseBinding(held_sc)
+with patch('warm_release_binding.warm_prefix',return_value=((),())):
+    actual=offering.eligible(held_scope,E-QUARTER)
+    assert actual is True, (
+        'C11_OPEN_PAPER_POSITION_STOPPED_UNRELATED_DATA_OFFER',
+        'expected original closed-minute acquisition eligible after protection',
+        f'actual offer={actual}')
+    held_bot._owned_revisit_protection_completed=False
+    assert not offering.eligible(S(3,E,'UNSAFEUSDT'),E-QUARTER)
+    held_bot._owned_revisit_protection_completed=True
+    held_bot._owned_revisit_reconciled=False
+    assert not offering.eligible(S(3,E,'UNKNOWNUSDT'),E-QUARTER)
+print('C11_OTHER_CANDIDATES_KEEP_DATA_OFFER_WITH_MANAGED_OPEN_PAPER_POSITION')
+
+# Full wallet keeps the native advice path available, even though the
+# original order phase was not called. The ready guard is per candidate.
+from unified_owner import UnifiedScheduler
+from owner_wrapper import OwnedWrapper
+from threading import get_ident
+observations=[]
+pair1,pair2,pair3=('FIRST/USDT:USDT','SECOND/USDT:USDT','THIRD/USDT:USDT')
+roster=tuple(SimpleNamespace(pair=p) for p in (pair1,pair2,pair3))
+held_bot._owned_revisit_reconciled=True
+held_bot.native_paper_exchange=lambda:True
+held_bot.strategy=SimpleNamespace(analyze_pair=lambda pair:observations.append(('advice',pair)))
+held_bot.observed_ranked=lambda row:row is not roster[-1]
+held_bot.get_free_open_trades=lambda:0
+sched=SimpleNamespace(_owner=lambda:None,worker=SimpleNamespace(freqtrade=held_bot),
+    plan=SimpleNamespace(entries=lambda:(E,roster)),wall=lambda:E+7000,
+    commit_and_decide=SimpleNamespace(remaining=lambda:1000),
+    adapter=SimpleNamespace(ready=SimpleNamespace(latency_budget=100)),
+    has_visible_warm_minute=lambda p,_e:p!=pair2,
+    warm=SimpleNamespace(claimed=set(),readiness_at=lambda *_:None),
+    offer_after_protection=lambda bot:observations.append(('offer',bot is held_bot)))
+sched.advise_managed_after_protection=lambda bot:UnifiedScheduler.advise_managed_after_protection(sched,bot)
+wrapper=SimpleNamespace(bot=held_bot,scheduler=sched,fence=SimpleNamespace(
+    release_after_observation=lambda:observations.append(('protection_released',True))),
+    owner=get_ident(),yielded=True)
+# Reset the previous acquisition case explicitly; it ended after protection.
+held_bot._owned_revisit_protection_completed=False
+assert sched.advise_managed_after_protection(held_bot)==0, 'C11_ADVICE_RAN_BEFORE_POSITION_PROTECTION'
+assert not observations, observations
+held_bot._owned_revisit_protection_completed=True
+OwnedWrapper.after_protection(wrapper)
+assert observations==[('protection_released',True),('offer',True),('advice',pair1)],observations
+sched.warm.claimed.add((pair1,E))
+assert sched.advise_managed_after_protection(held_bot)==0
+assert held_bot.get_free_open_trades()==0
+print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')

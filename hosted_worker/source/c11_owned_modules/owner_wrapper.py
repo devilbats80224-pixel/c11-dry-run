@@ -66,6 +66,14 @@ class OwnedWrapper:
         # Never call a wire endpoint from this synchronous protection loop.
         if self.fence is not None:self.fence.release_after_observation()
         self.scheduler.offer_after_protection(self.bot)
+        # If the original cycle had positions, the early flat-only analysis
+        # convenience was deliberately disabled. Revisit only exact ready
+        # original frames here, after exits and independent reconciliation.
+        if (getattr(self.bot,'_owned_revisit_no_positions',False) is not True
+                and getattr(self.bot,'_owned_revisit_protection_completed',False) is True):
+            revisit = getattr(self.scheduler,'advise_managed_after_protection',None)
+            if callable(revisit):
+                revisit(self.bot)
 
     def covers_native_public(self,symbol,width,start,end,limit):
         if get_ident()!=self.owner or not self.yielded:

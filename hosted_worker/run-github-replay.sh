@@ -31,6 +31,15 @@ for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycl
     chmod 0444 "$out/warm/$helper"
 done
 if [ "$2" = build ]; then
+    # Public closed-minute input only; pin before any isolated processing.
+    # No exchange access is permitted from the candidate container itself.
+    mkdir -m 755 "$out/lista-public"
+    for day in 19 20 21 22 23; do
+        file=LISTAUSDT-1m-2026-11-$day.zip
+        curl -fsSL --retry 2 --max-time 30 -o "$out/lista-public/$file" \
+            "https://data.binance.vision/data/futures/um/daily/klines/LISTAUSDT/1m/$file"
+    done
+    python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
     python3 -I -B "$d/stage.py" "$d/source" "$out/prepare-input" "$base" "$out/warm/baked_catalog" "$out/fixture/jct"
@@ -113,7 +122,16 @@ if [ "$2" = build ]; then
         --mount "type=bind,src=$d/test_baked_predecessor.py,dst=/predecessor-test.py,readonly" \
         --mount "type=bind,src=$d/../release_regressions,dst=/c11-ci-tools,readonly" \
         --entrypoint python "$image" -B /predecessor-test.py
-    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
+    docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev \
+        --mount "type=bind,src=$d/native_history_scheduler,dst=/lista-fixture,readonly" \
+        --mount "type=bind,src=$out/lista-public,dst=/lista-public,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy","/lista-fixture"]
+sys.argv = ["/lista-fixture/lista_native_cold_replay.py","/lista-public"]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges \
             --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \

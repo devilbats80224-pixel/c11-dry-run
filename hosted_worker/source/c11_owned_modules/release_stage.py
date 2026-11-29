@@ -89,7 +89,7 @@ def activate():
        return 2
     verified_manifest=check(verify_cold_content=False)
     import time
-    from authorization_boundary import denial_reason
+    from authorization_boundary import LISTA_REVIEW, denial_reason
     from one_shot import OneShot
     from retained_diagnostic import redacted_fd2_only
     manifest=Path('/opt/c11_owned_modules/fresh_owner_scope.json')
@@ -100,6 +100,16 @@ def activate():
     reason=denial_reason(data,AUTH_SHA,RUNTIME_SHA,CATALOG_SHA,now())
     if reason is not None:
        print('C11_BAKED_OWNER_SCOPE_REFUSED',reason,file=sys.stderr,flush=True)
+       return 2
+    from lista_history_review import reviewed_history_quarantine
+    from stage_pin import HISTORY_PREP_ENABLED
+    try:
+       if json.loads(data)['schema']==LISTA_REVIEW and HISTORY_PREP_ENABLED is not True:
+           raise ValueError('LISTA_HISTORY_PREP_MUST_BE_ENABLED')
+       quarantined=reviewed_history_quarantine(data,now())
+    except (OSError,ValueError,TypeError,KeyError):
+       print('C11_BAKED_OWNER_SCOPE_REFUSED LISTA_HISTORY_REVIEW_EVIDENCE_REFUSED',
+             file=sys.stderr,flush=True)
        return 2
     from cold_archive_release import installed_sources
     sources=installed_sources(verified_manifest,now())
@@ -138,9 +148,8 @@ def activate():
     try:
        def record(_pair,_status):return None
        assert native_worker.OWNED_SCHEDULER_FACTORY is native_worker.OWNED_SCHEDULER_EXPECTED_SEAL is None
-       from stage_pin import HISTORY_PREP_ENABLED
-       # Use only the original baked/validated scope. Never infer approved exclusions.
-       reviewed_history=tuple(json.loads(data)['quarantined']) if HISTORY_PREP_ENABLED is True else None
+       # Use only the baked scope and separately verified historical review.
+       reviewed_history=quarantined if HISTORY_PREP_ENABLED is True else None
        from cold_archive_binding import plan as cold_archive_plan
        archive_prep=cold_archive_plan(verified_manifest,sources,now,HISTORY_PREP_ENABLED)
        native_worker.OWNED_SCHEDULER_FACTORY=installed_site_factory(RUNTIME_SHA,record,diagnostic_sink=sink,
