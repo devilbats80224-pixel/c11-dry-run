@@ -33,6 +33,12 @@ assert not store.range(SYMBOL, FIVE, E-FIVE, E, E)
 detail = {(n[2], n[3]) for n in notes}
 assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT") in detail, "C11_WARM_ATOMIC_REFUSAL_NOT_RECORDED"
 assert ("atomic_phase", "ATOMIC_ROLLBACK_CLOSED_BEFORE_COMMIT") in detail
+# Production must say which candle family and value category triggered
+# the rollback, without publishing the stored or incoming market row.
+assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT_15M_PRICE") in detail, (
+    "C11_HELD_CANONICAL_REFUSAL_NO_CANDLE_CLASS",
+    "expected bounded width and value category; no raw OHLCV")
+
 notes.clear()
 route._current = lambda _scope: False
 assert route.frame(proof) == ()
