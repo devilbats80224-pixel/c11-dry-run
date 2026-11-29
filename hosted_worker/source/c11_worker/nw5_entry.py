@@ -83,8 +83,14 @@ def first_offer(store,observer,symbol,start,end,now,rows):
             # existed, e.g. all slots were occupied at that earlier close.
             return None
         recent=store.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
-        veto=rejected_break(end,tuple(ClosedMinute(r.open_ms+MINUTE,r.high,r.low,r.close) for r in recent)) if recent else 'UNKNOWN'
-        return Nw5Offer(symbol,start,end,rows[i].close,veto=='KEEP')
+        if not recent:
+            # Missing evidence is not an original strategy decision. Returning
+            # an offer here would burn the one-shot spell in the journal.
+            return None
+        verdict=rejected_break(end,tuple(ClosedMinute(r.open_ms+MINUTE,r.high,r.low,r.close) for r in recent))
+        if verdict not in ('KEEP','VETO'):
+            return None
+        return Nw5Offer(symbol,start,end,rows[i].close,verdict=='KEEP')
     return None
 
 
