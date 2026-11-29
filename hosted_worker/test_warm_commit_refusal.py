@@ -228,3 +228,32 @@ sched.warm.claimed.add((pair1,E))
 assert sched.advise_managed_after_protection(held_bot)==0
 assert held_bot.get_free_open_trades()==0
 print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')
+
+# A symbol may simultaneously be an open native holding and a currently
+# authenticated candidate. Before the owner's closed-minute commit, an
+# independent holding fetch must not seal the competing direct 5m/15m
+# row in the shared strategy store. The hard stop is external to this
+# optional state input; do not suppress its own quotes or current minute.
+from causal_exit_basis import NativeHoldingEvidence
+owner_symbol='HELDCOINUSDT'
+owner_pair='HELDCOIN/USDT:USDT'
+owner_row=SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=2_000_000)
+native_reads=[]
+owner_bot=SimpleNamespace(
+    config={'dry_run':True},
+    native_paper_exchange=lambda:True,
+    feed=SimpleNamespace(candidate=lambda p:owner_row if p==owner_pair else None),
+    exchange=SimpleNamespace(markets={owner_pair:{'id':owner_symbol}}),
+    observed_ranked=lambda candidate:candidate is owner_row,
+    _c11_owned_data_lane=object(),
+    policy=SimpleNamespace(bars=store,candles=SimpleNamespace(
+        query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
+reader=NativeHoldingEvidence(None)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000), \
+     patch('causal_exit_basis.time.monotonic_ns',return_value=1_000_000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000)
+assert (owner_symbol,MINUTE) in native_reads
+assert not any(w in (FIVE,QUARTER) for _,w in native_reads), (
+    'C11_HELD_PROTECTION_PREEMPTED_CANDIDATE_WIDE_CANDLE_OWNER',
+    'expected held protection leaves 5m/15m ownership with the current exact candidate',
+    f'actual widths={[width for _,width in native_reads]}')
