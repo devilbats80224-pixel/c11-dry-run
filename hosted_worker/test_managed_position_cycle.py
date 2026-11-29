@@ -5,6 +5,7 @@ from types import SimpleNamespace as N
 from unittest.mock import patch
 
 from freqtrade.enums import State
+from freqtrade.freqtradebot import FreqtradeBot
 from freqtrade.persistence import Trade, init_db
 from native_worker import PaperBot
 from owner_wrapper import OwnedWrapper
@@ -61,7 +62,8 @@ def exercise(count, *, expected_slots, pair=PAIR, boundary=E, now=None, actual_a
         bot.check_liquidation_warnings=lambda:None
         bot.handle_trade=lambda trade:events.append(('native_protection',trade.id)) or False
         bot.observe_native_positions=lambda:events.append('position_observed')
-        bot.enter_positions=lambda slots:events.append((ORDER_PATH,slots)) or 0
+        bot.enter_nw5=lambda _pairs,_slots:0
+        bot.archived_routes=N(supplement=lambda *_:0)
 
         current=N(pair=pair)
         clock=[boundary+10000 if now is None else now]
@@ -81,7 +83,10 @@ def exercise(count, *, expected_slots, pair=PAIR, boundary=E, now=None, actual_a
         # The native PaperBot and upstream Freqtrade process, position query,
         # protection loop and slot count remain unpatched. The fixture only
         # provides the surrounding service/market inputs and spies at the exits.
-        with patch('native_refresh_cycle.flat_native_refresh',return_value=nullcontext(set())):
+        with patch('native_refresh_cycle.flat_native_refresh',return_value=nullcontext(set())), \
+             patch('native_worker.ordered_entry_pairs',return_value=[pair]), \
+             patch.object(FreqtradeBot,'enter_positions',
+                 lambda _bot,slots:events.append((ORDER_PATH,slots)) or 0):
             assert bot.get_free_open_trades()==expected_slots
             bot.process()
         protected=[v for v in events if isinstance(v,tuple) and v[0]=='native_protection']

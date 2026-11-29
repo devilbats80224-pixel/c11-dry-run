@@ -150,6 +150,8 @@ class PaperBot(C11PaperRecoveryRunner):
         self._owned_revisit_no_positions=False
         self._owned_revisit_reconciled=False
         self._owned_revisit_protection_completed=False
+        self._owned_inside_original_process=False
+        self._owned_managed_entry_prepared=False
         owned=getattr(self,'_c11_owned_data_lane',None)
         if owned is None:
             self.policy.reconcile_restart(self)
@@ -168,16 +170,15 @@ class PaperBot(C11PaperRecoveryRunner):
             self._owned_revisit_reconciled=self.policy.reconcile_restart(self) is True
             from native_refresh_cycle import flat_native_refresh
             with flat_native_refresh(self) as due_terminal:
-                super().process()
+                self._owned_inside_original_process=True
+                try:
+                    super().process()
+                finally:
+                    self._owned_inside_original_process=False
             post_reconciled=self.policy.reconcile_restart(self) is True
             self.observe_native_positions()
-            # Authorizes ordinary data planning only, within the exact
-            # original owner phase after native protection and reconciliation.
-            self._owned_revisit_protection_completed=post_reconciled
-            try:
-                owned.after_protection()
-            finally:
-                self._owned_revisit_protection_completed=False
+            if not self._owned_managed_entry_prepared:
+                self._offer_owned_after_protection(owned,post_reconciled)
             # Read the just-authenticated native roster, not the provider
             # again while dispatched detached sends recheck owner authority.
             observed_now=self.feed.warmup_observation_since(observed_before)
@@ -212,7 +213,29 @@ class PaperBot(C11PaperRecoveryRunner):
             trace['reason'] = 'NATIVE_ENTRY_DEPTH_REJECTED'
         return result
 
+    def _offer_owned_after_protection(self,owned,reconciled):
+        # Scope only the authenticated advice path to the completed native
+        # protection phase; entry and capacity checks remain upstream.
+        self._owned_revisit_protection_completed=reconciled is True
+        try:
+            owned.after_protection()
+        finally:
+            self._owned_revisit_protection_completed=False
+
     def enter_positions(self, free_trade_slots):
+        owned=getattr(self,'_c11_owned_data_lane',None)
+        if (owned is not None and free_trade_slots>0
+                and getattr(self,'_owned_inside_original_process',False) is True
+                and getattr(self,'_owned_managed_entry_prepared',False) is not True
+                and getattr(self,'_owned_revisit_no_positions',False) is not True
+                and getattr(self,'_owned_revisit_reconciled',False) is True
+                and self.config.get('dry_run') is True and self.native_paper_exchange()
+                and self.policy.reconcile_restart(self) is True):
+            # Upstream calls this only after position exits/adjustments. Make
+            # already-ready advice visible before its one normal entry pass.
+            self.observe_native_positions()
+            self._offer_owned_after_protection(owned,True)
+            self._owned_managed_entry_prepared=True
         # Freqtrade's entry hooks are unchanged. Give its primary pass a
         # private sorted view and restore the collector-ranked watch list.
         ranked = self.active_pair_whitelist
