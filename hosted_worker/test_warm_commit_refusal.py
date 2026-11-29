@@ -407,3 +407,48 @@ assert requests_made==[(history_symbol,MINUTE,opened,opened+MINUTE,1,{'contiguou
     'C11_INCUMBENT_MISSING_CONTEXT_NOT_AUTOMATICALLY_REQUESTED',requests_made)
 assert result is not None and result.state.old.held and not result.state.queue()
 assert fresh.range(history_symbol,MINUTE,opened,opened+MINUTE,clock_now)[0].received_ms==clock_now
+
+# More than seven persisted batches, with a fresh reader opened halfway;
+# do not confuse the first recovered minute with usable current risk.
+# The market/feature tape below predefines uneventful later minutes,
+# unlike the actual holding whose full long replay is separately required.
+long_end=finished+225*MINUTE
+clock_now=long_end+2_000
+complete=CausalBars(':memory:')
+complete.record(history_symbol,MINUTE,ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,clock_now))
+complete.record(history_symbol,MINUTE,
+    tuple(ClosedBar(t,t+MINUTE+1000,98.,98.,98.,98.,1.,98.)
+          for t in range(finished,long_end,MINUTE)))
+for width in (FIVE,QUARTER,HOUR):
+    beginning=(opened//width-2)*width
+    complete.record(history_symbol,width,
+        tuple(ClosedBar(t,t+width+1000,100.,100.,98.,98.,1.,100.)
+              for t in range(beginning,long_end//width*width,width)))
+with complete.db:
+    complete.db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+    complete.db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(1,key,held.pack()))
+probe.policy.bars=complete
+def fetch_once(_bot,sym,width,start,end,limit,**kw):
+    assert (sym,width,start,end,limit)==(history_symbol,MINUTE,opened,opened+MINUTE,1)
+    requests_made.append((sym,width,start,end,limit,kw))
+    complete.record(sym,width,(replace(late_context,received_ms=clock_now),))
+probe.policy.candles.query=fetch_once
+probe.policy.facts.features.read=lambda _bot,_pair,end,**_kw:dict(facts,
+    observed_at_ms=end,source_at15=end//QUARTER*QUARTER,
+    source_at5=end//FIVE*FIVE,source_at_er=end//QUARTER*QUARTER)
+requests_made.clear()
+frontier=held.old.last_E
+with patch('causal_exit_basis.wall_ms',return_value=clock_now):
+    for i in range(8):
+        if i==3:
+            reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+        basis=reader.read(probe,owned_trade,long_end)
+        saved=Holding.restore(complete.db.execute(
+            'SELECT payload FROM c11_holding WHERE trade_id=1').fetchone()[0])
+        assert frontier<saved.old.last_E<=min(frontier+30*MINUTE,long_end), (
+            'C11_LONG_HELD_REPLAY_FRONTIER',i,frontier,saved.old.last_E,saved.blocked)
+        assert saved.old.held and saved.old.hard_stop==94. and not saved.queue()
+        frontier=saved.old.last_E
+        assert (basis is not None)==(frontier==long_end)
+assert frontier==long_end and len(requests_made)==1
+print('C11_LONG_HELD_REPLAY_PERSISTS_FRONTIER_READER_REPLACED_ONCE')

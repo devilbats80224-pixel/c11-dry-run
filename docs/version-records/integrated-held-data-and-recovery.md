@@ -15,3 +15,5 @@
 
 ## 保留項目與驗證
 不回補歷史訂單、不納入實盤或帳戶機密。詳見 [#66 行情](support/held-candidate-canonical-conflict.md) 與 [#67 持倉](support/held-late-context-recovery.md)。
+
+首次整合 496e338 確認 46255334543 共 33 項成功。另加 226 分鐘無其他出場觸發的可控原生持倉回放，使用保留的 SQLite 進度並在中途換一個 reader，驗全段趕上而不重新取數或補賣。這不是現役 BANANA 的實際長歷史結果；為此另保留正式映像驗證。
