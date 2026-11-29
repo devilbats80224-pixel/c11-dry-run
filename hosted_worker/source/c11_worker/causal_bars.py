@@ -120,7 +120,7 @@ class CausalBars:
             self.db.execute('BEGIN IMMEDIATE')
             self._record_checked_rows(symbol, width, rows)
 
-    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=()):
+    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=(), conflict_scope_end=None):
         for bar in rows:
             need(type(bar) is ClosedBar and bar.valid(width), 'C11_CANDLE_CAUSAL_ROW')
             if (width==QUARTER and archived_open==bar.open_ms) or (width,bar.open_ms) in reviewed_keys:
@@ -134,6 +134,16 @@ class CausalBars:
                 key,
             ).fetchone()
             if prior is not None:
+                if prior != values and conflict_scope_end is not None:
+                    widths={MINUTE:'1M',FIVE:'5M',QUARTER:'15M'}
+                    lane=widths.get(width)
+                    if lane is not None:
+                        category='PRICE' if prior[:4]!=values[:4] else 'QUANTITY'
+                        self.owner_atomic_conflict=(
+                            'ATOMIC_CANONICAL_CONFLICT_'+lane+'_'+category,
+                            'ATOMIC_CANONICAL_PRIOR' if bar.open_ms+width<=conflict_scope_end-QUARTER
+                            else 'ATOMIC_CANONICAL_TERMINAL',
+                        )
                 need(prior == values, 'C11_CLOSED_CANDLE_CHANGED')
             else:
                 self.db.execute('INSERT INTO candle VALUES (?,?,?,?,?,?,?,?,?,?)', (*key, bar.received_ms, *values))
@@ -205,6 +215,42 @@ class CausalBars:
             strategy[at] = projected[0]
         return tuple(strategy[row.open_ms] for row in raw)
 
+    def _equivalent_retained_terminal_minutes(self, symbol, batches, end):
+        """Keep complete stored minutes only if both full proofs derive exactly the same wider bars."""
+        terminal=end-QUARTER
+        by_open={r.open_ms:r for r in batches[0][1] if r.open_ms>=terminal}
+        if any(not row.valid(MINUTE) for row in by_open.values()) or len(by_open)!=15:
+            return {}
+        now=max(r.received_ms for r in by_open.values())
+        old=self.range(symbol,MINUTE,terminal,end,now)
+        opens=tuple(range(terminal,end,MINUTE))
+        if (tuple(r.open_ms for r in old)!=opens or tuple(sorted(by_open))!=opens
+                or not any(row.payload()!=by_open[row.open_ms].payload() for row in old)):
+            return {}
+        def wide_payload(rows):
+            with localcontext() as ctx:
+                ctx.prec=50
+                return (rows[0].op,max(r.high for r in rows),min(r.low for r in rows),
+                        rows[-1].close,*(float(sum(Decimal(str(getattr(r,k))) for r in rows))
+                                         for k in ('volume','quote')))
+        try:
+            for width, candidates in batches[1:]:
+                plan={r.open_ms:r for r in candidates if r.open_ms>=terminal}
+                if set(plan)!=set(range(terminal,end,width)):
+                    return {}
+                for opened,bar in plan.items():
+                    i=(opened-terminal)//MINUTE
+                    count=width//MINUTE
+                    persisted=self.range(symbol,width,opened,opened+width,now)
+                    if (not bar.valid(width) or len(persisted)!=1
+                            or persisted[0].payload()!=bar.payload()
+                            or wide_payload(old[i:i+count])!=bar.payload()
+                            or wide_payload([by_open[x] for x in opens[i:i+count]])!=bar.payload()):
+                        return {}
+        except (ValueError,OverflowError,InvalidOperation):
+            return {}
+        return {r.open_ms:r for r in old}
+
     def _warm_immutable_minutes(self, symbol, batches, scope):
         """Select stored prefix rows only when no planned 5m aggregate depends on that new value."""
         end=scope.end
@@ -215,8 +261,14 @@ class CausalBars:
         fives={bar.open_ms:bar for bar in batches[1][1]}
         chosen=[]
         retained=[]
+        terminal=self._equivalent_retained_terminal_minutes(symbol,batches,end)
         for bar in batches[0][1]:
             replacement=bar
+            proven=terminal.get(bar.open_ms)
+            if proven is not None and proven.payload()!=bar.payload():
+                chosen.append(proven)
+                retained.append(proven)
+                continue
             if bar.valid(MINUTE) and bar.open_ms+MINUTE<=end-QUARTER:
                 previous=self.range(symbol,MINUTE,bar.open_ms,bar.open_ms+MINUTE,bar.received_ms)
                 if previous and previous[0].payload()!=bar.payload():
@@ -273,6 +325,7 @@ class CausalBars:
         # callback belongs to the actual current original worker, not receipt data.
         phases=['ATOMIC_PRECHECK']
         self.owner_atomic_phases=phases
+        self.owner_atomic_conflict=()
         began=False
         committing=False
         version=None
@@ -333,7 +386,8 @@ class CausalBars:
                         self._record_checked_rows(symbol,width,rows,archived_open=version.archived_open)
                 else:
                     for width,rows in batches:
-                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys)
+                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys,
+                            conflict_scope_end=scope.end if preserve_warm_prefix else None)
                 if revision_append is not None:
                     need(multi is not None and callable(revision_append)
                          and revision_append(self,scope,multi) is True,'C11_OPG_CORRECTED_LINEAGE_APPEND')

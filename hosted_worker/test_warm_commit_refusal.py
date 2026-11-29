@@ -33,6 +33,12 @@ assert not store.range(SYMBOL, FIVE, E-FIVE, E, E)
 detail = {(n[2], n[3]) for n in notes}
 assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT") in detail, "C11_WARM_ATOMIC_REFUSAL_NOT_RECORDED"
 assert ("atomic_phase", "ATOMIC_ROLLBACK_CLOSED_BEFORE_COMMIT") in detail
+# Production must say which candle family and value category triggered
+# the rollback, without publishing the stored or incoming market row.
+assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT_15M_PRICE") in detail, (
+    "C11_HELD_CANONICAL_REFUSAL_NO_CANDLE_CLASS",
+    "expected bounded width and value category; no raw OHLCV")
+
 notes.clear()
 route._current = lambda _scope: False
 assert route.frame(proof) == ()
@@ -149,6 +155,12 @@ for seq,kind in enumerate(("different-quantity","different-minute","terminal"),5
     assert route.frame(proof)==(), ("C11_WARM_FIVE_BASIS_ON_UNPROVEN_INPUT",kind)
     assert not store.range(sym,QUARTER,E-QUARTER,E,stamp)
     assert not any(n[3]=="ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED" for n in notes)
+    if kind=="terminal":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_TERMINAL'} <= d
+    if kind=="different-quantity":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_PRIOR'} <= d
 print("C11_WARM_FIVE_BASIS_NEGATIVES_EXACTLY_REFUSED")
 
 # 14:45 next-close regression: a previous-window paper position must not
@@ -216,3 +228,81 @@ sched.warm.claimed.add((pair1,E))
 assert sched.advise_managed_after_protection(held_bot)==0
 assert held_bot.get_free_open_trades()==0
 print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')
+
+# A symbol may simultaneously be an open native holding and a currently
+# authenticated candidate. Before the owner's closed-minute commit, an
+# independent holding fetch must not seal the competing direct 5m/15m
+# row in the shared strategy store. The hard stop is external to this
+# optional state input; do not suppress its own quotes or current minute.
+from causal_exit_basis import NativeHoldingEvidence
+from time import monotonic_ns
+owner_symbol='HELDCOINUSDT'
+owner_pair='HELDCOIN/USDT:USDT'
+owner_row=SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=monotonic_ns()+60_000_000_000)
+native_reads=[]
+owner_bot=SimpleNamespace(
+    config={'dry_run':True},
+    native_paper_exchange=lambda:True,
+    feed=SimpleNamespace(candidate=lambda p:owner_row if p==owner_pair else None),
+    exchange=SimpleNamespace(markets={owner_pair:{'id':owner_symbol}}),
+    observed_ranked=lambda candidate:candidate is owner_row,
+    _c11_owned_data_lane=SimpleNamespace(yielded=True),
+    policy=SimpleNamespace(bars=store,candles=SimpleNamespace(
+        query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
+reader=NativeHoldingEvidence(None)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+assert (owner_symbol,MINUTE) in native_reads
+assert not any(w in (FIVE,QUARTER) for _,w in native_reads), (
+    'C11_HELD_PROTECTION_PREEMPTED_CANDIDATE_WIDE_CANDLE_OWNER',
+    'expected held protection leaves 5m/15m ownership with the current exact candidate',
+    f'actual widths={[width for _,width in native_reads]}')
+
+# Without an authenticated matching candidate, the same protection-only
+# route still owns its original direct fallback. Do not make it dependent
+# on an ineligible or expired roster.
+for candidate in (None, SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=0)):
+    native_reads.clear()
+    owner_bot.feed.candidate=lambda _p:candidate
+    with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+        reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+    assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER]
+print('C11_HELD_AND_CURRENT_CANDIDATE_SHARE_WIDER_CANDLE_OWNER')
+
+# A deferred original scheduler has a wrapper before it installs an
+# actual owner; rank presence alone in that state cannot take away the
+# only wider-data fallback that the incumbent has during startup.
+native_reads.clear()
+owner_bot.feed.candidate=lambda _p:owner_row
+owner_bot._c11_owned_data_lane=SimpleNamespace(active=None, covers_native_public=lambda *_:False)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER], (
+    'C11_HELD_WIDE_FALLBACK_DEFERRED_WITHOUT_AN_INSTALLED_OWNER',
+    'expected protective data fallback remains reachable before native owner installation',
+    f'actual widths={[width for _,width in native_reads]}')
+print("C11_HELD_WIDE_FALLBACK_REMAINS_WITHOUT_INSTALLED_OWNER")
+
+# Both complete 1m routes can legitimately disagree on distribution across
+# the interior of a confirmed quarter even when their strategy 5m/15m
+# messages are identical: retain the durable original minutes, select the
+# consistent verified wide result, and do not roll back the whole quarter.
+consistent='TWOORIGINUSDT'
+cross_scope=SimpleNamespace(generation=20,symbol=consistent,end=E)
+fixed=list(span(MINUTE,E-QUARTER,E,1.))
+with_profile=list(fixed)
+with_profile[0]=replace(fixed[0],volume=.5,quote=.5)
+with_profile[1]=replace(fixed[1],volume=1.5,quote=1.5)
+wide5=tuple(replace(x,volume=5.,quote=5.) for x in terminal5)
+wide15=tuple(replace(x,volume=15.,quote=15.) for x in terminal15)
+store.record(consistent,MINUTE,fixed)
+store.record(consistent,FIVE,wide5)
+store.record(consistent,QUARTER,wide15)
+route.prepared=(proof,cross_scope,object(),((MINUTE,tuple(with_profile)),(FIVE,wide5),(QUARTER,wide15)),False)
+assert route.frame(proof)==wide15, (
+    'C11_TERMINAL_EQUIVALENT_WIDE_BLOCKED_BY_CONSTITUENT_DIFFERENCE',
+    'expected fully matching wider proof with immutable stored minutes',
+    'actual strategy frame absent')
+assert store.range(consistent,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
+assert store.range(consistent,FIVE,E-QUARTER,E,stamp)==wide5
+assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15

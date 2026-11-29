@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -227,9 +228,23 @@ class NativeHoldingEvidence:
             tick=tick,buffer=buffer,supplemental=supplemental,weak=lambda:self._weak(
                 bot,trade,state.old.entry_E,E,deadline),early2=early2,mature_grid=grid,past_contour=past)
 
-    def _refresh_current(self,bot,symbol,active,now):
+    def _refresh_current(self,bot,symbol,active,now,*,pair=None):
         store=bot.policy.bars
+        # The same held symbol can enter the authenticated candidate queue.
+        # Keep the protective hard check and minute acquisition, but let the
+        # shared candidate owner publish the 1m-derived 5m/15m projections.
+        # Direct wider fallback remains available for held-only symbols.
+        owned=False
+        lane=getattr(bot,'_c11_owned_data_lane',None)
+        if (pair is not None and active%QUARTER==0 and active<=now<active+MINUTE
+                and getattr(lane,'yielded',False) is True
+                and bot.config.get('dry_run') is True and bot.native_paper_exchange()):
+            candidate=bot.feed.candidate(pair)
+            owned=(candidate is not None and (candidate.pair,candidate.symbol)==(pair,symbol)
+                   and time.monotonic_ns()<candidate.expires_ns and bot.observed_ranked(candidate))
         for width in (MINUTE,FIVE,QUARTER,HOUR):
+            if owned and width in (FIVE,QUARTER):
+                continue
             if active%width==0 and not store.range(symbol,width,active-width,active,now):
                 bot.policy.candles.query(bot,symbol,width,active-width,active,1,contiguous=True)
                 now=wall_ms()
@@ -283,7 +298,7 @@ class NativeHoldingEvidence:
             first=state.old.last_E
             # Only fill the new current minute using guarded native data. An
             # older unsampled gap stays blocked even if the API can backfill it.
-            now=self._refresh_current(bot,symbol,active,now)
+            now=self._refresh_current(bot,symbol,active,now,pair=trade.pair)
             count=min(30,(active-first)//MINUTE)
             rows=store.range(symbol,MINUTE,first,first+count*MINUTE,now)
             for row in rows:
