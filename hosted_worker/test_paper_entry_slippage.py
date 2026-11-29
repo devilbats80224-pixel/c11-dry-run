@@ -123,6 +123,41 @@ def test_depth_failure_exposes_first_stage_without_guessing(clock):
     print('C11_PAPER_DEPTH_DISTINCT_NATIVE_FAILURE_STAGES')
 
 
+def test_icnt_native_depth_uses_venue_clock_when_mac_is_behind():
+    import ccxt
+    pair = 'ICNT/USDT:USDT'
+    local_received = E + 8_740
+    deadline = E + 60_000
+    raw = {'lastUpdateId': 123, 'T': local_received + 83,
+           'asks': [['0.251', '2'], ['0.253', '4']], 'bids': [['0.250', '10']]}
+    checks = (
+        (raw['T'] + 18, local_received + 40, deadline, True),
+        (raw['T'] - 1, local_received + 40, deadline, False),
+        (raw['T'] + 2_100, local_received + 40, deadline, False),
+        (raw['T'] + 18, local_received + 40, local_received + 20, False),
+    )
+    for venue, local_end, until, should_fill in checks:
+        clock = iter((local_received-40, local_received, local_received, local_end))
+        parsed = ccxt.binance().parse_order_book(raw, pair, raw['T'])
+        ex = object.__new__(C11PaperExchange)
+        ex._api = N(fapiPublicGetTime=lambda: {'serverTime': venue})
+        ex.fetch_l2_order_book = lambda *_: parsed
+        reason = [None]
+        token = ORDER_FACT.set(reason)
+        try:
+            with patch('native_protection.wall_ms', side_effect=lambda: next(clock)):
+                got = paper_buy_depth_for(ex, pair, until, 4.)
+        finally:
+            ORDER_FACT.reset(token)
+        assert (got is not None) == should_fill, (
+            'C11_ICNT_VENUE_CLOCK_DEPTH_REJECTED', 'expected_executable', should_fill,
+            'actual_executable', got is not None, 'reason', reason[0])
+        if got:
+            assert got.market_cost(4.) == (.252, .253)
+            assert got.received_ms == local_end and got.expires_ms == E + 10_722
+    print('C11_ICNT_CLOCK_SKEW_EXACT_SYMBOL_FRESH_DEPTH_RECOVERED')
+
+
 def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
     from json import loads
     from pathlib import Path
@@ -175,5 +210,6 @@ if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
     test_depth_failure_exposes_first_stage_without_guessing(clock)
     test_short_first_book_expands_and_does_not_block_buy(clock)
+    test_icnt_native_depth_uses_venue_clock_when_mac_is_behind()
     test_native_simulator_uses_one_fresh_snapshot(clock)
     test_native_normalized_ousdt_tiers_reach_paper_order_plan()
