@@ -138,12 +138,22 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                 assert bot.execute_entry(pair,10.,price=price,enter_tag='c11_primary') is False
         finally:
             ADMISSION.reset(stale)
-        market_depth={'timestamp':clock[0], 'symbol':pair,
+        market_depth={'timestamp':clock[0]+83, 'symbol':pair,
                       'asks':[[ask,.001],[level_two,100000.]], 'bids':[[price,100000.]]}
-        with patch.object(Exchange,'fetch_l2_order_book',
-                          return_value={**market_depth,'timestamp':clock[0]-2_001}):
-            assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_BOOK_ACCEPTED'
+        # Missing execution data is failure to obtain a native result, not
+        # a C11 strategy veto. Do not fabricate a fill or keep an uncertain
+        # reservation where the exact paper executor returned no order.
+        with patch.object(Exchange,'fetch_l2_order_book',return_value=None) as missing_book:
+            activate_fill[0]=True
+            try:
+                assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_FILL_FABRICATED_FOR_MISSING_BOOK'
+            finally:
+                activate_fill[0]=False
+            assert missing_book.call_args_list==[((pair,20),{})], (
+                'C11_LIFECYCLE_MISSING_BOOK_NOT_REQUESTED_BY_NATIVE_EXECUTOR',missing_book.call_count)
         assert not Trade.get_trades().all()
+        assert policy.slots.db.execute('SELECT count(*) FROM intents').fetchone()==(0,), (
+            'C11_LIFECYCLE_CONFIRMED_UNSENT_RESERVATION_NOT_RELEASED')
 
         # Use a real position in the disposable SQLite ledger. Only in the
         # ordinary replay: the separate interruption fixture requires a flat
@@ -189,7 +199,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         def depth_receipt(request_pair, limit):
             assert request_pair==pair
             requested.append(limit)
-            return {**market_depth, 'asks':market_depth['asks'][:1]} if limit==20 else market_depth
+            return market_depth
         prior_create=type(exchange).create_order
         def witnessed_create(obj,*args,**kwargs):
             assert obj is exchange and kwargs.get('ordertype') == 'market' and kwargs.get('side') == 'buy'
@@ -255,12 +265,11 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                           Path(leaf.filename).name,leaf.lineno,key) from exc
             finally:
                 activate_fill[0]=False
-        # The base Worker may read another quote after creation (for reporting
-        # or normal protection). Require expansion before the one actual
-        # market call, not that all downstream reads are the fill source.
-        assert len(before_native_create)==1 and before_native_create[0]==(20,50), (
-            'C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',before_native_create)
-        print('C11_LIFECYCLE_DEPTH_COUNTS',*before_native_create[0],len(requested),flush=True)
+        # The one Native Freqtrade call owns execution-price observation.
+        # Any extra C11 prefetch here would introduce a new admission veto.
+        assert before_native_create==[()] and requested[:1]==[20], (
+            'C11_LIFECYCLE_MARKET_PREFETCH_REINTRODUCED', len(before_native_create), len(requested))
+        print('C11_LIFECYCLE_DEPTH_COUNTS',0,20,len(requested),flush=True)
         trade,=(t for t in Trade.get_open_trades() if t.pair==pair)
         assert trade.open_rate > ask > price, ('C11_PAPER_MARKET_ORDER_DID_NOT_WALK_LEVELS',trade.open_rate,ask,price)
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'
