@@ -176,3 +176,21 @@ for wrong in ({**official,'archive_15m_sha256':'1'*64}, {**official,'cases':[]})
     else:
         raise AssertionError('C11_STAGE_LISTA_ACCEPTED_UNVERIFIED_ARCHIVE')
 print('C11_LISTA_CANDIDATE_STAGE_BINDS_REVIEW_WITH_LEGACY_ROLLBACK')
+recipe_fn = runpy.run_path(str(ROOT.with_name('stage_lista_review.py')))['candidate_recipe']
+recipe = (f'FROM {A}\nUSER 0:0\n'
+          'COPY --chown=0:0 fresh_owner_scope.json stage_pin.py /opt/c11_owned_modules/\n'
+          'RUN chmod 0444 /opt/c11_owned_modules/fresh_owner_scope.json /opt/c11_owned_modules/stage_pin.py\n'
+          'USER 1000:2000\n')
+augmented = recipe_fn(recipe)
+assert recipe.endswith('USER 1000:2000\n') and augmented.endswith('USER 1000:2000\n')
+assert augmented.count('COPY --chown=0:0 lista-review.json /opt/c11-owned-revision/lista-review.json')==1
+assert augmented.count('RUN chmod 0444 /opt/c11-owned-revision/lista-review.json')==1
+assert augmented.count(f'FROM {A}')==1 and 'lista-review.json' not in recipe
+for bad in (augmented,recipe.replace(A,'stub:latest'),recipe.replace('COPY','ADD')):
+    try:
+        recipe_fn(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('C11_LISTA_STAGE_BAD_RECIPE_ACCEPTED')
+print('C11_LISTA_IMMUTABLE_CONTEXT_INHERITS_EXISTING_DOCKER_ENTRY')

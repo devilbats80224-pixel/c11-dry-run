@@ -59,3 +59,41 @@ def stage_candidate(stage_text, approved_scope, official_proof, *, checked_at):
     scope = encode(raw_scope)
     pins.update(AUTH_SHA=sha256(scope).hexdigest(),LISTA_HISTORY_REVIEW_SHA=pin)
     return ''.join(f'{k}={v!r}\n' for k,v in pins.items()),scope,receipt
+
+
+def candidate_recipe(recipe):
+    """Extend the existing reviewed thin Docker layer, never substitute its entry."""
+    anchor = 'COPY --chown=0:0 fresh_owner_scope.json stage_pin.py /opt/c11_owned_modules/\n'
+    if (recipe.count(anchor) != 1 or 'lista-review.json' in recipe
+            or not re.search(r'(?m)^FROM sha256:[0-9a-f]{64}$', recipe)
+            or not re.search(r'(?m)^USER 0:0$', recipe)):
+        raise ValueError('C11_LISTA_STAGE_DOCKER_RECIPE')
+    return recipe.replace(anchor, anchor +
+        'COPY --chown=0:0 lista-review.json /opt/c11-owned-revision/lista-review.json\n'
+        'RUN chmod 0444 /opt/c11-owned-revision/lista-review.json\n')
+
+
+def main():
+    from argparse import ArgumentParser
+    from pathlib import Path
+    p = ArgumentParser(description=__doc__)
+    p.add_argument('legacy_candidate', type=Path)
+    p.add_argument('official_proof', type=Path)
+    p.add_argument('destination', type=Path)
+    p.add_argument('--checked-at', type=int, required=True)
+    a = p.parse_args()
+    source = a.legacy_candidate
+    recipe = candidate_recipe((source/'Dockerfile').read_text())
+    pins, scope, immutable = stage_candidate((source/'stage_pin.py').read_text(),
+        (source/'fresh_owner_scope.json').read_bytes(),a.official_proof.read_bytes(),
+        checked_at=a.checked_at)
+    a.destination.mkdir(mode=0o700, exist_ok=False)
+    (a.destination/'Dockerfile').write_text(recipe)
+    (a.destination/'stage_pin.py').write_text(pins)
+    (a.destination/'fresh_owner_scope.json').write_bytes(scope)
+    (a.destination/'lista-review.json').write_bytes(immutable)
+    print('C11_LISTA_PROSPECTIVE_CANDIDATE_CONTEXT_READY_NOT_ACTIVATED')
+
+
+if __name__ == '__main__':
+    main()
