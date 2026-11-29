@@ -33,6 +33,12 @@ assert not store.range(SYMBOL, FIVE, E-FIVE, E, E)
 detail = {(n[2], n[3]) for n in notes}
 assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT") in detail, "C11_WARM_ATOMIC_REFUSAL_NOT_RECORDED"
 assert ("atomic_phase", "ATOMIC_ROLLBACK_CLOSED_BEFORE_COMMIT") in detail
+# Production must say which candle family and value category triggered
+# the rollback, without publishing the stored or incoming market row.
+assert ("atomic_refusal", "ATOMIC_CANONICAL_CONFLICT_15M_PRICE") in detail, (
+    "C11_HELD_CANONICAL_REFUSAL_NO_CANDLE_CLASS",
+    "expected bounded width and value category; no raw OHLCV")
+
 notes.clear()
 route._current = lambda _scope: False
 assert route.frame(proof) == ()
@@ -149,6 +155,12 @@ for seq,kind in enumerate(("different-quantity","different-minute","terminal"),5
     assert route.frame(proof)==(), ("C11_WARM_FIVE_BASIS_ON_UNPROVEN_INPUT",kind)
     assert not store.range(sym,QUARTER,E-QUARTER,E,stamp)
     assert not any(n[3]=="ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED" for n in notes)
+    if kind=="terminal":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_TERMINAL'} <= d
+    if kind=="different-quantity":
+        d={n[3] for n in notes}
+        assert {'ATOMIC_CANONICAL_CONFLICT_5M_QUANTITY','ATOMIC_CANONICAL_PRIOR'} <= d
 print("C11_WARM_FIVE_BASIS_NEGATIVES_EXACTLY_REFUSED")
 
 # 14:45 next-close regression: a previous-window paper position must not
@@ -216,3 +228,451 @@ sched.warm.claimed.add((pair1,E))
 assert sched.advise_managed_after_protection(held_bot)==0
 assert held_bot.get_free_open_trades()==0
 print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')
+
+# A symbol may simultaneously be an open native holding and a currently
+# authenticated candidate. Before the owner's closed-minute commit, an
+# independent holding fetch must not seal the competing direct 5m/15m
+# row in the shared strategy store. The hard stop is external to this
+# optional state input; do not suppress its own quotes or current minute.
+from causal_exit_basis import NativeHoldingEvidence
+from time import monotonic_ns
+owner_symbol='HELDCOINUSDT'
+owner_pair='HELDCOIN/USDT:USDT'
+owner_row=SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=monotonic_ns()+60_000_000_000)
+native_reads=[]
+owner_bot=SimpleNamespace(
+    config={'dry_run':True},
+    native_paper_exchange=lambda:True,
+    feed=SimpleNamespace(candidate=lambda p:owner_row if p==owner_pair else None),
+    exchange=SimpleNamespace(markets={owner_pair:{'id':owner_symbol}}),
+    observed_ranked=lambda candidate:candidate is owner_row,
+    _c11_owned_data_lane=SimpleNamespace(yielded=True),
+    policy=SimpleNamespace(bars=store,candles=SimpleNamespace(
+        query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
+reader=NativeHoldingEvidence(None)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+assert (owner_symbol,MINUTE) in native_reads
+assert not any(w in (FIVE,QUARTER) for _,w in native_reads), (
+    'C11_HELD_PROTECTION_PREEMPTED_CANDIDATE_WIDE_CANDLE_OWNER',
+    'expected held protection leaves 5m/15m ownership with the current exact candidate',
+    f'actual widths={[width for _,width in native_reads]}')
+
+# Without an authenticated matching candidate, the same protection-only
+# route still owns its original direct fallback. Do not make it dependent
+# on an ineligible or expired roster.
+for candidate in (None, SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=0)):
+    native_reads.clear()
+    owner_bot.feed.candidate=lambda _p:candidate
+    with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+        reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+    assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER]
+print('C11_HELD_AND_CURRENT_CANDIDATE_SHARE_WIDER_CANDLE_OWNER')
+
+# A deferred original scheduler has a wrapper before it installs an
+# actual owner; rank presence alone in that state cannot take away the
+# only wider-data fallback that the incumbent has during startup.
+native_reads.clear()
+owner_bot.feed.candidate=lambda _p:owner_row
+owner_bot._c11_owned_data_lane=SimpleNamespace(active=None, covers_native_public=lambda *_:False)
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
+    reader._refresh_current(owner_bot,owner_symbol,E,E+1000,pair=owner_pair)
+assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE,QUARTER], (
+    'C11_HELD_WIDE_FALLBACK_DEFERRED_WITHOUT_AN_INSTALLED_OWNER',
+    'expected protective data fallback remains reachable before native owner installation',
+    f'actual widths={[width for _,width in native_reads]}')
+print("C11_HELD_WIDE_FALLBACK_REMAINS_WITHOUT_INSTALLED_OWNER")
+
+# Both complete 1m routes can legitimately disagree on distribution across
+# the interior of a confirmed quarter even when their strategy 5m/15m
+# messages are identical: retain the durable original minutes, select the
+# consistent verified wide result, and do not roll back the whole quarter.
+consistent='TWOORIGINUSDT'
+cross_scope=SimpleNamespace(generation=20,symbol=consistent,end=E)
+fixed=list(span(MINUTE,E-QUARTER,E,1.))
+with_profile=list(fixed)
+with_profile[0]=replace(fixed[0],volume=.5,quote=.5)
+with_profile[1]=replace(fixed[1],volume=1.5,quote=1.5)
+wide5=tuple(replace(x,volume=5.,quote=5.) for x in terminal5)
+wide15=tuple(replace(x,volume=15.,quote=15.) for x in terminal15)
+store.record(consistent,MINUTE,fixed)
+store.record(consistent,FIVE,wide5)
+store.record(consistent,QUARTER,wide15)
+route.prepared=(proof,cross_scope,object(),((MINUTE,tuple(with_profile)),(FIVE,wide5),(QUARTER,wide15)),False)
+assert route.frame(proof)==wide15, (
+    'C11_TERMINAL_EQUIVALENT_WIDE_BLOCKED_BY_CONSTITUENT_DIFFERENCE',
+    'expected fully matching wider proof with immutable stored minutes',
+    'actual strategy frame absent')
+assert store.range(consistent,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
+assert store.range(consistent,FIVE,E-QUARTER,E,stamp)==wide5
+assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
+
+# The Mac #65 incumbent path can have a valid, incomplete primary minute
+# sequence and a directly observed 5m candle. The exact candidate response
+# completes the minute sequence; its first projected 5m quantities and last
+# 5m/15m prices differ. Keep the original observations,
+# fill the absent minute, and make the coherent candidate projection usable.
+unequal = 'TWOWIDEUSDT'
+unequal_scope = SimpleNamespace(generation=21, symbol=unequal, end=E, expires=E+60_000)
+revised = list(fixed)
+revised[1] = replace(revised[1], volume=2., quote=2.)
+revised[6] = replace(revised[6], volume=0., quote=0.)
+revised[14] = replace(revised[14],high=1.012,close=1.006)
+selected15=(replace(wide15[0],high=1.012,close=1.006),)
+revised5 = (replace(wide5[0],volume=6.,quote=6.),
+            replace(wide5[1],volume=4.,quote=4.),replace(wide5[2],high=1.012,close=1.006))
+old_incomplete = tuple(x for index,x in enumerate(fixed) if index != 13)
+store.record(unequal,MINUTE,old_incomplete)
+store.record(unequal,FIVE,wide5)
+store.record(unequal,QUARTER,wide15)
+notes.clear()
+def exact_minute_wire(rows):
+    return tuple((r.open_ms,str(r.op),str(r.high),str(r.low),str(r.close),
+                  str(r.volume),r.open_ms+MINUTE-1,str(r.quote),0,'0','0','0') for r in rows)
+
+witness=SimpleNamespace(ticket=SimpleNamespace(scope=unequal_scope,lane='1m'),
+                        received_ms=stamp,raw=exact_minute_wire(revised),source_proof='a'*64)
+route.prepared=(proof,unequal_scope,witness,((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,selected15)),False)
+actual=route.frame(proof)
+assert actual==selected15, (
+    'C11_HELD_DISTINCT_PROVEN_FIVE_ROLLED_BACK_COMPLETE_CANDIDATE',
+    'expected exact candidate minute projection and committed usable strategy frame',
+    f'actual frame_count={len(actual)}; first conflict={[n[3] for n in notes if n[2]=="atomic_refusal"]}')
+assert store.range(unequal,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
+assert store.range(unequal,FIVE,E-QUARTER,E,stamp)==wide5
+assert store.range(unequal,QUARTER,E-QUARTER,E,stamp)==wide15
+
+assert store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,stamp+5000)==(
+    (MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,selected15))
+assert any(n[2:4]==('atomic_phase','ATOMIC_WARM_MINUTE_SELECTION_RETAINED') for n in notes)
+
+# Run actual same-owner publication and the original decision-input guard,
+# not just the persistence step. RPD must consume the new 5m series rather
+# than quietly attributing a checkpoint advanced on the old 5m to this frame.
+from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
+from pandas import DataFrame, to_datetime
+from committed_projection import FRAME_COLUMNS
+
+anchor=E-QUARTER
+origin=E-402*QUARTER
+unequal_scope.pair='TWOWIDE/USDT:USDT'
+store.set_segment(SegmentStart(unequal,origin,origin))
+def warmed_rows(width):
+    return tuple(ClosedBar(at,at+width,px,px,px,px,1.,1.) for at in range(origin,anchor,width)
+                 for px in (1.0+((at-origin)//QUARTER%19)*.002,))
+
+prior_fives=warmed_rows(FIVE)
+prior_quarters=warmed_rows(QUARTER)
+store.record(unequal,FIVE,prior_fives)
+store.record(unequal,QUARTER,prior_quarters)
+for _ in range(3):
+    warm_rpd=store.rpd_progress(unequal,anchor,stamp)
+assert warm_rpd.next_open==anchor, 'C11_TEST_PREVIOUS_RPD_UNAVAILABLE'
+from runtime_facts import NativeEvidence
+scope_market={'id':unequal,'info':{'onboardDate':origin}}
+unequal_bot=SimpleNamespace(exchange=SimpleNamespace(markets={unequal_scope.pair:scope_market}),
+                            native_paper_exchange=lambda:True)
+facts=NativeEvidence(SimpleNamespace(bars=store,candles=None),None)
+unequal_bot.policy=SimpleNamespace(facts=facts)
+segment=store.segment(unequal)
+for width in (FIVE,QUARTER):
+    for _ in range(3):
+        cursor=facts.features.checkpoint.extend(unequal,width,segment,anchor,stamp)
+    assert cursor==anchor
+sc.worker=SimpleNamespace(freqtrade=unequal_bot)
+sc.plan=SimpleNamespace(accepted_candidate=lambda scope:unequal_scope)
+full_quarters=prior_quarters[-259:]+selected15
+route.prepared=(proof,unequal_scope,witness,
+               ((MINUTE,tuple(revised)),(FIVE,prior_fives[-3:]+revised5),(QUARTER,full_quarters)),True)
+exact_frame=DataFrame(
+    [(to_datetime(r.open_ms,unit='ms',utc=True),*r.payload()[:5]) for r in full_quarters],
+    columns=FRAME_COLUMNS)
+seen=[]
+def native_check():
+    gate=unequal_bot._c11_native_primary_handoff
+    material,closed=gate.resolve(unequal_scope.pair,unequal_scope,E)
+    with patch('runtime_facts.wall_ms',return_value=E+7000):
+        clock=facts.entry_clock(unequal_bot,unequal_scope.pair,E)
+    assert clock.signal_close==1.006 and clock.atr_entry_source_known, (
+        'C11_WARM_ENTRY_FACTS_MIXED_RAW_AND_SELECTED_SOURCES',clock)
+    seen.append((material,closed))
+    return 'DECIDED'
+
+wrong_frame=exact_frame.copy()
+wrong_frame.loc[len(wrong_frame)-1,'volume']=16.
+assert route.publish(unequal_scope,lambda:wrong_frame,native_check)==(
+    'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None)
+assert not seen
+# The incumbent may already have advanced current derived state from old
+# observations before a complete candidate receipt is ready. Finish that
+# older advance deliberately instead of waiting for an actual race.
+old_current=store.rpd_progress(unequal,E,stamp)
+assert old_current.next_open==E and old_current.bars[-1][2]==1.
+for width in (FIVE,QUARTER):
+    assert facts.features.checkpoint.extend(unequal,width,segment,E,stamp)==E
+assert store.range(unequal,QUARTER,anchor,E,stamp)==wide15
+before=[]
+if store.rpd_progress(unequal,E,sc.wall(),selected_fives=revised5) is None:
+    before.append('RPD')
+picked=store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,sc.wall())
+if facts.features.selected_entry(unequal_bot,unequal_scope.pair,E,picked,sc.wall()) is None:
+    before.append('ATR')
+assert not before, ('C11_ALREADY_ADVANCED_DIFFERS_FROM_VERIFIED_MINUTES',
+                    'expected refresh from last unchanged pre-quarter state and preserve raw observations',
+                    f'actual indicators absent: {before}')
+status,value=route.publish(unequal_scope,lambda:exact_frame,native_check)
+assert (status,value)==('ORIGINAL_NATIVE_CALLBACK','DECIDED'),(
+    'C11_WARM_SELECTED_BASIS_NEVER_REACHED_NATIVE_CALLBACK',status)
+assert len(seen)==1 and seen[0][0][1]==tuple(revised[-10:])
+assert store.rpd_progress(unequal,E,sc.wall()).bars[-3:]==[
+    [r.high,r.low,r.close,r.volume] for r in revised5]
+assert route.publish(unequal_scope,lambda:exact_frame,native_check)==('HOLD_ALREADY_DRAINED',None)
+assert len(seen)==1
+assert store.range(unequal,FIVE,anchor,E,stamp)==wide5
+print('C11_WARM_SELECTED_BASIS_NATIVE_CALLBACK_AND_RPD_SAME_SOURCE')
+
+# Reopen the database itself (not merely the Python reader) after the exact
+# candidate selection. The next ordinary close must continue its derived
+# lineage, not reintroduce the original numeric observations.
+from tempfile import TemporaryDirectory
+from atr_er_checkpoint import AtrErCheckpoint
+
+E2=E+QUARTER
+stamp2=E2+3_000
+next_five=tuple(ClosedBar(at,at+FIVE,1.02,1.03,1.01,1.025,4.,4.)
+                for at in range(E,E2,FIVE))
+next_quarter=(ClosedBar(E,E2,1.02,1.03,1.01,1.025,12.,12.),)
+with TemporaryDirectory() as td:
+    fname=td+'/reopen.sqlite'
+    sink=CausalBars(fname)
+    store.db.backup(sink.db)
+    sink.db.close()
+    resumed=CausalBars(fname)
+    reference=CausalBars(':memory:')
+    reference.set_segment(segment)
+    reference.record(unequal,FIVE,prior_fives+revised5)
+    reference.record(unequal,QUARTER,prior_quarters+selected15)
+    for target in (resumed,reference):
+        target.record(unequal,FIVE,next_five)
+        target.record(unequal,QUARTER,next_quarter)
+    for _ in range(3):
+        uninterrupted=reference.rpd_progress(unequal,E2,stamp2)
+    after=resumed.rpd_progress(unequal,E2,stamp2)
+    assert uninterrupted.next_open==after.next_open==E2 and uninterrupted.pack()==after.pack(), (
+        'C11_RESTART_DROPPED_SELECTED_RPD_LINEAGE',uninterrupted.next_open,after.next_open)
+    source_atr=AtrErCheckpoint(reference)
+    resumed_atr=AtrErCheckpoint(resumed)
+    for width in (FIVE,QUARTER):
+        for _ in range(3):
+            source_atr.extend(unequal,width,segment,E2,stamp2)
+        resumed_atr.extend(unequal,width,segment,E2,stamp2)
+        expected=source_atr.sample(unequal,width,segment,E2,stamp2)
+        got=resumed_atr.sample(unequal,width,segment,E2,stamp2)
+        assert got is not None and expected==got, (
+            'C11_RESTART_DROPPED_SELECTED_ATR_LINEAGE',width,
+            'expected uninterrupted selected input', 'actual next-close sample differs')
+    assert resumed.range(unequal,QUARTER,anchor,E,stamp2)==wide15
+    assert resumed.strategy_fives(unequal,anchor,E,stamp)==wide5
+    assert resumed.strategy_quarters(unequal,anchor,E,stamp)==wide15
+    assert resumed.strategy_quarters(unequal,anchor,E,stamp2,terminal_end=E)==wide15
+    from warm_store_prefix import warm_prefix
+    prefix5,prefix15=warm_prefix(resumed,unequal,anchor,E2,stamp2)
+    assert (prefix5,prefix15[-1:])==(revised5,selected15), (
+        'C11_NEXT_OWNER_FRAME_REUSED_DISPLACED_RAW_HISTORY',
+        'expected already-selected 5m and 15m in the next analyzer prefix',
+        f'actual closes {tuple(x.close for x in prefix5)} and {prefix15[-1].close}')
+    reborn=SimpleNamespace(generation=22,symbol=unequal,pair=unequal_scope.pair,
+                          end=E2,expires=E2+60_000)
+    native_bot=SimpleNamespace()
+    next_sc=SimpleNamespace(worker=SimpleNamespace(freqtrade=native_bot),
+        adapter=SimpleNamespace(ready=SimpleNamespace(store=resumed)),wall=lambda:stamp2,
+        plan=SimpleNamespace(accepted_candidate=lambda _:reborn))
+    revisited=WarmReleaseBinding(next_sc)
+    revisited._current=lambda scope: scope is reborn
+    fresh_minute=tuple(ClosedBar(at,at+MINUTE,1.02,1.03,1.01,1.025,.8,.8)
+                       for at in range(E,E2,MINUTE))
+    fresh_wire=SimpleNamespace(ticket=SimpleNamespace(scope=reborn,lane='1m'),
+        received_ms=stamp2,source_proof='c'*64,raw=exact_minute_wire(fresh_minute))
+    revisited.prepared=(proof,reborn,fresh_wire,
+        ((MINUTE,tuple(revised)+fresh_minute),(FIVE,prefix5+next_five),(QUARTER,prefix15+next_quarter)),False)
+    current=revisited.frame(proof)
+    assert current==prefix15+next_quarter, 'C11_NEXT_OWNER_VALID_PREFIX_COULD_NOT_COMMIT'
+    frame=DataFrame([(to_datetime(r.open_ms,unit='ms',utc=True),*r.payload()[:5]) for r in current],
+                    columns=FRAME_COLUMNS)
+    next_callbacks=[]
+    def observe_next():
+        material,_=native_bot._c11_native_primary_handoff.resolve(reborn.pair,reborn,E2)
+        assert material[0][-2].close==selected15[0].close
+        next_callbacks.append(E2)
+        return 'NEXT_DECISION'
+    assert revisited.publish(reborn,lambda:frame,observe_next)==('ORIGINAL_NATIVE_CALLBACK','NEXT_DECISION')
+    assert revisited.publish(reborn,lambda:frame,observe_next)==('HOLD_ALREADY_DRAINED',None)
+    assert next_callbacks==[E2]
+    resumed.db.close()
+    reference.db.close()
+print('C11_SELECTED_INDICATORS_CONTINUE_NEXT_CLOSE_AFTER_REOPEN')
+
+# A declared wide row with no exact use of its receipt is still invalid.
+for kind in ('unproved-wide','expired','no-minute'):
+    bad='UNPROVEDUSDT'
+    bad_scope=SimpleNamespace(generation=21,symbol=bad,end=E,expires=E+60_000)
+    store.record(bad,MINUTE,old_incomplete)
+    store.record(bad,FIVE,wide5)
+    store.record(bad,QUARTER,wide15)
+    bad_receipt=SimpleNamespace(ticket=SimpleNamespace(scope=bad_scope,lane='1m'),
+        received_ms=stamp,source_proof='b'*64,raw=witness.raw)
+    if kind=='expired':
+        bad_scope.expires=stamp
+    if kind=='no-minute':
+        bad_receipt.raw=bad_receipt.raw[:-1]
+    bad_five=(replace(revised5[0],volume=7.),*revised5[1:]) if kind=='unproved-wide' else revised5
+    route.prepared=(proof,bad_scope,bad_receipt,((MINUTE,tuple(revised)),(FIVE,bad_five),(QUARTER,selected15)),False)
+    assert route.frame(proof)==(), ('C11_WARM_SELECTION_UNVERIFIED_RECEIPT_ACCEPTED',kind)
+    assert not store.range(bad,MINUTE,E-QUARTER,E,stamp)
+    assert not store.db.execute('SELECT 1 FROM warm_minute_selection WHERE symbol=?',(bad,)).fetchone()
+
+# The previous exact holding might be stuck on a missing closed context
+# minute. A later validated public backfill can describe that historical
+# decision, but must not create the old next-open exit now.
+from causal_exit_basis import Holding, NativeHoldingEvidence
+from dataclasses import replace
+from causal_bars import HOUR
+
+finished=E
+opened=finished-30*MINUTE
+late_now=finished+3*MINUTE
+history_symbol='LATEHELDUSDT'
+history_pair='LATEHELD/USDT:USDT'
+old=Holding.start(opened,100.,94.)
+held=replace(old,old=replace(old.old,last_E=finished-MINUTE),
+             atr=replace(old.atr,last_E=finished-MINUTE))
+late_context=ClosedBar(opened,late_now,100.,100.,100.,100.,1.,100.)
+settlement=ClosedBar(finished-MINUTE,finished+1_000,98.,98.,98.,98.,1.,98.)
+ctx=CausalBars(':memory:')
+ctx.record(history_symbol,MINUTE,
+           (late_context,*span(MINUTE,opened+MINUTE,finished-MINUTE,100.),settlement))
+ctx.record(history_symbol,FIVE,
+           tuple(ClosedBar(at,at+FIVE+1000,100.,100.,98.,100.,1.,100.)
+                 for at in range(opened,finished,FIVE)))
+hours_end=finished//HOUR*HOUR
+ctx.record(history_symbol,HOUR,
+           tuple(ClosedBar(at,at+HOUR,100.,100.,98.,100.,1.,100.)
+                 for at in range(hours_end-2*HOUR,hours_end,HOUR)))
+facts=dict(known=True,observed_at_ms=finished+1_000,loss_atr15=.10,guard_atr5=.10,
+           guard_multiplier=2.,signed_er=.20,previous_signed_er=.20,
+           source_at15=finished,source_at5=finished,source_at_er=finished)
+probe=SimpleNamespace(policy=SimpleNamespace(bars=ctx,
+    facts=SimpleNamespace(features=SimpleNamespace(read=lambda *_a,**_kw:facts))))
+trade=SimpleNamespace(pair=history_pair,open_rate=100.)
+reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+assert not ctx.range(history_symbol,MINUTE,opened,finished,finished+MINUTE-1)
+assert len(ctx.range(history_symbol,MINUTE,opened,finished,late_now))==30
+assert reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000) is None
+revision=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,late_now)
+assert revision is not None and revision.old.last_E==finished and revision.old.held, (
+    'C11_HELD_MISSING_HISTORICAL_CONTEXT_STALLS_CONTINUATION',
+    'expected verified late readback to advance bookkeeping without simulating a past order')
+assert not revision.queue() and revision.old.hard_stop==held.old.hard_stop and revision.blocked is None, (
+    'C11_HELD_LATE_CONTEXT_QUEUED_EXPIRED_EXIT',revision.queue())
+
+# A timely copy of the same context still produces the original early2
+# order decision. Nothing here erases a valid pending action.
+timely=CausalBars(':memory:')
+timely.record(history_symbol,MINUTE,
+              (replace(late_context,received_ms=opened+MINUTE),
+               *ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now)))
+for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+    timely.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+probe.policy.bars=timely
+on_time=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000)
+assert on_time is not None and on_time.early2_pending and on_time.queue()=='EARLY2_QUOTE_BREAK_NEXT_OPEN'
+print('C11_LATE_CONTEXT_ADVANCES_WITHOUT_REPLAYING_EXPIRED_EARLY2')
+
+# Actual incumbent read path must request exactly the missing historical
+# candle, not fetch an entire listing or write a simulated trade.
+from hashlib import sha256
+import json
+from unittest.mock import patch
+from c11_native_rules import archived_buffered_liquidation
+fresh=CausalBars(':memory:')
+fresh.record(history_symbol,MINUTE,ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now))
+fresh.record(history_symbol,MINUTE,
+             tuple(ClosedBar(t,t+MINUTE+1000,98.,98.,98.,98.,1.,98.)
+                   for t in range(finished,late_now,MINUTE)))
+for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+    fresh.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+meta={'tick':.001}
+tiers=({'minNotional':0,'maintAmt':0.,'maintenanceMarginRate':.005},)
+buffer=archived_buffered_liquidation(SimpleNamespace(price=100.,meta=meta,tiers=tiers),10.,200.)
+owned_order=SimpleNamespace(order_id='synthetic_dry_run_buy',ft_order_side='buy')
+owned_trade=SimpleNamespace(id=1,pair=history_pair,open_rate=100.,initial_stop_loss=94.,orders=[owned_order])
+key=sha256(json.dumps([1,history_pair,owned_order.order_id,opened,10.,100.,94.,buffer,.001,None],allow_nan=False).encode()).hexdigest()
+with fresh.db:
+    fresh.db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+    fresh.db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(1,key,held.pack()))
+requests_made=[]
+clock_now=late_now+2_000
+def fetch_exact(_bot,sym,width,start,end,limit,**kw):
+    requests_made.append((sym,width,start,end,limit,kw))
+    assert (sym,width,start,end,limit)==(history_symbol,MINUTE,opened,opened+MINUTE,1)
+    fresh.record(sym,width,(replace(late_context,received_ms=clock_now),))
+probe.policy.bars=fresh
+probe.policy.candles=SimpleNamespace(query=fetch_exact)
+probe.policy.facts.campaign_entry=lambda _: (opened,10.)
+probe.policy.facts.risk_replay_start=lambda *_:opened
+probe.policy.facts.market_meta=lambda *_:(meta,tiers)
+probe.exchange=SimpleNamespace(markets={history_pair:{'id':history_symbol}})
+probe.entry_journal=SimpleNamespace(confirmed_holding=lambda *_:True,supplement_episode=lambda _:None)
+probe.config={'dry_run':True}
+probe.native_paper_exchange=lambda:True
+with patch('causal_exit_basis.wall_ms',return_value=clock_now):
+    result=reader.read(probe,owned_trade,late_now)
+assert requests_made==[(history_symbol,MINUTE,opened,opened+MINUTE,1,{'contiguous':True})], (
+    'C11_INCUMBENT_MISSING_CONTEXT_NOT_AUTOMATICALLY_REQUESTED',requests_made)
+assert result is not None and result.state.old.held and not result.state.queue()
+assert fresh.range(history_symbol,MINUTE,opened,opened+MINUTE,clock_now)[0].received_ms==clock_now
+
+# More than seven persisted batches, with a fresh reader opened halfway;
+# do not confuse the first recovered minute with usable current risk.
+# The market/feature tape below predefines uneventful later minutes,
+# unlike the actual holding whose full long replay is separately required.
+long_end=finished+225*MINUTE
+clock_now=long_end+2_000
+complete=CausalBars(':memory:')
+complete.record(history_symbol,MINUTE,ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,clock_now))
+complete.record(history_symbol,MINUTE,
+    tuple(ClosedBar(t,t+MINUTE+1000,98.,98.,98.,98.,1.,98.)
+          for t in range(finished,long_end,MINUTE)))
+for width in (FIVE,QUARTER,HOUR):
+    beginning=(opened//width-2)*width
+    complete.record(history_symbol,width,
+        tuple(ClosedBar(t,t+width+1000,100.,100.,98.,98.,1.,100.)
+              for t in range(beginning,long_end//width*width,width)))
+with complete.db:
+    complete.db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+    complete.db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(1,key,held.pack()))
+probe.policy.bars=complete
+def fetch_once(_bot,sym,width,start,end,limit,**kw):
+    assert (sym,width,start,end,limit)==(history_symbol,MINUTE,opened,opened+MINUTE,1)
+    requests_made.append((sym,width,start,end,limit,kw))
+    complete.record(sym,width,(replace(late_context,received_ms=clock_now),))
+probe.policy.candles.query=fetch_once
+probe.policy.facts.features.read=lambda _bot,_pair,end,**_kw:dict(facts,
+    observed_at_ms=end,source_at15=end//QUARTER*QUARTER,
+    source_at5=end//FIVE*FIVE,source_at_er=end//QUARTER*QUARTER)
+requests_made.clear()
+frontier=held.old.last_E
+with patch('causal_exit_basis.wall_ms',return_value=clock_now):
+    for i in range(8):
+        if i==3:
+            reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+        basis=reader.read(probe,owned_trade,long_end)
+        saved=Holding.restore(complete.db.execute(
+            'SELECT payload FROM c11_holding WHERE trade_id=1').fetchone()[0])
+        assert frontier<saved.old.last_E<=min(frontier+30*MINUTE,long_end), (
+            'C11_LONG_HELD_REPLAY_FRONTIER',i,frontier,saved.old.last_E,saved.blocked)
+        assert saved.old.held and saved.old.hard_stop==94. and not saved.queue()
+        frontier=saved.old.last_E
+        assert (basis is not None)==(frontier==long_end)
+assert frontier==long_end and len(requests_made)==1
+print('C11_LONG_HELD_REPLAY_PERSISTS_FRONTIER_READER_REPLACED_ONCE')

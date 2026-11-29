@@ -60,6 +60,10 @@ class CausalBars:
             CREATE TABLE IF NOT EXISTS rpd_checkpoint (
                 symbol TEXT PRIMARY KEY, payload TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS rpd_quarter_anchor (
+                symbol TEXT NOT NULL, origin INTEGER NOT NULL, clock INTEGER NOT NULL,
+                payload TEXT NOT NULL, PRIMARY KEY(symbol,origin,clock)
+            );
             CREATE TABLE IF NOT EXISTS feature_status (
                 symbol TEXT NOT NULL, feature TEXT NOT NULL, end_ms INTEGER NOT NULL,
                 observed_ms INTEGER NOT NULL, state TEXT NOT NULL,
@@ -120,7 +124,7 @@ class CausalBars:
             self.db.execute('BEGIN IMMEDIATE')
             self._record_checked_rows(symbol, width, rows)
 
-    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=()):
+    def _record_checked_rows(self, symbol, width, rows, *, archived_open=None, reviewed_keys=(), conflict_scope_end=None):
         for bar in rows:
             need(type(bar) is ClosedBar and bar.valid(width), 'C11_CANDLE_CAUSAL_ROW')
             if (width==QUARTER and archived_open==bar.open_ms) or (width,bar.open_ms) in reviewed_keys:
@@ -134,6 +138,16 @@ class CausalBars:
                 key,
             ).fetchone()
             if prior is not None:
+                if prior != values and conflict_scope_end is not None:
+                    widths={MINUTE:'1M',FIVE:'5M',QUARTER:'15M'}
+                    lane=widths.get(width)
+                    if lane is not None:
+                        category='PRICE' if prior[:4]!=values[:4] else 'QUANTITY'
+                        self.owner_atomic_conflict=(
+                            'ATOMIC_CANONICAL_CONFLICT_'+lane+'_'+category,
+                            'ATOMIC_CANONICAL_PRIOR' if bar.open_ms+width<=conflict_scope_end-QUARTER
+                            else 'ATOMIC_CANONICAL_TERMINAL',
+                        )
                 need(prior == values, 'C11_CLOSED_CANDLE_CHANGED')
             else:
                 self.db.execute('INSERT INTO candle VALUES (?,?,?,?,?,?,?,?,?,?)', (*key, bar.received_ms, *values))
@@ -175,16 +189,67 @@ class CausalBars:
         return sha256(json.dumps(astuple(bar), separators=(',', ':'),
                                  allow_nan=False).encode()).hexdigest()
 
+    def accept_warm_basis(self,symbol,end,generation,source_pin,as_of,authority):
+        """Pin one proven minute-derived view for use by later closes."""
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            need(callable(authority) and authority() is True,'C11_WARM_SELECTION_SOURCE')
+            row=self.db.execute('SELECT payload FROM warm_minute_selection WHERE symbol=? AND boundary=? '
+                                'AND generation=? AND source_pin=? AND observed<=?',
+                                (symbol,end,generation,source_pin,as_of)).fetchone()
+            need(row is not None,'C11_WARM_SELECTION_SOURCE')
+            pin=sha256(row[0].encode()).hexdigest()
+            self.db.execute('CREATE TABLE IF NOT EXISTS accepted_warm_basis (symbol TEXT, boundary INTEGER, '
+                            'generation INTEGER, source_pin TEXT, applied INTEGER, rows_pin TEXT, '
+                            'PRIMARY KEY(symbol,boundary))')
+            previous=self.db.execute('SELECT applied,rows_pin FROM accepted_warm_basis '
+                                     'WHERE symbol=? AND boundary=?',(symbol,end)).fetchone()
+            if previous is None:
+                self.db.execute('INSERT INTO accepted_warm_basis VALUES (?,?,?,?,?,?)',
+                                (symbol,end,generation,source_pin,as_of,pin))
+            else:
+                need(previous[0]<=as_of and previous[1]==pin,'C11_WARM_SELECTION_SOURCE')
+            need(authority() is True,'C11_WARM_SELECTION_SOURCE')
+        return True
+
+    def _accepted_warm_rows(self,symbol,width,start,end,as_of):
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_warm_basis'").fetchone() is None:
+            return {}
+        source=self.db.execute('SELECT boundary,generation,source_pin,applied,rows_pin '
+                               'FROM accepted_warm_basis WHERE symbol=? AND boundary>? '
+                               'AND boundary<=? AND applied<=? ORDER BY boundary',
+                               (symbol,start,end,as_of)).fetchall()
+        result={}
+        for boundary,generation,pin,applied,rows_pin in source:
+            saved=self.db.execute('SELECT observed,payload FROM warm_minute_selection WHERE symbol=? '
+                                  'AND boundary=? AND generation=? AND source_pin=?',
+                                  (symbol,boundary,generation,pin)).fetchone()
+            need(saved is not None and boundary<=saved[0]<=applied<=as_of
+                 and sha256(saved[1].encode()).hexdigest()==rows_pin,'C11_WARM_SELECTION_SOURCE')
+            view=self.warm_minute_selection(symbol,boundary,generation,pin,as_of)
+            if view is not None:
+                result.update((bar.open_ms,bar) for bar in dict(view)[width] if start<=bar.open_ms<end)
+        return result
+
+    def strategy_fives(self,symbol,start,end,as_of):
+        rows=self.range(symbol,FIVE,start,end,as_of)
+        if not rows:
+            return rows
+        selected=self._accepted_warm_rows(symbol,FIVE,start,end,as_of)
+        return tuple(selected.get(bar.open_ms,bar) for bar in rows)
+
     def strategy_quarters(self, symbol, start, end, as_of, *, terminal_end=None):
         """Read proven retained projections while leaving raw observations untouched."""
         raw = self.range(symbol, QUARTER, start, end, as_of)
-        if not raw or self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retained_quarter_selection'"
-        ).fetchone() is None:
+        if not raw:
             return raw
         from closed_minute_basis import project_closed_minutes
         strategy = {row.open_ms: row for row in raw}
         eligible_end = end if terminal_end is None else min(end, terminal_end - QUARTER)
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                           "AND name='retained_quarter_selection'").fetchone() is None:
+            warm=self._accepted_warm_rows(symbol,QUARTER,start,eligible_end,as_of)
+            return tuple(warm.get(bar.open_ms,bar) for bar in raw)
         selected = self.db.execute(
             'SELECT q.opened,q.captured,q.raw_pin,q.projected_pin '
             'FROM retained_quarter_selection q JOIN retained_bootstrap_contract c '
@@ -203,9 +268,46 @@ class CausalBars:
                  self._retained_bar_sha(projected[0]) == projected_pin,
                  'C11_RETAINED_QUARTER_READ_PIN')
             strategy[at] = projected[0]
+        strategy.update(self._accepted_warm_rows(symbol,QUARTER,start,eligible_end,as_of))
         return tuple(strategy[row.open_ms] for row in raw)
 
-    def _warm_immutable_minutes(self, symbol, batches, scope):
+    def _equivalent_retained_terminal_minutes(self, symbol, batches, end):
+        """Keep complete stored minutes only if both full proofs derive exactly the same wider bars."""
+        terminal=end-QUARTER
+        by_open={r.open_ms:r for r in batches[0][1] if r.open_ms>=terminal}
+        if any(not row.valid(MINUTE) for row in by_open.values()) or len(by_open)!=15:
+            return {}
+        now=max(r.received_ms for r in by_open.values())
+        old=self.range(symbol,MINUTE,terminal,end,now)
+        opens=tuple(range(terminal,end,MINUTE))
+        if (tuple(r.open_ms for r in old)!=opens or tuple(sorted(by_open))!=opens
+                or not any(row.payload()!=by_open[row.open_ms].payload() for row in old)):
+            return {}
+        def wide_payload(rows):
+            with localcontext() as ctx:
+                ctx.prec=50
+                return (rows[0].op,max(r.high for r in rows),min(r.low for r in rows),
+                        rows[-1].close,*(float(sum(Decimal(str(getattr(r,k))) for r in rows))
+                                         for k in ('volume','quote')))
+        try:
+            for width, candidates in batches[1:]:
+                plan={r.open_ms:r for r in candidates if r.open_ms>=terminal}
+                if set(plan)!=set(range(terminal,end,width)):
+                    return {}
+                for opened,bar in plan.items():
+                    i=(opened-terminal)//MINUTE
+                    count=width//MINUTE
+                    persisted=self.range(symbol,width,opened,opened+width,now)
+                    if (not bar.valid(width) or len(persisted)!=1
+                            or persisted[0].payload()!=bar.payload()
+                            or wide_payload(old[i:i+count])!=bar.payload()
+                            or wide_payload([by_open[x] for x in opens[i:i+count]])!=bar.payload()):
+                        return {}
+        except (ValueError,OverflowError,InvalidOperation):
+            return {}
+        return {r.open_ms:r for r in old}
+
+    def _warm_immutable_minutes(self, symbol, batches, scope, as_of):
         """Select stored prefix rows only when no planned 5m aggregate depends on that new value."""
         end=scope.end
         need(scope.symbol==symbol and type(end) is int and end%QUARTER==0,
@@ -213,16 +315,26 @@ class CausalBars:
         need(all(type(bar) is ClosedBar for _,rows in batches for bar in rows),
              'C11_CANDLE_CAUSAL_ROW')
         fives={bar.open_ms:bar for bar in batches[1][1]}
+        prefix=tuple(r for r in batches[0][1] if r.open_ms<end-QUARTER)
+        selected=(self._accepted_warm_rows(symbol,FIVE,prefix[0].open_ms//FIVE*FIVE,
+                                          end-QUARTER,as_of) if prefix else {})
         chosen=[]
         retained=[]
+        terminal=self._equivalent_retained_terminal_minutes(symbol,batches,end)
         for bar in batches[0][1]:
             replacement=bar
+            proven=terminal.get(bar.open_ms)
+            if proven is not None and proven.payload()!=bar.payload():
+                chosen.append(proven)
+                retained.append(proven)
+                continue
             if bar.valid(MINUTE) and bar.open_ms+MINUTE<=end-QUARTER:
                 previous=self.range(symbol,MINUTE,bar.open_ms,bar.open_ms+MINUTE,bar.received_ms)
                 if previous and previous[0].payload()!=bar.payload():
                     at=bar.open_ms//FIVE*FIVE
                     use=fives.get(at)
-                    if use is None or self.range(symbol,FIVE,at,at+FIVE,bar.received_ms)==(use,):
+                    if (use is None or selected.get(at)==use
+                            or self.range(symbol,FIVE,at,at+FIVE,bar.received_ms)==(use,)):
                         replacement=previous[0]
                         retained.append(replacement)
             chosen.append(replacement)
@@ -268,11 +380,101 @@ class CausalBars:
                 retained.append((FIVE,t))
         return tuple(retained)
 
-    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False):
+    def _warm_has_terminal_conflict(self, symbol, batches, scope, as_of):
+        for width,rows in batches:
+            for incoming in rows:
+                if incoming.open_ms<scope.end-QUARTER:
+                    continue
+                old=self.range(symbol,width,incoming.open_ms,incoming.open_ms+width,as_of)
+                if old and old[0].payload()!=incoming.payload():
+                    return True
+        return False
+
+    def _stage_warm_minute_selection(self, symbol, batches, scope, receipt, as_of):
+        """Append a complete native minute observation; never replace raw history."""
+        import re
+
+        from minute_rollup import roll
+
+        end=scope.end
+        first=end-QUARTER
+        proof=receipt.source_proof
+        seen=receipt.received_ms
+        raw=receipt.raw
+        expiry=scope.expires
+        need(self.db.in_transaction and receipt.ticket.scope is scope
+             and receipt.ticket.lane=='1m' and isinstance(proof,str)
+             and re.fullmatch(r'[0-9a-f]{64}',proof) is not None
+             and type(seen) is type(as_of) is type(expiry) is int
+             and end<=seen<=as_of<expiry and type(raw) is tuple,
+             'C11_WARM_SELECTION_SOURCE')
+        chosen=tuple((width,tuple(r for r in rows if r.open_ms>=first))
+                     for width,rows in batches)
+        for width,rows in chosen:
+            need(tuple(r.open_ms for r in rows)==tuple(range(first,end,width))
+                 and all(r.valid(width) and r.received_ms==seen for r in rows),
+                 'C11_WARM_SELECTION_SOURCE')
+        original=tuple(r for r in raw if first<=r[0]<end)
+        need(tuple(r[0] for r in original)==tuple(range(first,end,MINUTE)),
+             'C11_WARM_SELECTION_SOURCE')
+        keys=[]
+        for width,rows in chosen:
+            for bar in rows:
+                try:
+                    expected=roll(original,bar.open_ms,width)
+                except (ValueError,TypeError,IndexError,ArithmeticError):
+                    raise Refused('C11_WARM_SELECTION_SOURCE') from None
+                need(expected is not None and
+                     bar.payload()==tuple(float(expected[i]) for i in (1,2,3,4,5,7)),
+                     'C11_WARM_SELECTION_SOURCE')
+                stored=self.range(symbol,width,bar.open_ms,bar.open_ms+width,as_of)
+                if stored and stored[0].payload()!=bar.payload():
+                    keys.append((width,bar.open_ms))
+        if not keys:
+            return ()
+        payload=json.dumps(tuple((w,tuple(astuple(r) for r in rows)) for w,rows in chosen),
+                           separators=(',',':'),allow_nan=False)
+        # Separate observation from the first raw row. Bind it to the
+        # authenticated receipt and original owner scope in the same transaction.
+        self.db.execute('CREATE TABLE IF NOT EXISTS warm_minute_selection ('
+                        'symbol TEXT, boundary INTEGER, generation INTEGER, source_pin TEXT, '
+                        'observed INTEGER, payload TEXT, PRIMARY KEY(symbol,boundary,generation))')
+        key=(symbol,end,scope.generation)
+        existing=self.db.execute('SELECT source_pin,observed,payload FROM warm_minute_selection '
+                                 'WHERE symbol=? AND boundary=? AND generation=?',key).fetchone()
+        if existing is None:
+            self.db.execute('INSERT INTO warm_minute_selection VALUES (?,?,?,?,?,?)',
+                            (*key,proof,as_of,payload))
+        else:
+            need(existing[0]==proof and existing[1]<=as_of and existing[2]==payload,
+                 'C11_WARM_SELECTION_SOURCE')
+        return tuple(keys)
+
+    def warm_minute_selection(self, symbol, end, generation, source_pin, as_of):
+        """Return the exact persisted owner view; raw reads remain unchanged."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                           "AND name='warm_minute_selection'").fetchone() is None:
+            return None
+        row=self.db.execute('SELECT source_pin,observed,payload FROM warm_minute_selection '
+                            'WHERE symbol=? AND boundary=? AND generation=?',
+                            (symbol,end,generation)).fetchone()
+        if row is None:
+            return None
+        need(row[0]==source_pin and end<=row[1]<=as_of,'C11_WARM_SELECTION_SOURCE')
+        result=tuple((width,tuple(ClosedBar(*r) for r in rows))
+                     for width,rows in json.loads(row[2]))
+        need(tuple(w for w,_ in result)==(MINUTE,FIVE,QUARTER)
+             and all(tuple(r.open_ms for r in rows)==tuple(range(end-QUARTER,end,width))
+                     and all(r.valid(width) and r.received_ms<=row[1] for r in rows)
+                     for width,rows in result),'C11_WARM_SELECTION_SOURCE')
+        return result
+
+    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False, warm_receipt=None):
         # Only the original owner may call through its guarded session. Scope
         # callback belongs to the actual current original worker, not receipt data.
         phases=['ATOMIC_PRECHECK']
         self.owner_atomic_phases=phases
+        self.owner_atomic_conflict=()
         began=False
         committing=False
         version=None
@@ -293,7 +495,9 @@ class CausalBars:
                     need(historical is None and multi is None and revision_append is None and scope is not None,
                          'C11_OWNER_BATCH_SHAPE')
                     original_minutes=batches[0][1]
-                    batches,preserved=self._warm_immutable_minutes(symbol,batches,scope)
+                    clock=wall() if callable(wall) else max(
+                        (r.received_ms for r in original_minutes),default=scope.end)
+                    batches,preserved=self._warm_immutable_minutes(symbol,batches,scope,clock)
                     if preserved:
                         phases.append('ATOMIC_HISTORICAL_MINUTE_RETAINED')
                     ready = tuple(r for r in dict(batches)[QUARTER]
@@ -312,13 +516,23 @@ class CausalBars:
                                 if incoming.open_ms == direct.open_ms == projected.open_ms
                                 and projected.payload() != direct.payload()
                                 and incoming.payload() == projected.payload())
-                    clock=wall() if callable(wall) else max(
-                        (r.received_ms for r in original_minutes),default=scope.end)
+                    old_fives=tuple(r for r in batches[1][1] if r.open_ms<scope.end-QUARTER)
+                    if old_fives:
+                        known=self._accepted_warm_rows(symbol,FIVE,old_fives[0].open_ms,
+                                                       scope.end-QUARTER,clock)
+                        reviewed_keys+=tuple((FIVE,r.open_ms) for r in old_fives if known.get(r.open_ms)==r)
                     same_basis=self._same_basis_historical_fives(
                         symbol,original_minutes,batches[1][1],scope.end,clock)
                     if same_basis:
                         reviewed_keys+=same_basis
                         phases.append('ATOMIC_HISTORICAL_FIVE_BASIS_RETAINED')
+                    if (warm_receipt is not None and
+                            self._warm_has_terminal_conflict(symbol,batches,scope,clock)):
+                        revised=self._stage_warm_minute_selection(
+                            symbol,batches,scope,warm_receipt,clock)
+                        reviewed_keys+=revised
+                        if revised:
+                            phases.append('ATOMIC_WARM_MINUTE_SELECTION_RETAINED')
 
                 if multi is not None:
                     from multilane_history_view import FrozenReadView
@@ -333,7 +547,8 @@ class CausalBars:
                         self._record_checked_rows(symbol,width,rows,archived_open=version.archived_open)
                 else:
                     for width,rows in batches:
-                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys)
+                        self._record_checked_rows(symbol,width,rows,reviewed_keys=reviewed_keys,
+                            conflict_scope_end=scope.end if preserve_warm_prefix else None)
                 if revision_append is not None:
                     need(multi is not None and callable(revision_append)
                          and revision_append(self,scope,multi) is True,'C11_OPG_CORRECTED_LINEAGE_APPEND')
@@ -387,7 +602,7 @@ class CausalBars:
             start = boundary
         return tuple(out)
 
-    def rpd_progress(self, symbol, end, as_of, *, budget=499, authority=None):
+    def rpd_progress(self, symbol, end, as_of, *, budget=499, authority=None, selected_fives=None):
         proof=self.segment(symbol)
         if proof is None or proof.proven_at_ms>as_of or end%FIVE or end>as_of:
             return None
@@ -400,17 +615,51 @@ class CausalBars:
             need(state.symbol==symbol and state.origin==proof.open_ms,'C11_RPD_CHECKPOINT_BINDING')
             if state.observed>as_of or state.next_open>end:
                 return None
-            first=state.next_open
+            initial=state.next_open
+            first=initial
+            selected={}
+            if selected_fives is not None:
+                anchor=end-QUARTER
+                need(type(selected_fives) is tuple
+                     and tuple(r.open_ms for r in selected_fives)==tuple(range(anchor,end,FIVE))
+                     and all(type(r) is ClosedBar and r.valid(FIVE) and r.received_ms<=as_of
+                             for r in selected_fives),'C11_WARM_SELECTION_SOURCE')
+                selected={r.open_ms:r for r in selected_fives}
+                for at,bar in selected.items():
+                    if at>=first:
+                        break
+                    # If another owner already advanced using different inputs,
+                    # never attribute that state to this receipt. Only exact
+                    # high/low/close/volume are consumed by RPD.
+                    distance=(first-at)//FIVE
+                    values=[bar.high,bar.low,bar.close,bar.volume]
+                    if distance>len(state.bars) or state.bars[-distance]!=values:
+                        saved=self.db.execute('SELECT payload FROM rpd_quarter_anchor '
+                            'WHERE symbol=? AND origin=? AND clock=?',
+                            (symbol,proof.open_ms,anchor)).fetchone()
+                        if saved is None:
+                            return None
+                        state=RpdState.restore(saved[0])
+                        need((state.symbol,state.origin,state.next_open)==(symbol,proof.open_ms,anchor)
+                             and proof.proven_at_ms<=state.observed<=as_of,'C11_RPD_CHECKPOINT_BINDING')
+                        first=anchor
+                        break
             for raw in self.db.execute(
                 'SELECT open_ms,received_ms,op,high,low,close,volume,quote FROM candle '
                 'WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<? AND received_ms<=? '
                 'ORDER BY open_ms LIMIT ?', (symbol,FIVE,first,end,as_of,budget),
             ):
-                bar=ClosedBar(*raw)
+                bar=selected.get(raw[0]) or ClosedBar(*raw)
                 if bar.open_ms!=state.next_open:
                     break
+                if bar.open_ms%QUARTER==0 and bar.open_ms>=end-QUARTER:
+                    self.db.execute('INSERT OR IGNORE INTO rpd_quarter_anchor VALUES (?,?,?,?)',
+                                    (symbol,proof.open_ms,bar.open_ms,state.pack()))
                 state.advance(bar,as_of)
             if state.next_open!=first:
+                need(first==initial or state.next_open==end,'C11_RPD_CHECKPOINT_BINDING')
+                if selected and state.next_open==end:
+                    state.observed=max(state.observed,as_of)
                 self.db.execute(
                     'INSERT INTO rpd_checkpoint VALUES (?,?) ON CONFLICT(symbol) '
                     'DO UPDATE SET payload=excluded.payload',(symbol,state.pack()))
@@ -426,7 +675,7 @@ class CausalBars:
                 [(symbol,feature,end,as_of,status) for feature,status in states.items()],
             )
 
-    def recent_primary(self,symbol,end,as_of,*,scoped_quarters=None):
+    def recent_primary(self,symbol,end,as_of,*,scoped_quarters=None,scoped_minutes=None):
         from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15,WARM as NW_WARM,classify
         independent_terminal=False
         if scoped_quarters is None:
@@ -443,8 +692,16 @@ class CausalBars:
             need(type(quarters) is tuple and len(quarters)==NW_WARM and all(
                 type(r) is ClosedBar and r.valid(QUARTER) and r.open_ms==end-(NW_WARM-i)*QUARTER
                 and r.received_ms<=as_of for i,r in enumerate(quarters)),'C11_HISTORICAL_VERSION_GRID')
-        minutes=self.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
-        last=self.range(symbol,MINUTE,end-MINUTE,end,as_of)
+        if scoped_minutes is None:
+            minutes=self.range(symbol,MINUTE,end-10*MINUTE,end,as_of)
+            last=self.range(symbol,MINUTE,end-MINUTE,end,as_of)
+        else:
+            need(type(scoped_minutes) is tuple
+                 and tuple(r.open_ms for r in scoped_minutes)==tuple(range(end-QUARTER,end,MINUTE))
+                 and all(type(r) is ClosedBar and r.valid(MINUTE) and r.received_ms<=as_of
+                         for r in scoped_minutes),'C11_WARM_SELECTION_SOURCE')
+            minutes=scoped_minutes[-10:]
+            last=minutes[-1:]
         candles=tuple((IndependentBackupCandle15 if independent_terminal and r.open_ms==end-QUARTER else Candle15)(
                       r.open_ms,r.close,r.received_ms) for r in quarters)
         signal=classify(end,as_of,candles,last[0].close if last else None) if quarters else None
