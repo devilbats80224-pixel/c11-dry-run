@@ -20,7 +20,7 @@ class NativePrimaryEvidence:
 
 class NativePrimaryHandoff:
     def __init__(self, *, wall, original_scope, frame_sha, scoped_atr=None, scoped_candidate=None,
-                 verified_ready_at=None, renewal_scope=None):
+                 verified_ready_at=None, renewal_scope=None, scoped_warm=None):
         self.owner=get_ident()
         self.wall=wall
         self.original_scope=original_scope
@@ -31,6 +31,7 @@ class NativePrimaryHandoff:
         self.scoped_candidate=scoped_candidate
         self.verified_ready_at=verified_ready_at
         self.renewal_scope=renewal_scope
+        self.scoped_warm=scoped_warm
 
     @contextmanager
     def committed(self,event):

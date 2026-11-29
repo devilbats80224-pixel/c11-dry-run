@@ -78,6 +78,23 @@ class AtrErCheckpoint:
                 need(authority is None or authority() is True, 'C11_ATR_PREP_AUTHORITY')
             return next_open
 
+    def project_selected_tail(self,symbol,width,proof,end,as_of,rows):
+        """Project a verified current quarter from its unchanged prior state."""
+        start=end-QUARTER
+        need(width in (FIVE,QUARTER) and proof.symbol==symbol and proof.proven_at_ms<=as_of
+             and end%QUARTER==0 and end<=as_of
+             and tuple(r.open_ms for r in rows)==tuple(range(start,end,width))
+             and all(type(r) is ClosedBar and r.valid(width) and r.received_ms<=as_of for r in rows),
+             'C11_ATR_ER_SCOPE')
+        cursor,observed,state=self._state(symbol,width,proof)
+        if cursor!=start or observed>as_of:
+            # Samples alone can't restore an already-advanced recurrence.
+            return None
+        for bar in rows:
+            result=advance(state,bar,width)
+            observed=max(observed,bar.received_ms)
+        return dict(result,actual_received_ms=observed)
+
     def sample(self,symbol,width,proof,end,as_of):
         if self.cursor(symbol,width,proof)<end or proof.proven_at_ms>as_of:
             return None

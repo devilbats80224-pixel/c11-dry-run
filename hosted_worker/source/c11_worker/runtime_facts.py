@@ -42,7 +42,20 @@ class NativeEvidence:
             return unavailable_order_fact('ENTRY_FACTS_NOT_PAPER')
         from primary_coverage_gate import NativePrimaryHandoff
         view=getattr(bot,'_c11_native_primary_handoff',None)
-        if type(view) is NativePrimaryHandoff and view.scoped_atr is not None:
+        selected_close=None
+        if type(view) is NativePrimaryHandoff and view.scoped_warm is not None:
+            active=view.resolve(pair,view.scoped_candidate,end_ms)
+            if active is None:
+                return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
+            material,_=active
+            selection=view.scoped_warm
+            if material[1]!=selection[0][1][-10:]:
+                return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
+            feature=self.features.selected_entry(bot,pair,end_ms,selection,wall_ms())
+            if feature is None or view.resolve(pair,view.scoped_candidate,end_ms) is None:
+                return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
+            selected_close=material[1][-1].close
+        elif type(view) is NativePrimaryHandoff and view.scoped_atr is not None:
             if (getattr(bot,'_owned_revisit_no_positions',False) is not True
                     or getattr(bot,'_owned_revisit_reconciled',False) is not True):
                 return unavailable_order_fact('ENTRY_FACTS_ATR_SCOPE_UNAVAILABLE')
@@ -52,16 +65,18 @@ class NativeEvidence:
         if feature is None:
             return unavailable_order_fact('ENTRY_FACTS_ATR_UNAVAILABLE')
         symbol = bot.exchange.markets[pair]['id']
-        close = self.policy.bars.range(symbol, MINUTE, end_ms-MINUTE, end_ms, wall_ms())
-        if not close:
-            return unavailable_order_fact('ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE')
+        if selected_close is None:
+            close = self.policy.bars.range(symbol, MINUTE, end_ms-MINUTE, end_ms, wall_ms())
+            if not close:
+                return unavailable_order_fact('ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE')
+            selected_close=close[-1].close
         valid = end_ms+MINUTE if valid_until_ms is None else valid_until_ms
         now = wall_ms()
         if not end_ms <= now < valid or feature['observed_at_ms'] > now:
             return unavailable_order_fact('ENTRY_FACTS_CLOCK_NOT_CURRENT')
         # Candle reference and strategy evidence do not consult order-book
         # quantities or compare independently observed market prices.
-        return EntryClock(pair,end_ms,close[-1].close,valid,True)
+        return EntryClock(pair,end_ms,selected_close,valid,True)
 
     def campaign_entry(self, trade):
         rows = self.policy.slots.db.execute(

@@ -190,6 +190,33 @@ class FeatureSpan:
         return 'ATR_ER_KNOWN', dict(result, origin_ms=proof.open_ms,
             observed_at_ms=max(x['actual_received_ms'] for x in (m5, m15, previous)))
 
+    def selected_entry(self,bot,pair,end,selection,now):
+        """Current candidate ATR/ER from the same verified 1m-derived frame."""
+        market=bot.exchange.markets[pair]
+        symbol,launch=market['id'],market['info'].get('onboardDate')
+        if type(launch) is not int or launch<=0 or launch%FIVE:
+            return None
+        proof=self.store.contract_segment(symbol,launch,now)
+        if (proof is None or proof.open_ms%QUARTER
+                or (end-proof.open_ms)//QUARTER<REQUIRED_QUARTERS):
+            return None
+        anchor=end-QUARTER
+        inputs={}
+        for width,rows in selection[1:]:
+            before=self.checkpoint.cursor(symbol,width,proof)
+            if before<anchor:
+                self.checkpoint.extend(symbol,width,proof,anchor,now)
+            inputs[width]=self.checkpoint.project_selected_tail(symbol,width,proof,end,now,rows)
+        prior=self.checkpoint.sample(symbol,QUARTER,proof,anchor,now)
+        if not (prior and inputs.get(FIVE) and inputs.get(QUARTER)):
+            return None
+        m5,m15=inputs[FIVE],inputs[QUARTER]
+        result,=sample([end],{end:m5},{end:m15,anchor:prior})
+        if not result['known']:
+            return None
+        return dict(result,origin_ms=proof.open_ms,
+                    observed_at_ms=max(x['actual_received_ms'] for x in (m5,m15,prior)))
+
     def read(self, bot, pair, end, *, allow_fetch=True):
         return self.warm(bot, pair, end, allow_fetch=allow_fetch)[1]
 

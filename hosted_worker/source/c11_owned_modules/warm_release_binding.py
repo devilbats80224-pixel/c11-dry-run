@@ -35,6 +35,7 @@ class ReadableWarmInput:
     durable_check:object
     quarters:tuple
     selected_quarters:tuple|None=None
+    selection:tuple|None=None
 
 
 class WarmReleaseBinding:
@@ -147,7 +148,8 @@ class WarmReleaseBinding:
             if not ok():return 'HOLD_ORIGINAL_PUBLISHER_LEASE',None
             raise
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
-                    frame_sha=lambda p,e:frame_sha(frame(),e)[0],verified_ready_at=projector.readiness_for)
+                    frame_sha=lambda p,e:frame_sha(frame(),e)[0],verified_ready_at=projector.readiness_for,
+                    scoped_warm=getattr(p,'selection',None),scoped_candidate=candidate)
         bot._c11_native_primary_handoff=gate
         try:
             with gate.committed(event):
@@ -462,9 +464,10 @@ class WarmReleaseBinding:
         # no stale rank permission, and source-clock refresh never restamps it.
         key_input=(s.pair,s.symbol,s.end)
         self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
-                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters))
+                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters,selection))
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
-            frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s)
+            frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s,
+            scoped_warm=selection,scoped_candidate=candidate)
         bot._c11_native_primary_handoff=gate
         try:
             with gate.committed(event):

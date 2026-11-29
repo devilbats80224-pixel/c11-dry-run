@@ -309,16 +309,18 @@ assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
 
 # The Mac #65 incumbent path can have a valid, incomplete primary minute
 # sequence and a directly observed 5m candle. The exact candidate response
-# completes the minute sequence; its first projected 5m differs, even though
-# both sources give the same whole 15m OHLCV. Keep the original observations,
+# completes the minute sequence; its first projected 5m quantities and last
+# 5m/15m prices differ. Keep the original observations,
 # fill the absent minute, and make the coherent candidate projection usable.
 unequal = 'TWOWIDEUSDT'
 unequal_scope = SimpleNamespace(generation=21, symbol=unequal, end=E, expires=E+60_000)
 revised = list(fixed)
 revised[1] = replace(revised[1], volume=2., quote=2.)
 revised[6] = replace(revised[6], volume=0., quote=0.)
+revised[14] = replace(revised[14],high=1.012,close=1.006)
+selected15=(replace(wide15[0],high=1.012,close=1.006),)
 revised5 = (replace(wide5[0],volume=6.,quote=6.),
-            replace(wide5[1],volume=4.,quote=4.),wide5[2])
+            replace(wide5[1],volume=4.,quote=4.),replace(wide5[2],high=1.012,close=1.006))
 old_incomplete = tuple(x for index,x in enumerate(fixed) if index != 13)
 store.record(unequal,MINUTE,old_incomplete)
 store.record(unequal,FIVE,wide5)
@@ -330,9 +332,9 @@ def exact_minute_wire(rows):
 
 witness=SimpleNamespace(ticket=SimpleNamespace(scope=unequal_scope,lane='1m'),
                         received_ms=stamp,raw=exact_minute_wire(revised),source_proof='a'*64)
-route.prepared=(proof,unequal_scope,witness,((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15)),False)
+route.prepared=(proof,unequal_scope,witness,((MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,selected15)),False)
 actual=route.frame(proof)
-assert actual==wide15, (
+assert actual==selected15, (
     'C11_HELD_DISTINCT_PROVEN_FIVE_ROLLED_BACK_COMPLETE_CANDIDATE',
     'expected exact candidate minute projection and committed usable strategy frame',
     f'actual frame_count={len(actual)}; first conflict={[n[3] for n in notes if n[2]=="atomic_refusal"]}')
@@ -341,7 +343,7 @@ assert store.range(unequal,FIVE,E-QUARTER,E,stamp)==wide5
 assert store.range(unequal,QUARTER,E-QUARTER,E,stamp)==wide15
 
 assert store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,stamp+5000)==(
-    (MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,wide15))
+    (MINUTE,tuple(revised)),(FIVE,revised5),(QUARTER,selected15))
 assert any(n[2:4]==('atomic_phase','ATOMIC_WARM_MINUTE_SELECTION_RETAINED') for n in notes)
 
 # Run actual same-owner publication and the original decision-input guard,
@@ -352,7 +354,7 @@ from pandas import DataFrame, to_datetime
 from committed_projection import FRAME_COLUMNS
 
 anchor=E-QUARTER
-origin=E-260*QUARTER
+origin=E-402*QUARTER
 unequal_scope.pair='TWOWIDE/USDT:USDT'
 store.set_segment(SegmentStart(unequal,origin,origin))
 def warmed_rows(width):
@@ -363,13 +365,22 @@ prior_fives=warmed_rows(FIVE)
 prior_quarters=warmed_rows(QUARTER)
 store.record(unequal,FIVE,prior_fives)
 store.record(unequal,QUARTER,prior_quarters)
-first_page=store.rpd_progress(unequal,anchor,stamp)
-second_page=store.rpd_progress(unequal,anchor,stamp)
-assert first_page.next_open<anchor and second_page.next_open==anchor, 'C11_TEST_PREVIOUS_RPD_UNAVAILABLE'
-unequal_bot=SimpleNamespace()
+for _ in range(3):
+    warm_rpd=store.rpd_progress(unequal,anchor,stamp)
+assert warm_rpd.next_open==anchor, 'C11_TEST_PREVIOUS_RPD_UNAVAILABLE'
+from runtime_facts import NativeEvidence
+scope_market={'id':unequal,'info':{'onboardDate':origin}}
+unequal_bot=SimpleNamespace(exchange=SimpleNamespace(markets={unequal_scope.pair:scope_market}),
+                            native_paper_exchange=lambda:True)
+facts=NativeEvidence(SimpleNamespace(bars=store,candles=None),None)
+segment=store.segment(unequal)
+for width in (FIVE,QUARTER):
+    for _ in range(3):
+        cursor=facts.features.checkpoint.extend(unequal,width,segment,anchor,stamp)
+    assert cursor==anchor
 sc.worker=SimpleNamespace(freqtrade=unequal_bot)
 sc.plan=SimpleNamespace(accepted_candidate=lambda scope:unequal_scope)
-full_quarters=prior_quarters+wide15
+full_quarters=prior_quarters[-259:]+selected15
 route.prepared=(proof,unequal_scope,witness,
                ((MINUTE,tuple(revised)),(FIVE,prior_fives[-3:]+revised5),(QUARTER,full_quarters)),True)
 exact_frame=DataFrame(
@@ -379,6 +390,10 @@ seen=[]
 def native_check():
     gate=unequal_bot._c11_native_primary_handoff
     material,closed=gate.resolve(unequal_scope.pair,unequal_scope,E)
+    with patch('runtime_facts.wall_ms',return_value=E+7000):
+        clock=facts.entry_clock(unequal_bot,unequal_scope.pair,E)
+    assert clock.signal_close==1.006 and clock.atr_entry_source_known, (
+        'C11_WARM_ENTRY_FACTS_MIXED_RAW_AND_SELECTED_SOURCES',clock)
     seen.append((material,closed))
     return 'DECIDED'
 
@@ -412,7 +427,7 @@ for kind in ('unproved-wide','expired','no-minute'):
     if kind=='no-minute':
         bad_receipt.raw=bad_receipt.raw[:-1]
     bad_five=(replace(revised5[0],volume=7.),*revised5[1:]) if kind=='unproved-wide' else revised5
-    route.prepared=(proof,bad_scope,bad_receipt,((MINUTE,tuple(revised)),(FIVE,bad_five),(QUARTER,wide15)),False)
+    route.prepared=(proof,bad_scope,bad_receipt,((MINUTE,tuple(revised)),(FIVE,bad_five),(QUARTER,selected15)),False)
     assert route.frame(proof)==(), ('C11_WARM_SELECTION_UNVERIFIED_RECEIPT_ACCEPTED',kind)
     assert not store.range(bad,MINUTE,E-QUARTER,E,stamp)
     assert not store.db.execute('SELECT 1 FROM warm_minute_selection WHERE symbol=?',(bad,)).fetchone()
