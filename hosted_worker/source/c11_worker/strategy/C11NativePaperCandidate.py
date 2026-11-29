@@ -75,8 +75,7 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
 
     def adjust_trade_position(self, trade, current_exit_rate, **kwargs):
         facts = self.partial_facts(trade)
-        if (facts is None or getattr(facts, 'observed_open', None) != current_exit_rate
-                or facts.stress is not False or trade.has_open_orders or trade.is_short
+        if (facts is None or facts.stress is not False or trade.has_open_orders or trade.is_short
                 or trade.leverage != 5 or trade.stop_loss != trade.initial_stop_loss
                 or not facts.entered <= int(trade.open_date_utc.timestamp()*1000) < facts.entered+60000
                 or not self.hard_guard.trim_can_resume(facts.campaign)):
@@ -86,7 +85,7 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
         if partial_geometry(entry=trade.open_rate, entered=facts.entered, decided=facts.decided,
                             completed_rows=facts.rows) is None:
             return None
-        plan = partial_open_plan(quantity=trade.amount, observed_open=current_exit_rate,
+        plan = partial_open_plan(quantity=trade.amount, observed_open=facts.observed_open,
                                  hard_floor=trade.stop_loss, liquidation_buffer=facts.buffer,
                                  lot=facts.lot, tick=facts.tick, min_qty=facts.min_qty,
                                  min_notional=facts.min_notional, stress=facts.stress,

@@ -7,7 +7,7 @@ from causal_exit_basis import CausalExitBasis
 from live_signal_evidence import owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
-from native_protection import FeatureSpan, archived_half_window, next_open, replay_early, wall_ms
+from native_protection import FeatureSpan, active_minute_open, archived_half_window, replay_early, wall_ms
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,6 @@ class ExitClock:
     entered_ms: int
     decided_ms: int
     observed_open: float
-    side_quantity: float
     valid_until_ms: int
     buffer: float
     senior_clear: bool
@@ -209,11 +208,12 @@ class NativeEvidence:
         if (evidence := self._early(bot, trade, decided, campaign)) is None:
             return None
         (state, atr), _, buffer = evidence
+        if atr.pending or atr.guard.loss.author_armed or state.passed_stage:
+            return None
         symbol = bot.exchange.markets[trade.pair]['id']
-        quote = next_open(bot.exchange._api, symbol, decided, 'sell')
-        if (quote is None or quote.price <= max(state.hard_stop, buffer)
-                or atr.pending or atr.guard.loss.author_armed or state.passed_stage):
+        opening = active_minute_open(bot.exchange._api, symbol, decided)
+        if opening is None or opening[0] <= max(state.hard_stop, buffer):
             return None
         # The only reviewed route here is ideal/no-stress EARLY_TWO5 before
         # any senior state. The staged worker itself has no stress mode knob.
-        return ExitClock(trade.id, entered, decided, quote.price, quote.side_quantity, quote.expires_ms, buffer, True, False)
+        return ExitClock(trade.id, entered, decided, opening[0], decided+MINUTE, buffer, True, False)

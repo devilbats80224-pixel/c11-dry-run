@@ -34,6 +34,27 @@ class NextOpen:
     expires_ms: int
 
 
+def active_minute_open(api, symbol, end):
+    """Read exactly the active minute's real venue open, not a book quote."""
+    start = wall_ms()
+    if type(end) is not int or end % MINUTE or not end <= start < end + MINUTE:
+        return None
+    rows = api.fapiPublicGetKlines(dict(symbol=symbol, interval='1m', startTime=end,
+                                       endTime=end + MINUTE - 1, limit=1))
+    sampled = wall_ms()
+    if (type(rows) is not list or len(rows) != 1 or sampled >= end + MINUTE
+            or not start <= sampled or type(rows[0]) is not list or len(rows[0]) < 9):
+        return None
+    row = rows[0]
+    try:
+        if (int(row[0]), int(row[6])) != (end, end + MINUTE - 1) or int(row[8]) <= 0:
+            return None
+        op = float(row[1])
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return (op, sampled) if math.isfinite(op) and op > 0 else None
+
+
 def next_open(api, symbol, end, side):
     """Prove the active candle's open and an equal, executable-side public quote."""
     start = wall_ms()
