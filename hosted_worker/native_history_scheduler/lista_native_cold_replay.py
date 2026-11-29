@@ -96,8 +96,16 @@ def assert_original_strategy_current_clock(store):
          patch('time.monotonic_ns',return_value=1_000_000_000), \
          patch('native_entry_owner.publish') as verdict:
         assert policy.primary_inputs(bot,pair,candidate) is None  # no durable owner handoff active
+        from runpy import run_path
+        cycle = run_path('/managed-position-cycle.py')['exercise']
+        results=[]
+        def actual_advice(symbol_pair):
+            assert symbol_pair==pair
+            with handoff.committed(event):
+                results.append(strategy.advise_entry(frame,{'pair':pair}))
+        cycle(3,expected_slots=0,pair=pair,boundary=END,now=NOW,actual_advice=actual_advice)
+        result,=results
         with handoff.committed(event):
-            result=strategy.advise_entry(frame,{'pair':pair})
             assert seen==[(END,NOW)] and NOW>END+60_000
             terminal_verdict=verdict.call_args.args
             assert terminal_verdict[:3]==(pair,END,'primary')
@@ -110,6 +118,7 @@ def assert_original_strategy_current_clock(store):
             assert handoff.last_denial=='NATIVE_HANDOFF_EXPIRED'
         assert verdict.call_count==1
     print('C11_LISTA_ORIGINAL_STRATEGY_CALLBACK_AFTER_CLOSE_PLUS_60_ON_FIXTURE_AUTHORITY')
+    print('C11_COMBINED_LISTA_REBUILT_JUDGED_ONCE_WITH_NATIVE_FULL_ACCOUNT')
 
 
 def reject_network(*_):

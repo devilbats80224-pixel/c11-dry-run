@@ -125,6 +125,7 @@ if [ "$2" = build ]; then
     docker run --rm --pull never --network none --read-only --cap-drop ALL \
         --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev \
         --mount "type=bind,src=$d/native_history_scheduler,dst=/lista-fixture,readonly" \
+        --mount "type=bind,src=$d/test_managed_position_cycle.py,dst=/managed-position-cycle.py,readonly" \
         --mount "type=bind,src=$out/lista-public,dst=/lista-public,readonly" \
         --entrypoint python "$image" -B -c '
 import runpy,sys
