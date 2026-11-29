@@ -274,6 +274,7 @@ PYFAIL
         grep -Fx C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_FRESH_PROCESS_EXACT_PROTECTIVE_SELL_PERSISTED "$out/warm-runtime.log" || return 1
     elif [ "$lifecycle" = yes ]; then
+        grep -Fx C11_PACKAGED_OCCUPIED_WITH_ROOM_ORIGINAL_ENTRY_PERSISTS_BUY "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
     fi
     if [ "$renewal_race" = yes ]; then
