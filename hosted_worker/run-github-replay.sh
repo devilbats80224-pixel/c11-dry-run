@@ -31,6 +31,15 @@ for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycl
     chmod 0444 "$out/warm/$helper"
 done
 if [ "$2" = build ]; then
+    # Public closed-minute input only; pin before any isolated processing.
+    # No exchange access is permitted from the candidate container itself.
+    mkdir -m 755 "$out/lista-public"
+    for day in 19 20 21 22 23; do
+        file=LISTAUSDT-1m-2026-11-$day.zip
+        curl -fsSL --retry 2 --max-time 30 -o "$out/lista-public/$file" \
+            "https://data.binance.vision/data/futures/um/daily/klines/LISTAUSDT/1m/$file"
+    done
+    python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
     python3 -I -B "$d/stage.py" "$d/source" "$out/prepare-input" "$base" "$out/warm/baked_catalog" "$out/fixture/jct"
