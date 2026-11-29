@@ -180,3 +180,37 @@ with patch('warm_release_binding.warm_prefix',return_value=((),())):
     held_bot._owned_revisit_reconciled=False
     assert not offering.eligible(S(3,E,'UNKNOWNUSDT'),E-QUARTER)
 print('C11_OTHER_CANDIDATES_KEEP_DATA_OFFER_WITH_MANAGED_OPEN_PAPER_POSITION')
+
+# Full wallet keeps the native advice path available, even though the
+# original order phase was not called. The ready guard is per candidate.
+from unified_owner import UnifiedScheduler
+from owner_wrapper import OwnedWrapper
+from threading import get_ident
+observations=[]
+pair1,pair2,pair3=('FIRST/USDT:USDT','SECOND/USDT:USDT','THIRD/USDT:USDT')
+roster=tuple(SimpleNamespace(pair=p) for p in (pair1,pair2,pair3))
+held_bot._owned_revisit_reconciled=True
+held_bot.native_paper_exchange=lambda:True
+held_bot.strategy=SimpleNamespace(analyze_pair=lambda pair:observations.append(('advice',pair)))
+held_bot.observed_ranked=lambda row:row is not roster[-1]
+held_bot.get_free_open_trades=lambda:0
+sched=SimpleNamespace(_owner=lambda:None,worker=SimpleNamespace(freqtrade=held_bot),
+    plan=SimpleNamespace(entries=lambda:(E,roster)),wall=lambda:E+7000,
+    commit_and_decide=SimpleNamespace(remaining=lambda:1000),
+    adapter=SimpleNamespace(ready=SimpleNamespace(latency_budget=100)),
+    has_visible_warm_minute=lambda p,_e:p!=pair2,
+    warm=SimpleNamespace(claimed=set(),readiness_at=lambda *_:None),
+    offer_after_protection=lambda bot:observations.append(('offer',bot is held_bot)))
+sched.advise_managed_after_protection=lambda bot:UnifiedScheduler.advise_managed_after_protection(sched,bot)
+wrapper=SimpleNamespace(bot=held_bot,scheduler=sched,fence=SimpleNamespace(
+    release_after_observation=lambda:observations.append(('protection_released',True))),
+    owner=get_ident(),yielded=True)
+assert sched.advise_managed_after_protection(held_bot)==0
+assert not observations
+held_bot._owned_revisit_protection_completed=True
+OwnedWrapper.after_protection(wrapper)
+assert observations==[('protection_released',True),('offer',True),('advice',pair1)],observations
+sched.warm.claimed.add((pair1,E))
+assert sched.advise_managed_after_protection(held_bot)==0
+assert held_bot.get_free_open_trades()==0
+print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')
