@@ -75,7 +75,8 @@ class WarmReleaseBinding:
         return (get_ident()==self.owner and (scope.pair,scope.end) not in self.claimed
             and proof.at<=now<min(scope.expires,proof.at+60_000,scope.end+QUARTER)
             and bot.config.get('dry_run') is True and bot.native_paper_exchange()
-            and getattr(bot,'_owned_revisit_no_positions',False) is True
+            and (getattr(bot,'_owned_revisit_no_positions',False) is True
+                 or getattr(bot,'_owned_revisit_protection_completed',False) is True)
             and getattr(bot,'_owned_revisit_reconciled',False) is True
             and sc.commit_and_decide.remaining()>sc.adapter.ready.latency_budget
             and sc.plan.current_readable_scope(scope,now))
@@ -174,9 +175,13 @@ class WarmReleaseBinding:
         if sc.commit_and_decide.wants_multilane(s):
             return False
         bot=sc.worker.freqtrade
+        # Already-held positions only disable the early flat shortcut.
+        # After the native protection pass, ordinary authenticated market
+        # data can be planned regardless of unused entry slots.
         if not (bot.config.get('dry_run') is True and
-            getattr(bot,'_owned_revisit_no_positions',False) is True and
-            getattr(bot,'_owned_revisit_reconciled',False) is True):
+            getattr(bot,'_owned_revisit_reconciled',False) is True and
+            (getattr(bot,'_owned_revisit_no_positions',False) is True or
+             getattr(bot,'_owned_revisit_protection_completed',False) is True)):
             return False
         store=sc.adapter.ready.store
         x=optional_observation(lambda:warm_prefix(store,s.symbol,start,s.end,sc.wall()),(store.db,))
@@ -220,7 +225,8 @@ class WarmReleaseBinding:
                 or not any(owned is s for owned in sc.covers.values())):
             return 'WARM_REVISIT_SCOPE_NOT_OWNED'
         if (bot.config.get('dry_run') is not True
-                or getattr(bot,'_owned_revisit_no_positions',False) is not True
+                or (getattr(bot,'_owned_revisit_no_positions',False) is not True
+                    and getattr(bot,'_owned_revisit_protection_completed',False) is not True)
                 or getattr(bot,'_owned_revisit_reconciled',False) is not True):
             return 'WARM_REVISIT_PROTECTION_NOT_READY'
         if not s.end<=now<min(s.expires,sc.adapter.ready.effective_expiry(s,now)):
