@@ -151,3 +151,28 @@ with patch.object(EntryFeed,'warmup_observation_since',return_value=ranked), \
         actual=[f.symbol for f in intake.facts()]
         assert actual==expected, ('C11_LISTA_HISTORY_INTAKE_WRONG_ROSTER',actual,expected)
 print('C11_REVIEWED_LISTA_ONLY_REACHES_INSTALLED_HISTORY_INTAKE')
+
+stage_lista = runpy.run_path(str(ROOT.with_name('stage_lista_review.py')))['stage_candidate']
+at = END + 1
+prior_scope = raw(reviewed_from_ms=at,reviewed_until_ms=at+60000)
+stage_for_lista = f'AUTH_SHA={sha(prior_scope)!r}\nRUNTIME_SHA={R!r}\nCATALOG_SHA={C!r}\nHISTORY_PREP_ENABLED=True\n'
+official = dict(raw_trade_sha256=TRADE_PIN,archive_15m_sha256=ARCHIVE_PIN,cases=[
+    dict(open_ms=START,end_ms=END,last_trade_ms=1795447799960,rows=8728,
+         original_observed_close='0.08686',trade_close='0.08689',archive_close='0.0868900',matches=True)])
+changed, scoped, immutable = stage_lista(stage_for_lista,prior_scope,json.dumps(official).encode(),checked_at=at)
+from lista_history_review import verify_receipt
+new_scope = json.loads(scoped)
+assert helper(changed,scoped,A)
+assert verify_receipt(immutable,sha(immutable),new_scope,at)['trade_close']=='0.08689'
+assert json.loads(prior_scope)['quarantined']==['AIOTUSDT','LISTAUSDT']
+with patch.object(stage_pin,'RELEASE_PARENT_IMAGE',A,create=True), \
+     patch.object(stage_pin,'LISTA_HISTORY_REVIEW_SHA',sha(immutable),create=True):
+    assert check(scoped,at) and check(prior_scope,at)
+for wrong in ({**official,'archive_15m_sha256':'1'*64}, {**official,'cases':[]}):
+    try:
+        stage_lista(stage_for_lista,prior_scope,json.dumps(wrong).encode(),checked_at=at)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('C11_STAGE_LISTA_ACCEPTED_UNVERIFIED_ARCHIVE')
+print('C11_LISTA_CANDIDATE_STAGE_BINDS_REVIEW_WITH_LEGACY_ROLLBACK')
