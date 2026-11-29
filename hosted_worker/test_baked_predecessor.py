@@ -115,3 +115,39 @@ with patch('lista_history_review.read_bounded', side_effect=FileNotFoundError) a
     else:
         raise AssertionError('C11_MISSING_LISTA_REVIEW_ACCEPTED')
 print('C11_LISTA_EXACT_OFFICIAL_PROOF_BEFORE_STATE_ACCESS')
+
+# Pass the exact startup-derived quarantine to the actual history intake.
+# The same roster must admit LISTA with the reviewed artifact, not AIOT, and
+# may never admit below-threshold rows via the history proof.
+from decimal import Decimal
+from types import SimpleNamespace
+from current_history import CurrentHistory
+from entry_feed import EntryFeed, Ranked
+from native_candles import NativeCandles
+
+generation=7300
+close=END+900_000
+monotonic=2_000_000_000
+ranked=[
+    Ranked('LISTA/USDT:USDT','LISTAUSDT',1,Decimal('.22'),generation,'fixture',monotonic+30_000_000),
+    Ranked('AIOT/USDT:USDT','AIOTUSDT',2,Decimal('.21'),generation,'fixture',monotonic+30_000_000),
+    Ranked('LOW/USDT:USDT','LOWUSDT',3,Decimal('.19'),generation,'fixture',monotonic+30_000_000),
+]
+tape=json.dumps(receipt,sort_keys=True).encode()
+candidate=raw(schema=lista_scope['schema'],quarantined=['AIOTUSDT'],lista_review_sha=sha(tape))
+with patch('lista_history_review.read_bounded', return_value=tape):
+    quarantine=reviewed_history_quarantine(candidate, observed)
+
+def markets(_bot,_pair,symbol):
+    return {'info':dict(symbol=symbol,status='TRADING',contractType='PERPETUAL',
+        quoteAsset='USDT',marginAsset='USDT',onboardDate=600_000)}
+
+with patch.object(EntryFeed,'warmup_observation_since',return_value=ranked), \
+     patch.object(NativeCandles,'market',side_effect=markets):
+    for excluded, expected in [(('AIOTUSDT','LISTAUSDT'),[]),(quarantine,['LISTAUSDT'])]:
+        bot=SimpleNamespace(feed=EntryFeed(None,generation))
+        intake=CurrentHistory(bot,lambda:close+1_000,lambda:monotonic,excluded)
+        intake.cycle_stamp=1
+        actual=[f.symbol for f in intake.facts()]
+        assert actual==expected, ('C11_LISTA_HISTORY_INTAKE_WRONG_ROSTER',actual,expected)
+print('C11_REVIEWED_LISTA_ONLY_REACHES_INSTALLED_HISTORY_INTAKE')
