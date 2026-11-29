@@ -282,3 +282,27 @@ assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE
     'expected protective data fallback remains reachable before native owner installation',
     f'actual widths={[width for _,width in native_reads]}')
 print("C11_HELD_WIDE_FALLBACK_REMAINS_WITHOUT_INSTALLED_OWNER")
+
+# Both complete 1m routes can legitimately disagree on distribution across
+# the interior of a confirmed quarter even when their strategy 5m/15m
+# messages are identical: retain the durable original minutes, select the
+# consistent verified wide result, and do not roll back the whole quarter.
+consistent='TWOORIGINUSDT'
+cross_scope=SimpleNamespace(generation=20,symbol=consistent,end=E)
+fixed=list(span(MINUTE,E-QUARTER,E,1.))
+with_profile=list(fixed)
+with_profile[0]=replace(fixed[0],volume=.5,quote=.5)
+with_profile[1]=replace(fixed[1],volume=1.5,quote=1.5)
+wide5=tuple(replace(x,volume=5.,quote=5.) for x in terminal5)
+wide15=tuple(replace(x,volume=15.,quote=15.) for x in terminal15)
+store.record(consistent,MINUTE,fixed)
+store.record(consistent,FIVE,wide5)
+store.record(consistent,QUARTER,wide15)
+route.prepared=(proof,cross_scope,object(),((MINUTE,tuple(with_profile)),(FIVE,wide5),(QUARTER,wide15)),False)
+assert route.frame(proof)==wide15, (
+    'C11_TERMINAL_EQUIVALENT_WIDE_BLOCKED_BY_CONSTITUENT_DIFFERENCE',
+    'expected fully matching wider proof with immutable stored minutes',
+    'actual strategy frame absent')
+assert store.range(consistent,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
+assert store.range(consistent,FIVE,E-QUARTER,E,stamp)==wide5
+assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
