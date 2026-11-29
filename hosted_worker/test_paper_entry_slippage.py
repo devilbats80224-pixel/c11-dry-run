@@ -93,6 +93,36 @@ def test_short_first_book_expands_and_does_not_block_buy(clock):
     print('C11_FIRST_DEPTH_SHORT_RETRIES_LARGER_BOOK_AND_WALKS')
 
 
+def test_depth_failure_exposes_first_stage_without_guessing(clock):
+    now, until = clock.received_ms, clock.expires_ms
+    examples = (
+        ({'symbol': PAIR, 'timestamp': now-2_000, 'asks': [[1., 200.]]},
+         until, 'ENTRY_PAPER_DEPTH_STALE'),
+        ({'symbol': 'OTHER/USDT:USDT', 'timestamp': now, 'asks': [[1., 200.]]},
+         until, 'ENTRY_PAPER_DEPTH_WRONG_PAIR'),
+        ({'symbol': PAIR, 'timestamp': now, 'asks': []},
+         until, 'ENTRY_PAPER_DEPTH_INVALID_ASKS'),
+        ({'symbol': PAIR, 'timestamp': now+1, 'asks': [[1., 200.]]},
+         until, 'ENTRY_PAPER_DEPTH_CLOCK_INVALID'),
+        ({'symbol': PAIR, 'timestamp': now, 'asks': [[1., 1.]]},
+         until, 'ENTRY_PAPER_DEPTH_AVAILABLE_SIZE_SHORT'),
+        ({'symbol': PAIR, 'timestamp': now, 'asks': [[1., 200.]]},
+         now, 'ENTRY_PAPER_DEPTH_DEADLINE'),
+        (None, until, 'ENTRY_PAPER_DEPTH_INVALID_RESPONSE'),
+    )
+    for payload, deadline, expected in examples:
+        first = [None]
+        token = ORDER_FACT.set(first)
+        try:
+            with patch('time.time_ns', return_value=now*1_000_000):
+                got = paper_buy_depth_for(N(fetch_l2_order_book=lambda *_: payload), PAIR, deadline, 4.)
+        finally:
+            ORDER_FACT.reset(token)
+        assert got is None and first == [expected], (
+            'C11_PAPER_DEPTH_FAILURE_STAGE_HIDDEN', 'expected', expected, 'actual', first[0])
+    print('C11_PAPER_DEPTH_DISTINCT_NATIVE_FAILURE_STAGES')
+
+
 def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
     from json import loads
     from pathlib import Path
@@ -143,6 +173,7 @@ def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
 
 if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
+    test_depth_failure_exposes_first_stage_without_guessing(clock)
     test_short_first_book_expands_and_does_not_block_buy(clock)
     test_native_simulator_uses_one_fresh_snapshot(clock)
     test_native_normalized_ousdt_tiers_reach_paper_order_plan()
