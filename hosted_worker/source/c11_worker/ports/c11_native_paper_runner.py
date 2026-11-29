@@ -205,7 +205,12 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 or {t.pair: (t.amount, t.open_rate, t.initial_stop_loss) for t in open_trades} !=
                    {p.pair: (p.quantity, p.entry, p.initial_stop) for p in facts.incumbent}):
             return denied('ENTRY_POSITION_STATE_CHANGED')
-        if enter_tag=='c11_primary' and self.strategy.preview_primary(**features).state!='PRIMARY_SIGNAL_ONLY':
+        # A managed analyzed frame already went through this exact original
+        # strategy once. Synthetic direct runners still use their own preview.
+        primary_already_decided = (trace is not None and trace['pair'] == pair
+                                   and trace.get('primary_receipt_accepted') is True)
+        if (enter_tag == 'c11_primary' and not primary_already_decided
+                and self.strategy.preview_primary(**features).state != 'PRIMARY_SIGNAL_ONLY'):
             return denied('ENTRY_PRIMARY_RECHECK_DENIED')
         if enter_tag=='c11_nw5' and (len(open_trades)>=2 or not self.entry_journal.nw5_bound(
                 pair,facts.decision_ms,self.entry_journal.pending_nw5)):

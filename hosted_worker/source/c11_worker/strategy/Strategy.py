@@ -18,6 +18,7 @@ class C11ManagedPaper(NativeEntryAdviceMixin,C11NativePaperCandidate):
                 or not self.dp or not self.wallets):
             raise OperationalException('C11_MANAGED_DRY_BOT_START_REQUIRED')
         self.primary_inputs = context.primary_inputs
+        self.capture_primary_clock = context.capture_primary_clock
         self.partial_facts = lambda trade: context.policy.partial_facts(context, trade)
         self.partial_units = lambda trade, stake: context.policy.partial_units(context, trade, stake)
         self.hard_guard = context.hard_guard
