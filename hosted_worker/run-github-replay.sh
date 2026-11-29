@@ -225,7 +225,7 @@ import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
 frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
-code=re.compile(r'\bC11_[A-Z0-9_]{4,85}\b')
+code=re.compile(r'\b(?:C11_[A-Z0-9_]{4,85}|NO_PAPER_ORDER_TEST_BOUNDARY)\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
 errors=[(m[1],sorted(set(code.findall(row)))) for row in rows if (m:=fault.match(row))]
 if errors:
@@ -262,6 +262,10 @@ if errors:
     for row in rows:
         if numbers.fullmatch(row):
             print(row)
+    evidence=[(kind, codes) for kind,codes in errors[:-1] if codes]
+    if evidence:
+        inner, reasons_inner=evidence[-1]
+        print('prior bounded fixture error: '+inner+'; '+', '.join(reasons_inner))
     print('first failing fixture site: '+(sites[-1] if sites else 'unknown')+'; '+name+'; '+(', '.join(reasons) if reasons else 'no allowlisted code'))
 else:
     print('no exception signature; last confirmed stage: immutable image and fixture loaded')

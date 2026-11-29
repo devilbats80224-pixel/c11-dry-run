@@ -454,8 +454,7 @@ class PaperBot(C11PaperRecoveryRunner):
                 or not valid_generation
                 or clock is None or plan is None or (clock.pair,clock.end_ms) != (pair,plan.decision_ms)
                 or held is None or held['pair'] != pair or held['rate'] != rate
-                or held['depth'].market_cost(plan.quantity) is None
-                or time.time_ns()//1_000_000 >= held['depth'].expires_ms):
+                or time.time_ns()//1_000_000 >= held['expires_ms']):
             return rate, 0., leverage
         return rate, stake, leverage
 

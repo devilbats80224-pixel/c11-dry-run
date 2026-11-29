@@ -1,15 +1,20 @@
 """A dry-run-only Binance adapter with an atomic local cancel observation."""
 from contextlib import contextmanager
 from copy import deepcopy
+from math import isfinite
 import time
 
-from freqtrade.exceptions import OperationalException
+from freqtrade.exceptions import DDosProtection, OperationalException, TemporaryError
 from freqtrade.exchange.binance import Binance
 from freqtrade.persistence import Order
 
 
 class PaperEntryQuoteRefused(OperationalException):
     """This adapter did not enter native order creation."""
+
+
+class PaperExecutionUnavailable(OperationalException):
+    """The original local executor never obtained a book or produced an order."""
 
 
 class C11PaperExchange(Binance):
@@ -33,7 +38,22 @@ class C11PaperExchange(Binance):
         if (self._config.get('dry_run') is not True or type(depth) is not PaperBuyDepth or depth.pair != pair
                 or getattr(self, '_observed_paper_buy', None) is not None):
             raise PaperEntryQuoteRefused('C11_PAPER_BUY_SCOPE_UNAVAILABLE')
-        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth, started=False, filling=False, witness=witness)
+        state = dict(pair=pair, quantity=quantity, rate=rate, depth=depth,
+                     expires_ms=depth.expires_ms, started=False, filling=False, witness=witness)
+        self._observed_paper_buy = state
+        try:
+            yield state
+        finally:
+            self._observed_paper_buy = None
+
+    @contextmanager
+    def native_paper_buy(self, pair, quantity, rate, decision_ms, expires_ms, *, witness):
+        if (self._config.get('dry_run') is not True or decision_ms >= expires_ms
+                or getattr(self, '_observed_paper_buy', None) is not None):
+            raise PaperEntryQuoteRefused('C11_PAPER_BUY_SCOPE_UNAVAILABLE')
+        state = dict(pair=pair, quantity=quantity, rate=rate, depth=None,
+                     decision_ms=decision_ms, expires_ms=expires_ms, observed_ask=0.,
+                     started=False, filling=False, completed=False, witness=witness)
         self._observed_paper_buy = state
         try:
             yield state
@@ -46,12 +66,14 @@ class C11PaperExchange(Binance):
         if state is not None:
             depth = state['depth']
             now = time.time_ns() // 1_000_000
+            valid_clock = (state['decision_ms'] <= now < state['expires_ms'] if depth is None else
+                           depth.received_ms <= now < depth.expires_ms)
             if (self._config.get('dry_run') is not True or state['started']
                     or pair != state['pair'] or side != 'buy' or ordertype != 'market'
                     or reduceOnly or not initial_order or leverage != 5
-                    or not depth.received_ms <= now < depth.expires_ms
+                    or not valid_clock
                     or self.amount_to_contract_precision(pair, amount) != state['quantity']
-                    or depth.market_cost(state['quantity']) is None
+                    or (depth is not None and depth.market_cost(state['quantity']) is None)
                     or rate != state['rate'] or self.price_to_precision(pair, rate) != state['rate']):
                 raise PaperEntryQuoteRefused('C11_PAPER_BUY_SNAPSHOT_EXPIRED_OR_INVALID')
             amount = state['quantity']
@@ -61,6 +83,7 @@ class C11PaperExchange(Binance):
                                        rate=rate, leverage=leverage, time_in_force=time_in_force,
                                        reduceOnly=reduceOnly, initial_order=initial_order)
             if state is not None and state['witness'] is not None:
+                state['completed'] = True
                 # Freqtrade has not yet persisted the Trade/Order. Save the
                 # exact native ID, never search by a coincident timestamp.
                 state['witness'](order)
@@ -85,7 +108,23 @@ class C11PaperExchange(Binance):
             # Pin all available offers from the actual observed market depth.
             # Native Freqtrade walks multiple levels and persists its average.
             depth = state['depth']
-            return {'asks': [list(level) for level in depth.asks], 'bids': []}
+            if depth is not None:
+                return {'asks': [list(level) for level in depth.asks], 'bids': []}
+            try:
+                observed = super().fetch_l2_order_book(pair, limit)
+            except (DDosProtection, TemporaryError) as exc:
+                raise PaperExecutionUnavailable('C11_NATIVE_PAPER_DEPTH_TRANSPORT') from exc
+            # Remove no rows and impose no local clock, spread or quantity
+            # threshold. Validate the native response shape and record only
+            # the first actual quote, not a price used to make the decision.
+            if (not isinstance(observed, dict) or observed.get('symbol') != pair
+                    or not isinstance(observed.get('asks'), (list, tuple)) or not observed['asks']
+                    or any(not isinstance(row, (list, tuple)) or len(row) < 2
+                           or any(type(v) not in (int, float) or not isfinite(v) or v <= 0
+                                  for v in row[:2]) for row in observed['asks'])):
+                raise PaperExecutionUnavailable('C11_NATIVE_PAPER_DEPTH_RESPONSE')
+            state['observed_ask'] = observed['asks'][0][0]
+            return observed
         return super().fetch_l2_order_book(pair, limit)
 
     def fetch_dry_run_order(self, order_id):
