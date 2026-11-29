@@ -260,3 +260,16 @@ assert revision is not None and revision.old.last_E==finished and revision.old.h
     'expected verified late readback to advance bookkeeping without simulating a past order')
 assert not revision.queue() and revision.old.hard_stop==held.old.hard_stop and revision.blocked is None, (
     'C11_HELD_LATE_CONTEXT_QUEUED_EXPIRED_EXIT',revision.queue())
+
+# A timely copy of the same context still produces the original early2
+# order decision. Nothing here erases a valid pending action.
+timely=CausalBars(':memory:')
+timely.record(history_symbol,MINUTE,
+              (replace(late_context,received_ms=opened+MINUTE),
+               *ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now)))
+for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+    timely.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+probe.policy.bars=timely
+on_time=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000)
+assert on_time is not None and on_time.early2_pending and on_time.queue()=='EARLY2_QUOTE_BREAK_NEXT_OPEN'
+print('C11_LATE_CONTEXT_ADVANCES_WITHOUT_REPLAYING_EXPIRED_EARLY2')
