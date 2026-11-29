@@ -211,7 +211,10 @@ class NativeHoldingEvidence:
         if row.received_ms>deadline:
             return None
         store=bot.policy.bars
-        feature=bot.policy.facts.features.read(bot,trade.pair,E,allow_fetch=False)
+        features=bot.policy.facts.features
+        original=getattr(features,'read_original_clock',None)
+        feature=(original(bot,trade.pair,E,deadline) if callable(original)
+                 else features.read(bot,trade.pair,E,allow_fetch=False))
         if feature is not None and feature['observed_at_ms']>deadline:
             feature=None
         finish=E//HOUR*HOUR
