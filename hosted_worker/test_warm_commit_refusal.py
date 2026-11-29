@@ -306,3 +306,104 @@ assert route.frame(proof)==wide15, (
 assert store.range(consistent,MINUTE,E-QUARTER,E,stamp)==tuple(fixed)
 assert store.range(consistent,FIVE,E-QUARTER,E,stamp)==wide5
 assert store.range(consistent,QUARTER,E-QUARTER,E,stamp)==wide15
+
+# The previous exact holding might be stuck on a missing closed context
+# minute. A later validated public backfill can describe that historical
+# decision, but must not create the old next-open exit now.
+from causal_exit_basis import Holding, NativeHoldingEvidence
+from dataclasses import replace
+from causal_bars import HOUR
+
+finished=E
+opened=finished-30*MINUTE
+late_now=finished+3*MINUTE
+history_symbol='LATEHELDUSDT'
+history_pair='LATEHELD/USDT:USDT'
+old=Holding.start(opened,100.,94.)
+held=replace(old,old=replace(old.old,last_E=finished-MINUTE),
+             atr=replace(old.atr,last_E=finished-MINUTE))
+late_context=ClosedBar(opened,late_now,100.,100.,100.,100.,1.,100.)
+settlement=ClosedBar(finished-MINUTE,finished+1_000,98.,98.,98.,98.,1.,98.)
+ctx=CausalBars(':memory:')
+ctx.record(history_symbol,MINUTE,
+           (late_context,*span(MINUTE,opened+MINUTE,finished-MINUTE,100.),settlement))
+ctx.record(history_symbol,FIVE,
+           tuple(ClosedBar(at,at+FIVE+1000,100.,100.,98.,100.,1.,100.)
+                 for at in range(opened,finished,FIVE)))
+hours_end=finished//HOUR*HOUR
+ctx.record(history_symbol,HOUR,
+           tuple(ClosedBar(at,at+HOUR,100.,100.,98.,100.,1.,100.)
+                 for at in range(hours_end-2*HOUR,hours_end,HOUR)))
+facts=dict(known=True,observed_at_ms=finished+1_000,loss_atr15=.10,guard_atr5=.10,
+           guard_multiplier=2.,signed_er=.20,previous_signed_er=.20,
+           source_at15=finished,source_at5=finished,source_at_er=finished)
+probe=SimpleNamespace(policy=SimpleNamespace(bars=ctx,
+    facts=SimpleNamespace(features=SimpleNamespace(read=lambda *_a,**_kw:facts))))
+trade=SimpleNamespace(pair=history_pair,open_rate=100.)
+reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+assert not ctx.range(history_symbol,MINUTE,opened,finished,finished+MINUTE-1)
+assert len(ctx.range(history_symbol,MINUTE,opened,finished,late_now))==30
+assert reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000) is None
+revision=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,late_now)
+assert revision is not None and revision.old.last_E==finished and revision.old.held, (
+    'C11_HELD_MISSING_HISTORICAL_CONTEXT_STALLS_CONTINUATION',
+    'expected verified late readback to advance bookkeeping without simulating a past order')
+assert not revision.queue() and revision.old.hard_stop==held.old.hard_stop and revision.blocked is None, (
+    'C11_HELD_LATE_CONTEXT_QUEUED_EXPIRED_EXIT',revision.queue())
+
+# A timely copy of the same context still produces the original early2
+# order decision. Nothing here erases a valid pending action.
+timely=CausalBars(':memory:')
+timely.record(history_symbol,MINUTE,
+              (replace(late_context,received_ms=opened+MINUTE),
+               *ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now)))
+for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+    timely.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+probe.policy.bars=timely
+on_time=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000)
+assert on_time is not None and on_time.early2_pending and on_time.queue()=='EARLY2_QUOTE_BREAK_NEXT_OPEN'
+print('C11_LATE_CONTEXT_ADVANCES_WITHOUT_REPLAYING_EXPIRED_EARLY2')
+
+# Actual incumbent read path must request exactly the missing historical
+# candle, not fetch an entire listing or write a simulated trade.
+from hashlib import sha256
+import json
+from unittest.mock import patch
+from c11_native_rules import archived_buffered_liquidation
+fresh=CausalBars(':memory:')
+fresh.record(history_symbol,MINUTE,ctx.range(history_symbol,MINUTE,opened+MINUTE,finished,late_now))
+fresh.record(history_symbol,MINUTE,
+             tuple(ClosedBar(t,t+MINUTE+1000,98.,98.,98.,98.,1.,98.)
+                   for t in range(finished,late_now,MINUTE)))
+for width,lo,hi in ((FIVE,opened,finished),(HOUR,hours_end-2*HOUR,hours_end)):
+    fresh.record(history_symbol,width,ctx.range(history_symbol,width,lo,hi,late_now))
+meta={'tick':.001}
+tiers=({'minNotional':0,'maintAmt':0.,'maintenanceMarginRate':.005},)
+buffer=archived_buffered_liquidation(SimpleNamespace(price=100.,meta=meta,tiers=tiers),10.,200.)
+owned_order=SimpleNamespace(order_id='synthetic_dry_run_buy',ft_order_side='buy')
+owned_trade=SimpleNamespace(id=1,pair=history_pair,open_rate=100.,initial_stop_loss=94.,orders=[owned_order])
+key=sha256(json.dumps([1,history_pair,owned_order.order_id,opened,10.,100.,94.,buffer,.001,None],allow_nan=False).encode()).hexdigest()
+with fresh.db:
+    fresh.db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+    fresh.db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(1,key,held.pack()))
+requests_made=[]
+clock_now=late_now+2_000
+def fetch_exact(_bot,sym,width,start,end,limit,**kw):
+    requests_made.append((sym,width,start,end,limit,kw))
+    assert (sym,width,start,end,limit)==(history_symbol,MINUTE,opened,opened+MINUTE,1)
+    fresh.record(sym,width,(replace(late_context,received_ms=clock_now),))
+probe.policy.bars=fresh
+probe.policy.candles=SimpleNamespace(query=fetch_exact)
+probe.policy.facts.campaign_entry=lambda _: (opened,10.)
+probe.policy.facts.risk_replay_start=lambda *_:opened
+probe.policy.facts.market_meta=lambda *_:(meta,tiers)
+probe.exchange=SimpleNamespace(markets={history_pair:{'id':history_symbol}})
+probe.entry_journal=SimpleNamespace(confirmed_holding=lambda *_:True,supplement_episode=lambda _:None)
+probe.config={'dry_run':True}
+probe.native_paper_exchange=lambda:True
+with patch('causal_exit_basis.wall_ms',return_value=clock_now):
+    result=reader.read(probe,owned_trade,late_now)
+assert requests_made==[(history_symbol,MINUTE,opened,opened+MINUTE,1,{'contiguous':True})], (
+    'C11_INCUMBENT_MISSING_CONTEXT_NOT_AUTOMATICALLY_REQUESTED',requests_made)
+assert result is not None and result.state.old.held and not result.state.queue()
+assert fresh.range(history_symbol,MINUTE,opened,opened+MINUTE,clock_now)[0].received_ms==clock_now
