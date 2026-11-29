@@ -183,7 +183,11 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                         durable_interruption(policy,pair,end)
                     assert incumbent is not None
                     incumbent_id=incumbent.id
+                    from freqtrade.persistence import PairLocks
                     with patch.dict(bot.config,{'max_open_trades':3}), \
+                            patch.object(bot,'create_trade',wraps=bot.create_trade) as create_spy, \
+                            patch.object(bot.strategy,'get_entry_signal',wraps=bot.strategy.get_entry_signal) as signal_spy, \
+                            patch.object(bot,'execute_entry',wraps=bot.execute_entry) as execute_spy, \
                             patch('native_worker.ordered_entry_pairs',return_value=[pair]), \
                             patch.object(bot,'enter_nw5',return_value=0), \
                             patch.object(bot.archived_routes,'supplement',return_value=0):
@@ -191,7 +195,12 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                         slots=bot.get_free_open_trades()
                         assert slots==2, ('C11_LIFECYCLE_AVAILABLE_SLOTS',slots)
                         entered=bot.enter_positions(slots)
-                        assert entered==1, ('C11_LIFECYCLE_MANAGED_FILL_DID_NOT_COMPLETE',entered)
+                        if entered!=1:
+                            print('C11_LIFECYCLE_MANAGED_COUNTS',slots,entered,
+                                  int(PairLocks.is_global_lock(side='*')),
+                                  create_spy.call_count,signal_spy.call_count,execute_spy.call_count,
+                                  len(requested),len(before_native_create),flush=True)
+                            raise AssertionError('C11_LIFECYCLE_MANAGED_FILL_DID_NOT_COMPLETE')
                     still_open=[t for t in Trade.get_open_trades() if t.id==incumbent_id]
                     assert len(still_open)==1 and still_open[0].stop_loss==.94
                     assert len([t for t in Trade.get_open_trades() if t.pair==pair])==1

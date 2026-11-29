@@ -239,6 +239,9 @@ if errors:
     depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
     if depth:
         print(depth[-1])
+    managed=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_MANAGED_COUNTS(?: [0-9]{1,4}){8}',row)]
+    if managed:
+        print('occupied entry: slots, created, global-lock, create calls, signal calls, execute calls, depth reads, market calls: '+managed[-1])
     race=[row for row in rows if re.fullmatch(r'C11_RENEWAL_RACE_COUNTS [0-9]+ [0-9]+ [0-9]+',row)]
     if race:
         print('renewal (expected old crossing=1, completed native read=1, verdicts=2): '+race[-1])
