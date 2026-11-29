@@ -239,16 +239,25 @@ class CampaignJournal(EntryJournal):
                               (trade.id,)).fetchone()
         if row is None or row[0]!=trade.pair or row[2]!=trade.exit_reason or row[2] not in EXIT_REASONS:
             return None
-        pair,clock,reason,quantity,price,reference = row
-        matched = [o for o in sells if o.order_id==reference and o.safe_filled==quantity and o.average==price]
+        pair,clock,reason,quantity,_reference_rate,reference = row
+        # The reservation rate is not the native market fill price. Settle
+        # only the exact local native terminal order and its recorded average.
+        matched = [o for o in sells if o.order_id==reference and o.ft_pair==pair
+                   and o.ft_order_side=='sell' and o.ft_is_open is False and o.status=='closed'
+                   and o.safe_filled==quantity and type(o.average) in (int,float)
+                   and math.isfinite(o.average) and o.average>0]
         if len(matched)!=1:
             return None
-        stamp = matched[0].order_filled_utc
-        if stamp is None or not clock <= int(stamp.timestamp()*1000) < clock+60000:
+        native = matched[0]
+        created, filled = native.order_date_utc, native.order_filled_utc
+        if created is None or filled is None:
             return None
-        # Archive slot clock is the end-label of the bar whose open/intrabar
-        # action just settled. Native real time and this logical label differ.
-        return clock+60000,reason
+        created_ms, filled_ms = (int(value.timestamp()*1000) for value in (created,filled))
+        if not clock <= created_ms < clock+MINUTE or filled_ms < created_ms:
+            return None
+        # A dispatch must still be assigned to the original active minute.
+        # An exact native fill arriving later cannot retroactively free a slot.
+        return (filled_ms//MINUTE+1)*MINUTE,reason
 
     def owns(self, trade):
         rows = self.db.execute(
