@@ -176,7 +176,7 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
     from pathlib import Path
     from freqtrade.exchange import Exchange
     from freqtrade.persistence import Trade
-    from c11_native_rules import EntryFacts, archived_buffered_liquidation
+    from c11_native_rules import EntryFacts, archived_buffered_liquidation, ceil_tick
     from c11_native_paper_runner import C11NativePaperRunner, C11PreAmountOfflineRunnerV1
 
     pair, symbol, end = 'O/USDT:USDT', 'OUSDT', 1795894200000
@@ -199,14 +199,12 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
         ex._contracts_to_amount = lambda _p, q: q
         ex.add_dry_order_fee = lambda _p, order, _mode: {
             **order, 'fee': {'cost': order['cost']*.0005, 'currency': 'USDT', 'rate': .0005}}
-        fetch = ex.fetch_l2_order_book
-        def quote(requested, limit):
-            if getattr(ex, '_observed_paper_buy', None):
-                return fetch(requested, limit)
+        requests = []
+        def quote(_ex, requested, limit):
+            requests.append((requested, limit))
             if case == 'short_visible_depth':
-                return {'symbol': pair, 'timestamp': timeline, 'asks': [[.929, 1.]]}
+                return {'symbol': pair, 'timestamp': timeline+83, 'asks': [[.929, 1.]], 'bids': [[.928, 10.]]}
             return None
-        ex.fetch_l2_order_book = quote
         bot = object.__new__(C11NativePaperRunner)
         bot.config = {'dry_run': True, 'stake_currency': 'USDT'}
         bot.exchange = ex
@@ -217,18 +215,20 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
             state='NO_PRIMARY_SIGNAL' if case == 'no_strategy_signal' else 'PRIMARY_SIGNAL_ONLY'))
         bot.buffered_liquidation = archived_buffered_liquidation
         fills = []
-        reserve = []
+        reserve, sent, receipts = [], [], []
         bot.slots = N(allow=lambda *_: case != 'no_risk_capacity', enter=lambda *_: None)
         bot.entry_journal = N(reserve=lambda *_: reserve.append(1) or True,
-                              prepare_paper_buy=lambda *args: None,
-                              acknowledge_paper_buy=lambda *_: None)
+                              prepare_paper_buy=lambda *args, **kw: receipts.append((args, kw)),
+                              acknowledge_paper_buy=lambda *_: None,
+                              release_unsent_paper_buy=lambda *_: reserve.pop())
 
         def native_entry(self, *_a, **_kw):
             plan = self.strategy.entry_plan
+            sent.append((pair, plan.price))
             order = ex.create_order(pair=pair, ordertype='market', side='buy',
                                     amount=plan.quantity, rate=plan.price, leverage=5)
             assert order['status'] == 'closed' and order['filled'] == plan.quantity and order['remaining'] == 0
-            fills.append(N(pair=pair, amount=plan.quantity, stop_loss=plan.stop,
+            fills.append(N(pair=pair, amount=plan.quantity, stop_loss=ceil_tick(order['average']*.94, meta['tick']),
                            orders=[order], open_rate=order['average']))
             return True
 
@@ -238,14 +238,21 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
         try:
             with patch('time.time_ns', return_value=timeline*1_000_000), \
                     patch.object(Trade, 'get_open_trades', side_effect=lambda: list(fills)), \
+                    patch.object(Exchange, 'fetch_l2_order_book', quote), \
                     patch.object(C11PreAmountOfflineRunnerV1, 'execute_entry', native_entry):
                 result = bot.execute_entry(pair, 10., enter_tag='c11_primary')
         finally:
             ADMISSION.reset(token)
-        expected = case in ('short_visible_depth', 'no_depth')
-        assert (result, len(fills), len(reserve)) == (expected, int(expected), int(expected)), (
+        expected = case == 'short_visible_depth'
+        expected_sent = case in ('short_visible_depth','no_depth')
+        assert (result, len(fills), len(reserve), len(sent), len(requests)) == (
+            expected, int(expected), int(expected), int(expected_sent), int(expected_sent)), (
             'C11_NATIVE_DRY_RUN_RECEIVE_ONLY_ORDER_VETO', 'case', case,
-            'expected', (expected, int(expected)), 'actual', (result, len(fills)))
+            'expected', (expected, int(expected_sent)), 'actual', (result, len(sent)))
+        if expected:
+            assert sent == [(pair, mark)] and requests == [(pair,20)]
+            assert len(receipts) == 1 and receipts[0][0][4]['average'] == .929
+            assert fills[0].open_rate == .929
     print('C11_NATIVE_DRY_RUN_ALLOWED_ENTRY_NO_BOOK_RECEPTION_VETO')
 
 
