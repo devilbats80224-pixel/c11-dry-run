@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import os
 import sqlite3
 from unittest.mock import patch
@@ -43,11 +44,13 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     """Continue an acquired/committed Worker close through one genuine simulated fill."""
     from freqtrade.enums import CandleType
     from freqtrade.exchange import Exchange
-    from freqtrade.persistence import Trade
+    from freqtrade.persistence import Order, Trade
+    from c11_native_rules import PositionFacts
     from freqtrade.freqtradebot import FreqtradeBot
     import freqtrade.freqtradebot as ft_mod
 
     bot = worker.freqtrade
+    restart=os.environ.get('C11_CI_DURABLE_FILL_RESTART','no')
     assert isinstance(bot, FreqtradeBot) and bot.native_paper_exchange()
     assert not Trade.get_trades().all(), 'C11_LIFECYCLE_MUST_START_WITH_EMPTY_PAPER_LEDGER'
     initial_clock=clock[0]
@@ -142,6 +145,45 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             assert bot.create_trade(pair) is False, 'C11_LIFECYCLE_STALE_BOOK_ACCEPTED'
         assert not Trade.get_trades().all()
 
+        # Use a real position in the disposable SQLite ledger. Only in the
+        # ordinary replay: the separate interruption fixture requires a flat
+        # account so the recovered fill is unambiguous.
+        incumbent=None
+        if restart=='no':
+            other='FIXTUREHELD/USDT:USDT'
+            origin=end-15*MINUTE
+            opened=datetime.fromtimestamp((origin+1_000)/1000,timezone.utc)
+            ref='dry_run_buy_FIXTUREHELD_hold_test'
+            incumbent=Trade(exchange='binance',pair=other,
+                base_currency='FIXTUREHELD',stake_currency='USDT',is_open=True,is_short=False,
+                amount=10.,stake_amount=2.,open_rate=1.,fee_open=.0005,
+                fee_close=.0005,open_date=opened,stop_loss=.94,initial_stop_loss=.94,
+                leverage=5.,funding_fees=0.,enter_tag='c11_primary')
+            incumbent.orders.append(Order(ft_order_side='buy',ft_pair=other,
+                ft_is_open=False,ft_amount=10.,ft_price=1.,order_id=ref,status='closed',
+                symbol=other,side='buy',order_type='market',price=1.,average=1.,
+                amount=10.,filled=10.,remaining=0.,cost=10.,order_date=opened,order_filled_date=opened))
+            Trade.session.add(incumbent)
+            Trade.commit()
+            with policy.slots.db:
+                policy.slots.db.execute("INSERT INTO intents VALUES ('entry',?,?,?,?)",
+                                        (other,origin,10.,ref))
+                policy.slots.db.execute('INSERT INTO c11_slot_claim VALUES (?,?,?,?,NULL,NULL,NULL)',
+                                        (other,origin,'FIXTUREHELDUSDT',0))
+                policy.slots.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
+                                        (other,origin,ref,.999,1.,1.,origin+1_000))
+            assert policy.reconcile_restart(bot) and policy.slots.owns(incumbent), (
+                'C11_LIFECYCLE_SYNTHETIC_INCUMBENT_IS_NOT_NATIVE_OWNED')
+            original_position=policy.facts.position_state
+            def position_input(real_bot,trade,decision):
+                if trade.id==incumbent.id and trade.pair==other and decision==end:
+                    assert policy.facts.campaign_entry(trade)==(origin,10.)
+                    # This case supplies incumbent mark/floors at the risk
+                    # data boundary; real sizing, ownership and order remain.
+                    return PositionFacts(other,10.,1.,1.02,.94,0.,0.,False,0.)
+                return original_position(real_bot,trade,decision)
+            overrides.enter_context(patch.object(policy.facts,'position_state',side_effect=position_input))
+
         requested=[]
         before_native_create=[]
         def depth_receipt(request_pair, limit):
@@ -158,7 +200,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             activate_fill[0]=True
             try:
                 try:
-                    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes':
+                    if restart=='yes':
                         with patch.object(bot.entry_journal,'acknowledge_paper_buy',
                                           side_effect=SimulatedInterruption):
                             try:
@@ -168,7 +210,39 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
                             else:
                                 raise AssertionError('C11_CRASH_DID_NOT_REACH_ACK_BOUNDARY')
                         durable_interruption(policy,pair,end)
-                    assert bot.create_trade(pair), 'C11_LIFECYCLE_NATIVE_FILL_DID_NOT_COMPLETE'
+                    if restart=='clean':
+                        assert bot.create_trade(pair), 'C11_CLEAN_HANDOFF_INITIAL_FILL_FAILED'
+                        held,=Trade.get_open_trades()
+                        order,=held.orders
+                        assert policy.slots.owns(held) and policy.slots.paper_buy_receipt(pair,end,order.order_id)
+                        assert not order.ft_is_open
+                        proof=[held.id,held.pair,held.amount,held.open_rate,held.initial_stop_loss,order.order_id]
+                        Path('/c11-paper/clean-handoff-fixture.json').write_text(json.dumps(proof))
+                        print('C11_CLEAN_HANDOFF_OLD_WORKER_DURABLE_POSITION',flush=True)
+                        return
+                    assert incumbent is not None
+                    incumbent_id=incumbent.id
+                    from freqtrade.persistence import PairLocks
+                    with patch.dict(bot.config,{'max_open_trades':3}), \
+                            patch.object(bot,'create_trade',wraps=bot.create_trade) as create_spy, \
+                            patch.object(bot.strategy,'get_entry_signal',wraps=bot.strategy.get_entry_signal) as signal_spy, \
+                            patch.object(bot,'execute_entry',wraps=bot.execute_entry) as execute_spy, \
+                            patch('native_worker.ordered_entry_pairs',return_value=[pair]), \
+                            patch.object(bot,'enter_nw5',return_value=0), \
+                            patch.object(bot.archived_routes,'supplement',return_value=0):
+                        assert Trade.get_open_trade_count()==1
+                        slots=bot.get_free_open_trades()
+                        assert slots==2, ('C11_LIFECYCLE_AVAILABLE_SLOTS',slots)
+                        entered=bot.enter_positions(slots)
+                        if entered!=1:
+                            print('C11_LIFECYCLE_MANAGED_COUNTS',slots,entered,
+                                  int(PairLocks.is_global_lock(side='*')),
+                                  create_spy.call_count,signal_spy.call_count,execute_spy.call_count,
+                                  len(requested),len(before_native_create),flush=True)
+                            raise AssertionError('C11_LIFECYCLE_MANAGED_FILL_DID_NOT_COMPLETE')
+                    still_open=[t for t in Trade.get_open_trades() if t.id==incumbent_id]
+                    assert len(still_open)==1 and still_open[0].stop_loss==.94
+                    assert len([t for t in Trade.get_open_trades() if t.pair==pair])==1
                 except KeyError as exc:
                     # This isolated fixture has no user records or secrets.
                     # Publish only the source/line of a missing metadata key.
@@ -187,7 +261,7 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         assert len(before_native_create)==1 and before_native_create[0]==(20,50), (
             'C11_LIFECYCLE_UNEXPECTED_DEPTH_FETCH',before_native_create)
         print('C11_LIFECYCLE_DEPTH_COUNTS',*before_native_create[0],len(requested),flush=True)
-        trade,=Trade.get_open_trades()
+        trade,=(t for t in Trade.get_open_trades() if t.pair==pair)
         assert trade.open_rate > ask > price, ('C11_PAPER_MARKET_ORDER_DID_NOT_WALK_LEVELS',trade.open_rate,ask,price)
         assert not bot.create_trade(pair), 'C11_LIFECYCLE_DUPLICATE_NATIVE_BUY'
         campaign=policy.facts.campaign_entry(trade)
@@ -247,4 +321,5 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             pair=pair,symbol=symbol,end=end,actual_wire=initial_wire,
             committed={(symbol,end)},callbacks=native_callbacks,analyzed=analyzed,risk=event)
         assert policy.slots.paper_buy_receipt(pair,end,trade.orders[0].order_id)[:3]==(price,ask,trade.open_rate)
+    print('C11_PACKAGED_OCCUPIED_WITH_ROOM_ORIGINAL_ENTRY_PERSISTS_BUY')
     print('C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK')

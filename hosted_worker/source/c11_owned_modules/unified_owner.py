@@ -312,6 +312,30 @@ class UnifiedScheduler:
             self.plan.remember_original_warm_offer(provisional)
         return provisional
 
+    def advise_managed_after_protection(self,bot):
+        self._owner()
+        if (bot is not self.worker.freqtrade or bot.config.get('dry_run') is not True
+                or not bot.native_paper_exchange()
+                or getattr(bot,'_owned_revisit_protection_completed',False) is not True
+                or getattr(bot,'_owned_revisit_reconciled',False) is not True):
+            return 0
+        end,rows=self.plan.entries()
+        offered=0
+        for row in rows:
+            now=self.wall()
+            if (not end<=now<end+900_000
+                    or self.commit_and_decide.remaining()<=self.adapter.ready.latency_budget):
+                break
+            if ((row.pair,end) in self.warm.claimed or not bot.observed_ranked(row)
+                    or not (self.has_visible_warm_minute(row.pair,end)
+                            or self.warm.readiness_at(row,end,now) is not None)):
+                continue
+            # Read/advise only. Native Freqtrade's entry phase independently
+            # owns capacity, pair locks, protection, funds and order creation.
+            bot.strategy.analyze_pair(row.pair)
+            offered+=1
+        return offered
+
     def has_visible_warm_minute(self,pair,end):
         # Freqtrade's same-close cache is no evidence that the native warm
         # path used our validated reply. Only an exact current owner receipt

@@ -63,7 +63,7 @@ assert Path(C11PaperExchange.__init__.__code__.co_filename).is_relative_to('/opt
 assert pins.OWNED_SCHEDULER_FACTORY is pins.OWNED_SCHEDULER_EXPECTED_SEAL is None
 assert not any(Path(p).exists() for p in ('/oi20-provider-secret','/oi20-docker-publication','/run/openmarket-credential'))
 if os.environ.get('C11_CI_PAPER_CRASH_PHASE')=='recover':
-    assert os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes' and paper_lifecycle_case
+    assert os.environ.get('C11_CI_DURABLE_FILL_RESTART') in ('yes','clean') and paper_lifecycle_case
     assert Path(__file__).resolve()==Path('/proof/warm_acceptance.py') and (ROOT/'trades.c11.paper.sqlite').is_file(), (
         'C11_CRASH_EXPECTED_DISPOSABLE_LEDGER_MISSING')
 else:
@@ -1189,12 +1189,15 @@ def recover_paper_after_process_exit(outer):
     ledger=ROOT/'trades.c11.paper.sqlite'
     policy=build_policy(ROOT)
     assert not policy.slots.recover_exact_paper_buy([]), 'C11_CRASH_RECOVERED_WITHOUT_DURABLE_FILL'
-    stage=TemporaryDirectory(prefix='paper-negative-')
-    negative_path=Path(stage.name)/'intents.sqlite'
-    with sqlite3.connect(negative_path) as copy:
-        policy.slots.db.backup(copy)
-        assert copy.execute("UPDATE c11_paper_buy_precommit SET reference='dry_run_buy_unrelated'").rowcount==1
-    negative=CampaignJournal(negative_path)
+    clean=os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='clean'
+    before=json.loads((ROOT/'clean-handoff-fixture.json').read_text()) if clean else None
+    if not clean:
+        stage=TemporaryDirectory(prefix='paper-negative-')
+        negative_path=Path(stage.name)/'intents.sqlite'
+        with sqlite3.connect(negative_path) as copy:
+            policy.slots.db.backup(copy)
+            assert copy.execute("UPDATE c11_paper_buy_precommit SET reference='dry_run_buy_unrelated'").rowcount==1
+        negative=CampaignJournal(negative_path)
     count=lambda side: Trade.session.query(Order).filter_by(ft_order_side=side).count()
     clock[0]=E+90_000
 
@@ -1217,10 +1220,18 @@ def recover_paper_after_process_exit(outer):
             bot=w.freqtrade
             trade,=Trade.get_open_trades()
             assert bot.native_paper_exchange() and trade.pair==PAIR and count('buy')==1
-            assert not negative.reconcile([trade]) and not negative.owns(trade), (
-                'C11_CRASH_MISMATCHED_REFERENCE_RECOVERED')
-            negative.db.close()
-            stage.cleanup()
+            if clean:
+                order,=trade.orders
+                assert [trade.id,trade.pair,trade.amount,trade.open_rate,
+                        trade.initial_stop_loss,order.order_id]==before, (
+                        'C11_CLEAN_HANDOFF_POSITION_OR_STOP_CHANGED')
+                assert not order.ft_is_open
+                print('C11_CLEAN_HANDOFF_FRESH_WORKER_SAME_TRADE_AND_STOP',flush=True)
+            else:
+                assert not negative.reconcile([trade]) and not negative.owns(trade), (
+                    'C11_CRASH_MISMATCHED_REFERENCE_RECOVERED')
+                negative.db.close()
+                stage.cleanup()
             assert bot.entry_journal.ready and bot.entry_journal.owns(trade), (
                 'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED')
             receipt=bot.entry_journal.paper_buy_receipt(PAIR,E,trade.orders[0].order_id)
@@ -1259,17 +1270,20 @@ def recover_paper_after_process_exit(outer):
             assert policy.reconcile_restart(bot)
             print('C11_PACKAGED_REOPENED_DURABLE_FILL_STOP_REACHES_NATIVE_TRANSPORT',flush=True)
             print('C11_PACKAGED_FRESH_PROCESS_EXACT_PROTECTIVE_SELL_PERSISTED',flush=True)
+            if clean:
+                print('C11_CLEAN_HANDOFF_SAME_POSITION_PROTECTIVE_SELL_PERSISTED',flush=True)
         finally:
             w.exit()
 
 
 if __name__=='__main__':
     crash_phase=os.environ.get('C11_CI_PAPER_CRASH_PHASE')
-    if os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='yes' and crash_phase is None:
+    restart=os.environ.get('C11_CI_DURABLE_FILL_RESTART','no')
+    if restart in ('yes','clean') and crash_phase is None:
         import subprocess
         argv=[sys.executable,'-B',__file__]
         first=subprocess.run(argv,env={**os.environ,'C11_CI_PAPER_CRASH_PHASE':'fill'})
-        assert first.returncode==97, 'C11_CRASH_PHASE_DID_NOT_EXIT_AFTER_DURABLE_FILL'
+        assert first.returncode==(0 if restart=='clean' else 97), 'C11_RESTART_FIRST_PHASE_NOT_COMPLETE'
         second=subprocess.run(argv,env={**os.environ,'C11_CI_PAPER_CRASH_PHASE':'recover'})
         sys.exit(second.returncode)
     import traceback,threading
