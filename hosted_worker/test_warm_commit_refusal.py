@@ -413,8 +413,8 @@ assert store.range(unequal,QUARTER,anchor,E,stamp)==wide15
 before=[]
 if store.rpd_progress(unequal,E,stamp,selected_fives=revised5) is None:
     before.append('RPD')
-picked=store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,stamp)
-if facts.features.selected_entry(unequal_bot,unequal_scope.pair,E,picked,stamp) is None:
+picked=store.warm_minute_selection(unequal,E,unequal_scope.generation,witness.source_proof,sc.wall())
+if facts.features.selected_entry(unequal_bot,unequal_scope.pair,E,picked,sc.wall()) is None:
     before.append('ATR')
 assert not before, ('C11_ALREADY_ADVANCED_DIFFERS_FROM_VERIFIED_MINUTES',
                     'expected refresh from last unchanged pre-quarter state and preserve raw observations',
@@ -429,6 +429,51 @@ assert route.publish(unequal_scope,lambda:exact_frame,native_check)==('HOLD_ALRE
 assert len(seen)==1
 assert store.range(unequal,FIVE,anchor,E,stamp)==wide5
 print('C11_WARM_SELECTED_BASIS_NATIVE_CALLBACK_AND_RPD_SAME_SOURCE')
+
+# Reopen the database itself (not merely the Python reader) after the exact
+# candidate selection. The next ordinary close must continue its derived
+# lineage, not reintroduce the original numeric observations.
+from tempfile import TemporaryDirectory
+from atr_er_checkpoint import AtrErCheckpoint
+
+E2=E+QUARTER
+stamp2=E2+3_000
+next_five=tuple(ClosedBar(at,at+FIVE,1.02,1.03,1.01,1.025,4.,4.)
+                for at in range(E,E2,FIVE))
+next_quarter=(ClosedBar(E,E2,1.02,1.03,1.01,1.025,12.,12.),)
+with TemporaryDirectory() as td:
+    fname=td+'/reopen.sqlite'
+    sink=CausalBars(fname)
+    store.db.backup(sink.db)
+    sink.db.close()
+    resumed=CausalBars(fname)
+    reference=CausalBars(':memory:')
+    reference.set_segment(segment)
+    reference.record(unequal,FIVE,prior_fives+revised5)
+    reference.record(unequal,QUARTER,prior_quarters+selected15)
+    for target in (resumed,reference):
+        target.record(unequal,FIVE,next_five)
+        target.record(unequal,QUARTER,next_quarter)
+    for _ in range(3):
+        uninterrupted=reference.rpd_progress(unequal,E2,stamp2)
+    after=resumed.rpd_progress(unequal,E2,stamp2)
+    assert uninterrupted.next_open==after.next_open==E2 and uninterrupted.pack()==after.pack(), (
+        'C11_RESTART_DROPPED_SELECTED_RPD_LINEAGE',uninterrupted.next_open,after.next_open)
+    source_atr=AtrErCheckpoint(reference)
+    resumed_atr=AtrErCheckpoint(resumed)
+    for width in (FIVE,QUARTER):
+        for _ in range(3):
+            source_atr.extend(unequal,width,segment,E2,stamp2)
+        resumed_atr.extend(unequal,width,segment,E2,stamp2)
+        expected=source_atr.sample(unequal,width,segment,E2,stamp2)
+        got=resumed_atr.sample(unequal,width,segment,E2,stamp2)
+        assert got is not None and expected==got, (
+            'C11_RESTART_DROPPED_SELECTED_ATR_LINEAGE',width,
+            'expected uninterrupted selected input', 'actual next-close sample differs')
+    assert resumed.range(unequal,QUARTER,anchor,E,stamp2)==wide15
+    resumed.db.close()
+    reference.db.close()
+print('C11_SELECTED_INDICATORS_CONTINUE_NEXT_CLOSE_AFTER_REOPEN')
 
 # A declared wide row with no exact use of its receipt is still invalid.
 for kind in ('unproved-wide','expired','no-minute'):
