@@ -472,6 +472,39 @@ with TemporaryDirectory() as td:
             'C11_RESTART_DROPPED_SELECTED_ATR_LINEAGE',width,
             'expected uninterrupted selected input', 'actual next-close sample differs')
     assert resumed.range(unequal,QUARTER,anchor,E,stamp2)==wide15
+    from warm_store_prefix import warm_prefix
+    prefix5,prefix15=warm_prefix(resumed,unequal,anchor,E2,stamp2)
+    assert (prefix5,prefix15[-1:])==(revised5,selected15), (
+        'C11_NEXT_OWNER_FRAME_REUSED_DISPLACED_RAW_HISTORY',
+        'expected already-selected 5m and 15m in the next analyzer prefix',
+        f'actual closes {tuple(x.close for x in prefix5)} and {prefix15[-1].close}')
+    reborn=SimpleNamespace(generation=22,symbol=unequal,pair=unequal_scope.pair,
+                          end=E2,expires=E2+60_000)
+    native_bot=SimpleNamespace()
+    next_sc=SimpleNamespace(worker=SimpleNamespace(freqtrade=native_bot),
+        adapter=SimpleNamespace(ready=SimpleNamespace(store=resumed)),wall=lambda:stamp2,
+        plan=SimpleNamespace(accepted_candidate=lambda _:reborn))
+    revisited=WarmReleaseBinding(next_sc)
+    revisited._current=lambda scope: scope is reborn
+    fresh_minute=tuple(ClosedBar(at,at+MINUTE,1.02,1.03,1.01,1.025,.8,.8)
+                       for at in range(E,E2,MINUTE))
+    fresh_wire=SimpleNamespace(ticket=SimpleNamespace(scope=reborn,lane='1m'),
+        received_ms=stamp2,source_proof='c'*64,raw=exact_minute_wire(fresh_minute))
+    revisited.prepared=(proof,reborn,fresh_wire,
+        ((MINUTE,tuple(revised)+fresh_minute),(FIVE,prefix5+next_five),(QUARTER,prefix15+next_quarter)),False)
+    current=revisited.frame(proof)
+    assert current==prefix15+next_quarter, 'C11_NEXT_OWNER_VALID_PREFIX_COULD_NOT_COMMIT'
+    frame=DataFrame([(to_datetime(r.open_ms,unit='ms',utc=True),*r.payload()[:5]) for r in current],
+                    columns=FRAME_COLUMNS)
+    next_callbacks=[]
+    def observe_next():
+        material,_=native_bot._c11_native_primary_handoff.resolve(reborn.pair,reborn,E2)
+        assert material[0][-2].close==selected15[0].close
+        next_callbacks.append(E2)
+        return 'NEXT_DECISION'
+    assert revisited.publish(reborn,lambda:frame,observe_next)==('ORIGINAL_NATIVE_CALLBACK','NEXT_DECISION')
+    assert revisited.publish(reborn,lambda:frame,observe_next)==('HOLD_ALREADY_DRAINED',None)
+    assert next_callbacks==[E2]
     resumed.db.close()
     reference.db.close()
 print('C11_SELECTED_INDICATORS_CONTINUE_NEXT_CLOSE_AFTER_REOPEN')
