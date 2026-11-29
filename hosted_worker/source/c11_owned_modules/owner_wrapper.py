@@ -43,6 +43,7 @@ class OwnedWrapper:
             trusted_owner_input=self.scheduler.consume_ready_only,record=record,
             provisional=getattr(self.scheduler,'provisional_scope',None),
             revisit_ready=getattr(self.scheduler,'revisit_ready',None),
+            renewal_ready=getattr(self.scheduler,'renewal_ready',None) if enabled else None,
             revisit_diagnostic=getattr(self.scheduler,'explain_public_revisit',None),
             analysis_diagnostic=getattr(self.scheduler,'observe_original_analysis',None),
             visible_warm_minute=self.scheduler.has_visible_warm_minute if enabled else None,

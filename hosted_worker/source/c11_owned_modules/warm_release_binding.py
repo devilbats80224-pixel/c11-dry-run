@@ -44,6 +44,7 @@ class WarmReleaseBinding:
         self.prepared=None
         self._retained_minutes=()
         self.claimed=set()
+        self.renewal_only=set()
         self.claim_end=None
         self.refresh=None
         self.reused=set()
@@ -79,15 +80,19 @@ class WarmReleaseBinding:
             and sc.commit_and_decide.remaining()>sc.adapter.ready.latency_budget
             and sc.plan.current_readable_scope(scope,now))
 
-    def arm_late(self,first,pair,end):
+    def arm_late(self,first,pair,end,*,minimum_generation=None):
         self.late=None
         now=self.sc.wall()
         if (first.pair,first.end)!=(pair,end):
             return False
         fresh=self.sc.plan.confirmed_readable_scope(pair,end)
         if (fresh is None or (fresh.pair,fresh.symbol,fresh.end)!=(pair,first.symbol,end)
-                or fresh.generation<first.generation):
+                or fresh.generation<first.generation
+                or (minimum_generation is not None and
+                    fresh.generation<minimum_generation)):
             return False
+        if minimum_generation is None and (pair,end) in self.renewal_only:return False
+        if minimum_generation is not None and ((pair,end) not in self.renewal_only or minimum_generation<=first.generation):return False
         if self.sc.plan.current(first,now):
             return False  # Retain the normal path while its scope is current.
         proof=self.readable.get((fresh.pair,fresh.symbol,fresh.end))
@@ -161,6 +166,7 @@ class WarmReleaseBinding:
         if self.claim_end!=s.end:
             self.claim_end=s.end
             self.claimed.clear()
+            self.renewal_only.clear()
             self.reused.clear()
             self.readable={k:v for k,v in self.readable.items() if k[-1]==s.end}
         self.prefix={k:v for k,v in self.prefix.items() if (k.generation,k.end)==(s.generation,s.end)}
@@ -350,7 +356,8 @@ class WarmReleaseBinding:
         dedupe=(s.pair,s.end)
         bot=sc.worker.freqtrade
         store=sc.adapter.ready.store
-        if dedupe in self.claimed or store.db.in_transaction or hasattr(bot,'_c11_native_primary_handoff'):
+        if (dedupe in self.claimed or dedupe in self.renewal_only
+                or store.db.in_transaction or hasattr(bot,'_c11_native_primary_handoff')):
             return 'HOLD_ALREADY_DRAINED',None
         candidate=sc.plan.accepted_candidate(s)
         if candidate is None or (candidate.pair,candidate.symbol,candidate.generation)!=key[:3]:
@@ -412,12 +419,18 @@ class WarmReleaseBinding:
         self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
                           provenance,lineage,last,durable_check,tuple(batches[-1][1])))
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
-            frame_sha=lambda _p,e:frame_sha(frame(),e)[0])
+            frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s)
         bot._c11_native_primary_handoff=gate
         try:
             with gate.committed(event):
                 if gate.resolve(s.pair,candidate,s.end) is None or not still():
                     return 'HOLD_ORIGINAL_ANALYZER_CHANGED',None
                 self.claimed.add(dedupe)
-                return 'ORIGINAL_NATIVE_CALLBACK',callback()
+                output=callback()
+                if getattr(callback,'renewal_event',None) is event:
+                    # The native owner witnessed a neutral pre-decision
+                    # refusal. Only the read-only same-frame route can retry.
+                    self.claimed.remove(dedupe)
+                    self.renewal_only.add(dedupe)
+                return 'ORIGINAL_NATIVE_CALLBACK',output
         finally:del bot._c11_native_primary_handoff

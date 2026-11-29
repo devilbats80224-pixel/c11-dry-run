@@ -378,6 +378,11 @@ class UnifiedScheduler:
                 and self.marker==(scope.generation,scope.end) and self.wall()<scope.expires
                 and self.adapter.ready.authority(scope,self.wall()))
 
+    def renewal_ready(self,first,pair,end,minimum_generation):
+        self._owner()
+        if type(first) is not Scope or type(minimum_generation) is not int:return False
+        return self.warm.arm_late(first,pair,end,minimum_generation=minimum_generation)
+
     def revisit_ready(self,first,pair,end):
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -493,6 +498,8 @@ class UnifiedScheduler:
                 self.first_gate.note(late_scope.generation,late_scope.symbol,'callback',status)
                 self._count('original_callback')
             return late
+        if (pair,end) in self.warm.renewal_only:
+            return 'HOLD_NOT_READY',None
         scope=next((s for s in self.covers.values() if s.pair==pair and s.end==end),None)
         if scope is None or self.marker!=(scope.generation,end) or self.wall()>=scope.expires:
             self._count('entry_no_scope')

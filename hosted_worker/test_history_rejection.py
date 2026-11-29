@@ -65,3 +65,41 @@ def granted_closed_data_has_separate_receipt_authority():
 
 
 granted_closed_data_has_separate_receipt_authority()
+
+
+def original_primary_read_reports_exact_changed_identity():
+    from entry_verdict_receipt import ACTIVE
+    from primary_coverage_gate import NativePrimaryEvidence, NativePrimaryHandoff, native_primary_read
+    pair = "EVAA/USDT:USDT"
+    sym = "EVAAUSDT"
+    observed_at = end + 7290
+    previous = SimpleNamespace(symbol=sym, generation=7362)
+    next_row = SimpleNamespace(symbol=sym, generation=7363)
+    primary = ((), (), "proof-bound")
+    state = object()
+    event = NativePrimaryEvidence(pair, sym, 7362, end, end+7268, end+7422, "frame", primary, state)
+    gate = NativePrimaryHandoff(wall=lambda: observed_at,
+        original_scope=lambda c, e, t: c is previous and e is event and t == observed_at,
+        frame_sha=lambda *_: "frame")
+    trace = [None]
+    token = ACTIVE.set(trace)
+    try:
+        with gate.committed(event):
+            assert gate.resolve(pair, previous, end) == (primary, state)
+            actual = native_primary_read(gate, None, None, pair, next_row, end, (), None)
+            assert actual == (None, None), 'C11_CHANGED_GENERATION_MUST_NOT_READ_OLD_EVIDENCE'
+            if trace[0] != 'NATIVE_HANDOFF_GENERATION_CHANGED':
+                import os
+                msg = ('C11_PRIMARY_HANDOFF_GENERATION_RACE_UNEXPLAINED: stage=primary_crossing '
+                       'expected=old sealed rank refused with typed newer-generation reason; '
+                       f'actual={trace[0]!r} with no classified handoff failure')
+                if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+                    with Path(summary).open('a', encoding='utf-8') as out:
+                        out.write(msg + '\n')
+                raise AssertionError(msg)
+    finally:
+        ACTIVE.reset(token)
+    print('C11_PRIMARY_HANDOFF_GENERATION_RACE_EXPLAINED_WITHOUT_STALE_INPUT')
+
+
+original_primary_read_reports_exact_changed_identity()
