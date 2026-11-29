@@ -246,7 +246,7 @@ owner_bot=SimpleNamespace(
     feed=SimpleNamespace(candidate=lambda p:owner_row if p==owner_pair else None),
     exchange=SimpleNamespace(markets={owner_pair:{'id':owner_symbol}}),
     observed_ranked=lambda candidate:candidate is owner_row,
-    _c11_owned_data_lane=object(),
+    _c11_owned_data_lane=SimpleNamespace(yielded=True),
     policy=SimpleNamespace(bars=store,candles=SimpleNamespace(
         query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
 reader=NativeHoldingEvidence(None)
@@ -281,3 +281,4 @@ assert [w for _,w in native_reads if w in (MINUTE,FIVE,QUARTER)] == [MINUTE,FIVE
     'C11_HELD_WIDE_FALLBACK_DEFERRED_WITHOUT_AN_INSTALLED_OWNER',
     'expected protective data fallback remains reachable before native owner installation',
     f'actual widths={[width for _,width in native_reads]}')
+print("C11_HELD_WIDE_FALLBACK_REMAINS_WITHOUT_INSTALLED_OWNER")

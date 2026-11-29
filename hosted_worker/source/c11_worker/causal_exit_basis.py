@@ -235,8 +235,9 @@ class NativeHoldingEvidence:
         # shared candidate owner publish the 1m-derived 5m/15m projections.
         # Direct wider fallback remains available for held-only symbols.
         owned=False
+        lane=getattr(bot,'_c11_owned_data_lane',None)
         if (pair is not None and active%QUARTER==0 and active<=now<active+MINUTE
-                and getattr(bot,'_c11_owned_data_lane',None) is not None
+                and getattr(lane,'yielded',False) is True
                 and bot.config.get('dry_run') is True and bot.native_paper_exchange()):
             candidate=bot.feed.candidate(pair)
             owned=(candidate is not None and (candidate.pair,candidate.symbol)==(pair,symbol)
