@@ -216,3 +216,47 @@ sched.warm.claimed.add((pair1,E))
 assert sched.advise_managed_after_protection(held_bot)==0
 assert held_bot.get_free_open_trades()==0
 print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PATH')
+
+# The previous exact holding might be stuck on a missing closed context
+# minute. A later validated public backfill can describe that historical
+# decision, but must not create the old next-open exit now.
+from causal_exit_basis import Holding, NativeHoldingEvidence
+from dataclasses import replace
+from causal_bars import HOUR
+
+finished=E
+opened=finished-30*MINUTE
+late_now=finished+3*MINUTE
+history_symbol='LATEHELDUSDT'
+history_pair='LATEHELD/USDT:USDT'
+old=Holding.start(opened,100.,94.)
+held=replace(old,old=replace(old.old,last_E=finished-MINUTE),
+             atr=replace(old.atr,last_E=finished-MINUTE))
+late_context=ClosedBar(opened,late_now,100.,100.,100.,100.,1.,100.)
+settlement=ClosedBar(finished-MINUTE,finished+1_000,98.,98.,98.,98.,1.,98.)
+ctx=CausalBars(':memory:')
+ctx.record(history_symbol,MINUTE,
+           (late_context,*span(MINUTE,opened+MINUTE,finished-MINUTE,100.),settlement))
+ctx.record(history_symbol,FIVE,
+           tuple(ClosedBar(at,at+FIVE+1000,100.,100.,98.,100.,1.,100.)
+                 for at in range(opened,finished,FIVE)))
+hours_end=finished//HOUR*HOUR
+ctx.record(history_symbol,HOUR,
+           tuple(ClosedBar(at,at+HOUR,100.,100.,98.,100.,1.,100.)
+                 for at in range(hours_end-2*HOUR,hours_end,HOUR)))
+facts=dict(known=True,observed_at_ms=finished+1_000,loss_atr15=.10,guard_atr5=.10,
+           guard_multiplier=2.,signed_er=.20,previous_signed_er=.20,
+           source_at15=finished,source_at5=finished,source_at_er=finished)
+probe=SimpleNamespace(policy=SimpleNamespace(bars=ctx,
+    facts=SimpleNamespace(features=SimpleNamespace(read=lambda *_a,**_kw:facts))))
+trade=SimpleNamespace(pair=history_pair,open_rate=100.)
+reader=NativeHoldingEvidence(lambda *_a,**_kw:'NOT_SCHEDULED')
+assert not ctx.range(history_symbol,MINUTE,opened,finished,finished+MINUTE-1)
+assert len(ctx.range(history_symbol,MINUTE,opened,finished,late_now))==30
+assert reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,finished+10_000) is None
+revision=reader._step(probe,trade,history_symbol,held,settlement,.001,80.,False,late_now)
+assert revision is not None and revision.old.last_E==finished and revision.old.held, (
+    'C11_HELD_MISSING_HISTORICAL_CONTEXT_STALLS_CONTINUATION',
+    'expected verified late readback to advance bookkeeping without simulating a past order')
+assert not revision.queue() and revision.old.hard_stop==held.old.hard_stop and revision.blocked is None, (
+    'C11_HELD_LATE_CONTEXT_QUEUED_EXPIRED_EXIT',revision.queue())
