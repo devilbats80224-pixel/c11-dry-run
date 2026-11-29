@@ -34,7 +34,7 @@ def test_entry_reference_and_ask_may_differ():
     return N(price=103.125,received_ms=clock,expires_ms=clock+2_000)
 
 
-def test_native_simulator_uses_one_fresh_snapshot(clock):
+def test_native_simulator_uses_one_fresh_snapshot(clock, observed_depth=None):
     # The underlying Freqtrade order creation/matching remains real. Market
     # metadata/fees here are fixture inputs and no public venue call is allowed.
     from freqtrade.exchange import Exchange
@@ -50,26 +50,30 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
     ex.add_dry_order_fee = lambda _pair,order,_mode: {
         **order,'fee': {'cost': order['cost']*.0005,'currency':'USDT','rate':.0005}}
     quote = clock
-    depth = PaperBuyDepth(PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
-    rate = round(quote.price+.125,3)
+    depth = observed_depth or PaperBuyDepth(
+        PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
+    pair = depth.pair
+    cost = depth.market_cost(4.)
+    assert cost is not None
+    rate = round(cost[0],3)
     assert depth.market_cost(6.) is not None and depth.market_cost(6.001) is None
     with patch('time.time_ns',return_value=quote.received_ms*1_000_000):
         with patch.object(Exchange,'fetch_l2_order_book',side_effect=AssertionError('C11_PAPER_SECOND_BOOK_OR_WIRE')):
-            with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
-                order=ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+            with ex.observed_paper_buy(pair,4.,rate,depth) as guard:
+                order=ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 assert guard['started']
                 assert (order['status'], order['average'], order['filled'], order['remaining']) == (
                     'closed',rate,4.,0.), ('C11_NATIVE_SIMULATED_ASK_FILL_MISSING',order['status'])
                 try:
-                    ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+                    ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 except PaperEntryQuoteRefused:
                     pass
                 else:
                     raise AssertionError('C11_PAPER_QUOTE_REUSED')
     with patch('time.time_ns',return_value=quote.expires_ms*1_000_000):
-        with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
+        with ex.observed_paper_buy(pair,4.,rate,depth) as guard:
             try:
-                ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+                ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
             except PaperEntryQuoteRefused:
                 assert not guard['started']
             else:
@@ -155,6 +159,7 @@ def test_icnt_native_depth_uses_venue_clock_when_mac_is_behind():
         if got:
             assert got.market_cost(4.) == (.252, .253)
             assert got.received_ms == local_end and got.expires_ms == E + 10_722
+            test_native_simulator_uses_one_fresh_snapshot(got, observed_depth=got)
     print('C11_ICNT_CLOCK_SKEW_EXACT_SYMBOL_FRESH_DEPTH_RECOVERED')
 
 

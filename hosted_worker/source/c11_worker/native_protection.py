@@ -107,9 +107,27 @@ def paper_buy_depth(exchange, pair, valid_until, limit):
     source_ms = book.get('timestamp')
     if source_ms is None:
         source_ms = now  # synchronous public HTTPS receipt, not a cached candle
-    if type(source_ms) is not int or not 0 < source_ms <= now:
+    if type(source_ms) is not int or source_ms <= 0:
         return unavailable_order_fact('ENTRY_PAPER_DEPTH_CLOCK_INVALID')
-    expires = min(valid_until, source_ms + BOOK_AGE_MS)
+    source_local_floor = source_ms
+    if source_ms > now or source_ms + BOOK_AGE_MS <= now:
+        # Venue T and the local wall clock are not directly comparable when
+        # clocks disagree. Use a fresh same-venue time response wholly after
+        # the book receipt. Using the request start assigns all round-trip
+        # uncertainty against freshness; transport delay cannot extend validity.
+        server_time = getattr(exchange, 'fetch_paper_venue_time', None)
+        if server_time is None:
+            reason = 'ENTRY_PAPER_DEPTH_CLOCK_INVALID' if source_ms > now else 'ENTRY_PAPER_DEPTH_STALE'
+            return unavailable_order_fact(reason)
+        clock_start = now
+        venue_ms = server_time()
+        now = wall_ms()
+        if now >= valid_until:
+            return unavailable_order_fact('ENTRY_PAPER_DEPTH_DEADLINE')
+        if not clock_start <= now or type(venue_ms) is not int or venue_ms < source_ms:
+            return unavailable_order_fact('ENTRY_PAPER_DEPTH_CLOCK_INVALID')
+        source_local_floor = clock_start - (venue_ms - source_ms)
+    expires = min(valid_until, source_local_floor + BOOK_AGE_MS)
     if now >= expires:
         return unavailable_order_fact('ENTRY_PAPER_DEPTH_STALE')
     levels = []
