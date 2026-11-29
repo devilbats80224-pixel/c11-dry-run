@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import get_ident
+from entry_verdict_receipt import mark_primary
 
 MINUTE=60_000
 
@@ -25,6 +26,7 @@ class NativePrimaryHandoff:
         self.original_scope=original_scope
         self.frame_sha=frame_sha
         self.active=None
+        self.last_denial=None
         self.scoped_atr=scoped_atr
         self.scoped_candidate=scoped_candidate
         self.verified_ready_at=verified_ready_at
@@ -50,23 +52,36 @@ class NativePrimaryHandoff:
 
     def resolve(self, pair, candidate, end_ms):
         event=self.active
-        if get_ident()!=self.owner or event is None:return None
+        self.last_denial=None
+        def deny(reason):
+            self.last_denial=reason
+            return None
+        if get_ident()!=self.owner or event is None:
+            return deny('NATIVE_HANDOFF_NOT_ACTIVE')
         now=self.wall()
-        if not (event.pair,event.symbol,event.generation,event.end_ms)==(
-                pair,candidate.symbol,candidate.generation,end_ms):return None
-        if not end_ms<=event.owner_committed_ms<=now<event.expires_ms:return None
-        if not self.original_scope(candidate,event,now):return None
+        if (event.pair,event.symbol,event.end_ms)!=(pair,candidate.symbol,end_ms):
+            return deny('NATIVE_HANDOFF_IDENTITY_MISMATCH')
+        if event.generation!=candidate.generation:
+            return deny('NATIVE_HANDOFF_GENERATION_CHANGED')
+        if not end_ms<=event.owner_committed_ms<=now<event.expires_ms:
+            return deny('NATIVE_HANDOFF_EXPIRED')
+        if not self.original_scope(candidate,event,now):
+            return deny('NATIVE_HANDOFF_AUTHORITY_REFUSED')
         if event.expires_ms>end_ms+MINUTE:
             # Only an original owner can authenticate the complete durable
             # frame's readiness; a bare event or HTTP receipt is insufficient.
-            if not callable(self.verified_ready_at):return None
+            if not callable(self.verified_ready_at):
+                return deny('NATIVE_HANDOFF_READY_CLOCK_UNVERIFIED')
             ready_at=self.verified_ready_at(candidate,event,now)
             if (type(ready_at) is not int or not end_ms<=ready_at<=event.owner_committed_ms
                     or event.expires_ms>min(ready_at+MINUTE,end_ms+15*MINUTE)):
-                return None
-        if self.frame_sha(pair,end_ms)!=event.canonical_frame_sha256:return None
-        if type(event.primary) is not tuple or len(event.primary)!=3 or event.rpd_state is None:return None
+                return deny('NATIVE_HANDOFF_READY_CLOCK_UNVERIFIED')
+        if self.frame_sha(pair,end_ms)!=event.canonical_frame_sha256:
+            return deny('NATIVE_HANDOFF_FRAME_CHANGED')
+        if type(event.primary) is not tuple or len(event.primary)!=3 or event.rpd_state is None:
+            return deny('NATIVE_HANDOFF_DATA_INCOMPLETE')
         return event.primary,event.rpd_state
+
 
 def native_primary_read(owner_hook, bot, policy, pair, candidate, end, errors, original_readiness):
     if owner_hook is None:
@@ -74,6 +89,8 @@ def native_primary_read(owner_hook, bot, policy, pair, candidate, end, errors, o
     if type(owner_hook) is not NativePrimaryHandoff:
         return None,None
     bound=owner_hook.resolve(pair,candidate,end)
+    if bound is None:
+        mark_primary(owner_hook.last_denial)
     # An active provisional route holds on uncertainty rather than falling
     # through to a known-incompatible incumbent primary cache.
     return bound if bound is not None else (None,None)
