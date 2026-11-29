@@ -235,9 +235,10 @@ print('C11_FULL_PAPER_ACCOUNT_KEEPS_ORIGINAL_ADVICE_AFTER_PROTECTION_NO_ORDER_PA
 # row in the shared strategy store. The hard stop is external to this
 # optional state input; do not suppress its own quotes or current minute.
 from causal_exit_basis import NativeHoldingEvidence
+from time import monotonic_ns
 owner_symbol='HELDCOINUSDT'
 owner_pair='HELDCOIN/USDT:USDT'
-owner_row=SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=2_000_000)
+owner_row=SimpleNamespace(pair=owner_pair,symbol=owner_symbol,expires_ns=monotonic_ns()+60_000_000_000)
 native_reads=[]
 owner_bot=SimpleNamespace(
     config={'dry_run':True},
@@ -249,8 +250,7 @@ owner_bot=SimpleNamespace(
     policy=SimpleNamespace(bars=store,candles=SimpleNamespace(
         query=lambda _bot,sym,width,*_a,**_kw:native_reads.append((sym,width)))))
 reader=NativeHoldingEvidence(None)
-with patch('causal_exit_basis.wall_ms',return_value=E+1000), \
-     patch('causal_exit_basis.time.monotonic_ns',return_value=1_000_000):
+with patch('causal_exit_basis.wall_ms',return_value=E+1000):
     reader._refresh_current(owner_bot,owner_symbol,E,E+1000)
 assert (owner_symbol,MINUTE) in native_reads
 assert not any(w in (FIVE,QUARTER) for _,w in native_reads), (
