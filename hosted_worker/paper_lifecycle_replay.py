@@ -44,7 +44,8 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
     """Continue an acquired/committed Worker close through one genuine simulated fill."""
     from freqtrade.enums import CandleType
     from freqtrade.exchange import Exchange
-    from freqtrade.persistence import Trade
+    from freqtrade.persistence import Order, Trade
+    from c11_native_rules import PositionFacts
     from freqtrade.freqtradebot import FreqtradeBot
     import freqtrade.freqtradebot as ft_mod
 
@@ -149,13 +150,39 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
         # account so the recovered fill is unambiguous.
         incumbent=None
         if restart=='no':
-            incumbent=Trade(exchange='binance',pair='FIXTUREHELD/USDT:USDT',
-                base_currency='FIXTUREHELD',stake_currency='USDT',is_open=True,
-                amount=10.,stake_amount=10.,open_rate=1.,fee_open=.0005,
-                fee_close=.0005,open_date=datetime.fromtimestamp((end-15*MINUTE)/1000,timezone.utc),
-                stop_loss=.94,initial_stop_loss=.94,leverage=5.)
+            other='FIXTUREHELD/USDT:USDT'
+            origin=end-15*MINUTE
+            opened=datetime.fromtimestamp((origin+1_000)/1000,timezone.utc)
+            ref='dry_run_buy_FIXTUREHELD_hold_test'
+            incumbent=Trade(exchange='binance',pair=other,
+                base_currency='FIXTUREHELD',stake_currency='USDT',is_open=True,is_short=False,
+                amount=10.,stake_amount=2.,open_rate=1.,fee_open=.0005,
+                fee_close=.0005,open_date=opened,stop_loss=.94,initial_stop_loss=.94,
+                leverage=5.,funding_fees=0.,enter_tag='c11_primary')
+            incumbent.orders.append(Order(ft_order_side='buy',ft_pair=other,
+                ft_is_open=False,ft_amount=10.,ft_price=1.,order_id=ref,status='closed',
+                symbol=other,side='buy',order_type='market',price=1.,average=1.,
+                amount=10.,filled=10.,remaining=0.,cost=10.,order_date=opened,order_filled_date=opened))
             Trade.session.add(incumbent)
             Trade.commit()
+            with policy.slots.db:
+                policy.slots.db.execute("INSERT INTO intents VALUES ('entry',?,?,?,?)",
+                                        (other,origin,10.,ref))
+                policy.slots.db.execute('INSERT INTO c11_slot_claim VALUES (?,?,?,?,NULL,NULL,NULL)',
+                                        (other,origin,'FIXTUREHELDUSDT',0))
+                policy.slots.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
+                                        (other,origin,ref,.999,1.,1.,origin+1_000))
+            assert policy.reconcile_restart(bot) and policy.slots.owns(incumbent), (
+                'C11_LIFECYCLE_SYNTHETIC_INCUMBENT_IS_NOT_NATIVE_OWNED')
+            original_position=policy.facts.position_state
+            def position_input(real_bot,trade,decision):
+                if trade.id==incumbent.id and trade.pair==other and decision==end:
+                    assert policy.facts.campaign_entry(trade)==(origin,10.)
+                    # This case supplies incumbent mark/floors at the risk
+                    # data boundary; real sizing, ownership and order remain.
+                    return PositionFacts(other,10.,1.,1.02,.94,0.,0.,False,0.)
+                return original_position(real_bot,trade,decision)
+            overrides.enter_context(patch.object(policy.facts,'position_state',side_effect=position_input))
 
         requested=[]
         before_native_create=[]
