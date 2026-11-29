@@ -69,6 +69,17 @@ class StoppedPaperAdjustment(unittest.TestCase):
         with sqlite3.connect(self.journal) as db:
             self.assertEqual(db.execute("SELECT close_ms FROM c11_slot_claim").fetchone(), (None,))
 
+    def test_verified_backup_must_match_locked_state(self):
+        @contextmanager
+        def lease():
+            yield lambda: True
+        before = (adjustment.fingerprint(self.ledger), adjustment.fingerprint(self.journal))
+        with self.assertRaisesRegex(ValueError, 'C11_STOPPED_PAPER_BACKUP_DIVERGED'):
+            adjustment.apply_stopped(self.root, RAW, DIGEST, lease, reference=(before[0], '0'*64))
+        self.assertEqual((adjustment.fingerprint(self.ledger), adjustment.fingerprint(self.journal)), before)
+        self.assertEqual(adjustment.apply_stopped(self.root, RAW, DIGEST, lease, reference=before),
+                         'applied-to-stopped-paper')
+
     def test_never_write_when_lease_never_valid_or_lost(self):
         for checks in ((False,), (True, False), (True, True, False)):
             with self.subTest(checks=checks):

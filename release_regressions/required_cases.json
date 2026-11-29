@@ -1,5 +1,6 @@
 {
   "portable": {
+    "stopped_paper_verified_backup_matches_locked_state": "StoppedPaperAdjustmentChecks.test_verified_backup_must_match_locked_state",
     "stopped_paper_single_exact_posting": "StoppedPaperAdjustmentChecks.test_one_posting_and_no_native_order",
     "stopped_paper_lost_writer_lease_is_atomic_refusal": "StoppedPaperAdjustmentChecks.test_never_write_when_lease_never_valid_or_lost",
     "observer_classifier_lease_rollover": "ObserverLeaseChecks.test_refreshed_same_generation_proof_is_current_not_backdated",

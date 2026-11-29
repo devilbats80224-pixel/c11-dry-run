@@ -30,7 +30,18 @@ def copy_sqlite(path, dst):
             src.backup(target, pages=128, sleep=0.01)
 
 
-def apply_stopped(root, raw_plan, plan_sha, exclusive_lease):
+def fingerprint(path):
+    """Logical hash remains unchanged by a SQLite online backup or WAL mode."""
+    digest = sha256()
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as reader:
+        if reader.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+            raise ValueError('C11_STOPPED_PAPER_BACKUP_INTEGRITY')
+        for item in reader.iterdump():
+            digest.update(item.encode('utf-8')+b'\n')
+    return digest.hexdigest()
+
+
+def apply_stopped(root, raw_plan, plan_sha, exclusive_lease, *, reference=None):
     """Use an already authorized host exclusion lease throughout the transaction.
 
     The caller must prove the paper writer stopped, same bound volume and durable
@@ -61,10 +72,13 @@ def apply_stopped(root, raw_plan, plan_sha, exclusive_lease):
                     tmp = Path(folder)
                     copy_sqlite(jp, tmp/JOURNAL)
                     copy_sqlite(lp, tmp/LEDGER)
+                    before = tuple(fingerprint(tmp/name) for name in (LEDGER, JOURNAL))
                     result = rehearsal(tmp, plan)
                     guard(held)
                     if result == 'already-exact':
                         return result
+                    if reference is not None and before != reference:
+                        raise ValueError('C11_STOPPED_PAPER_BACKUP_DIVERGED')
                     if result != 'adjusted-clone':
                         raise ValueError('C11_STOPPED_PAPER_BAD_CLONE_RESULT')
                     with closing(sqlite3.connect(tmp/LEDGER)) as evaluated:
