@@ -7,11 +7,12 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+from ccxt import BaseError
 
 from archived_early2 import evaluate
 from archived_routes import MatureState, advance_mature, contour_exit, queued_exit
 from atr_component import ATRState, ceil_tick, close_update, initial
-from bridge_protocol import need
+from bridge_protocol import Refused, need
 from causal_bars import FIVE, HOUR, MINUTE, QUARTER
 from firstproof import should_exit
 from guard_state_v2 import Guard
@@ -283,6 +284,37 @@ class NativeHoldingEvidence:
                     break
         return now
 
+    def _refill_actionable_leading_context(self,bot,symbol,state,now,supplemental):
+        # EARLY2 consumes a market-history window, not the campaign's
+        # post-fill risk window. Its first context candle can be before
+        # the first eligible protection candle, so fetch it independently
+        # through the native metered reader before the decision expires.
+        E=(state.old.entry_E+QUARTER-1)//QUARTER*QUARTER+2*QUARTER
+        start=E-30*MINUTE
+        if (supplemental or state.old.last_E>=E or state.queue() or state.old.pending
+                or state.atr.pending or state.atr.guard.loss.author_armed
+                or state.peak_close>=state.old.entry*1.03
+                or not start+MINUTE<=now<E+MINUTE
+                or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()):
+            return now
+        store=bot.policy.bars
+        if store.range(symbol,MINUTE,start,start+MINUTE,now):
+            return now
+        owned=getattr(bot,'_c11_owned_data_lane',None)
+        covers=getattr(owned,'covers_native_public',None)
+        if callable(covers) and (covers(symbol,MINUTE,start,start+MINUTE,1)
+                or (E<=now and any(covers(symbol,MINUTE,E-count*MINUTE,E,count) for count in (30,45)))):
+            # The candidate owner is already acquiring this same minute.
+            # Its eventual canonical receipt remains the source of truth.
+            return now
+        try:
+            bot.policy.candles.query(bot,symbol,MINUTE,start,start+MINUTE,1,contiguous=True)
+        except (Refused,BaseError,OSError):
+            # Optional advance acquisition must not block the current held
+            # risk cycle when the native source is unavailable. No fake bar.
+            pass
+        return wall_ms()
+
     def _refill_expired_leading_context(self,bot,symbol,state,now,supplemental):
         E=state.old.last_E+MINUTE
         if (bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
@@ -341,6 +373,7 @@ class NativeHoldingEvidence:
         if state.blocked or state.old.last_E>active:
             return None
         now=wall_ms()
+        now=self._refill_actionable_leading_context(bot,symbol,state,now,supp is not None)
         if state.old.last_E<active:
             first=state.old.last_E
             # Only fill the new current minute using guarded native data. An
