@@ -228,7 +228,7 @@ def generation_crossing_before_primary_read_preserves_one_revisit():
             revisit_ready=lambda p,s,e: p is first and (s,e)==(pair,E)
                                    and evidence_row[0] is renewed and E+7468 < now[0] < E+60000)
     owner.holds[pair] = first
-    tok = DIAGNOSTIC_SINK.set(lambda line: stages.append(line))
+    tok = DIAGNOSTIC_SINK.set(lambda line: stages.append(line.decode("utf-8")))
     try:
         owner.advise(strategy, original, frame, {'pair': pair})
         assert not evaluated and len(stages)==1 and 'NATIVE_HANDOFF_GENERATION_CHANGED' in stages[0]
