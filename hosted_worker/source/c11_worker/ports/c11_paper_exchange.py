@@ -69,6 +69,16 @@ class C11PaperExchange(Binance):
             if state is not None:
                 state['filling'] = False
 
+    def fetch_paper_venue_time(self):
+        from ccxt import BaseError
+        # This client already enforces public GET only, and this route is
+        # metered by the same shared Binance USD-M transport as depth.
+        try:
+            response = self._api.fapiPublicGetTime()
+        except BaseError:
+            return None
+        return response.get('serverTime') if type(response) is dict else None
+
     def fetch_l2_order_book(self, pair, limit):
         state = getattr(self, '_observed_paper_buy', None)
         if state is not None and state['filling'] and pair == state['pair']:

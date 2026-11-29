@@ -34,7 +34,7 @@ def test_entry_reference_and_ask_may_differ():
     return N(price=103.125,received_ms=clock,expires_ms=clock+2_000)
 
 
-def test_native_simulator_uses_one_fresh_snapshot(clock):
+def test_native_simulator_uses_one_fresh_snapshot(clock, observed_depth=None):
     # The underlying Freqtrade order creation/matching remains real. Market
     # metadata/fees here are fixture inputs and no public venue call is allowed.
     from freqtrade.exchange import Exchange
@@ -50,26 +50,30 @@ def test_native_simulator_uses_one_fresh_snapshot(clock):
     ex.add_dry_order_fee = lambda _pair,order,_mode: {
         **order,'fee': {'cost': order['cost']*.0005,'currency':'USDT','rate':.0005}}
     quote = clock
-    depth = PaperBuyDepth(PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
-    rate = round(quote.price+.125,3)
+    depth = observed_depth or PaperBuyDepth(
+        PAIR,((quote.price,2.),(quote.price+.25,4.)),quote.received_ms,quote.expires_ms)
+    pair = depth.pair
+    cost = depth.market_cost(4.)
+    assert cost is not None
+    rate = round(cost[0],3)
     assert depth.market_cost(6.) is not None and depth.market_cost(6.001) is None
     with patch('time.time_ns',return_value=quote.received_ms*1_000_000):
         with patch.object(Exchange,'fetch_l2_order_book',side_effect=AssertionError('C11_PAPER_SECOND_BOOK_OR_WIRE')):
-            with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
-                order=ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+            with ex.observed_paper_buy(pair,4.,rate,depth) as guard:
+                order=ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 assert guard['started']
                 assert (order['status'], order['average'], order['filled'], order['remaining']) == (
                     'closed',rate,4.,0.), ('C11_NATIVE_SIMULATED_ASK_FILL_MISSING',order['status'])
                 try:
-                    ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+                    ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
                 except PaperEntryQuoteRefused:
                     pass
                 else:
                     raise AssertionError('C11_PAPER_QUOTE_REUSED')
     with patch('time.time_ns',return_value=quote.expires_ms*1_000_000):
-        with ex.observed_paper_buy(PAIR,4.,rate,depth) as guard:
+        with ex.observed_paper_buy(pair,4.,rate,depth) as guard:
             try:
-                ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
+                ex.create_order(pair=pair,ordertype='market',side='buy',amount=4.,rate=rate,leverage=5)
             except PaperEntryQuoteRefused:
                 assert not guard['started']
             else:
@@ -121,6 +125,44 @@ def test_depth_failure_exposes_first_stage_without_guessing(clock):
         assert got is None and first == [expected], (
             'C11_PAPER_DEPTH_FAILURE_STAGE_HIDDEN', 'expected', expected, 'actual', first[0])
     print('C11_PAPER_DEPTH_DISTINCT_NATIVE_FAILURE_STAGES')
+
+
+def test_icnt_native_depth_uses_venue_clock_when_mac_is_behind():
+    import ccxt
+    pair = 'ICNT/USDT:USDT'
+    local_received = E + 8_740
+    deadline = E + 60_000
+    raw = {'lastUpdateId': 123, 'T': local_received + 83,
+           'asks': [['0.251', '2'], ['0.253', '4']], 'bids': [['0.250', '10']]}
+    checks = (
+        (raw['T'] + 18, local_received + 40, deadline, True),
+        (raw['T'] - 1, local_received + 40, deadline, False),
+        (raw['T'] + 2_100, local_received + 40, deadline, False),
+        (raw['T'] + 18, local_received + 40, local_received + 20, False),
+    )
+    for venue, local_end, until, should_fill in checks:
+        clock = iter((local_received-40, local_received, local_end))
+        parsed = ccxt.binance().parse_order_book(raw, pair, raw['T'])
+        ex = object.__new__(C11PaperExchange)
+        ex._api = N(fapiPublicGetTime=lambda: {'serverTime': venue})
+        ex.fetch_l2_order_book = lambda *_: parsed
+        reason = [None]
+        token = ORDER_FACT.set(reason)
+        try:
+            with patch('native_protection.wall_ms', side_effect=lambda: next(clock)):
+                got = paper_buy_depth_for(ex, pair, until, 4.)
+        finally:
+            ORDER_FACT.reset(token)
+        assert (got is not None) == should_fill, (
+            'C11_ICNT_VENUE_CLOCK_DEPTH_REJECTED', 'expected_executable', should_fill,
+            'actual_executable', got is not None, 'reason', reason[0])
+        if got:
+            assert got.market_cost(4.) == (.252, .253)
+            assert (got.received_ms, got.expires_ms) == (local_end, E + 10_722), (
+                'C11_ICNT_VENUE_CLOCK_BOUNDS', 'expected', (local_end, E+10_722),
+                'actual', (got.received_ms, got.expires_ms))
+            test_native_simulator_uses_one_fresh_snapshot(got, observed_depth=got)
+    print('C11_ICNT_CLOCK_SKEW_EXACT_SYMBOL_FRESH_DEPTH_RECOVERED')
 
 
 def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
@@ -175,5 +217,6 @@ if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
     test_depth_failure_exposes_first_stage_without_guessing(clock)
     test_short_first_book_expands_and_does_not_block_buy(clock)
+    test_icnt_native_depth_uses_venue_clock_when_mac_is_behind()
     test_native_simulator_uses_one_fresh_snapshot(clock)
     test_native_normalized_ousdt_tiers_reach_paper_order_plan()
