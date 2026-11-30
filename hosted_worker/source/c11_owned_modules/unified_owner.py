@@ -156,7 +156,8 @@ class UnifiedScheduler:
                             self.adapter.ready.latency_budget
                         and self.adapter.ready.authority(scope,now))
             try:
-                if retain(self.adapter.ready.store,proof,scope,current,self.wall):
+                if retain(self.adapter.ready.store,proof,scope,current,self.wall,
+                          capture=self.adapter.capture.records.get(request_id)):
                     done.add(identity)
             except Refused:
                 continue
@@ -432,6 +433,7 @@ class UnifiedScheduler:
     def discard_revisit_frame(self):
         self.warm.clear_late()
         self.warm.prepared=None
+        self.warm.data_scope=None
         self._owned_prepared_analysis=None
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -470,6 +472,7 @@ class UnifiedScheduler:
                          else fresh.generation>first.generation and self.plan.current(fresh,now))):
                 warm=self.warm.revisit(first,pair,end,fresh_source=fresh)
                 if warm is not None:return warm
+                if self.warm.prepare_archived(first,fresh):return True
         if not end<=now<first.expires:
             self._transition(first,'REVISIT_ORIGINAL_LEASE_EXPIRED')
             return False
@@ -570,7 +573,13 @@ class UnifiedScheduler:
             return late
         if (pair,end) in self.warm.renewal_only:
             return 'HOLD_NOT_READY',None
-        scope=next((s for s in self.covers.values() if s.pair==pair and s.end==end),None)
+        prepared=self.warm.prepared
+        staged=self.warm.data_scope
+        if (staged is not None and prepared is not None and prepared[1] is staged
+                and (staged.pair,staged.end)==(pair,end)):
+            scope=staged
+        else:
+            scope=next((s for s in self.covers.values() if s.pair==pair and s.end==end),None)
         if scope is None or self.marker!=(scope.generation,end) or self.wall()>=scope.expires:
             self._count('entry_no_scope')
             return 'HOLD_NO_OWNED_SCOPE',None

@@ -54,6 +54,7 @@ class WarmReleaseBinding:
         self.owner=get_ident()
         self.readable={}
         self.late=None
+        self.data_scope=None
 
     def readiness_at(self,candidate,end,now):
         if get_ident()!=self.owner or type(now) is not int or not end<=now<end+QUARTER:
@@ -228,7 +229,7 @@ class WarmReleaseBinding:
         now=sc.wall()
         bot=sc.worker.freqtrade
         if (s not in self.selected or sc.marker!=(s.generation,s.end)
-                or not any(owned is s for owned in sc.covers.values())):
+                or (self.data_scope is not s and not any(owned is s for owned in sc.covers.values()))):
             return 'WARM_REVISIT_SCOPE_NOT_OWNED'
         if (bot.config.get('dry_run') is not True
                 or (getattr(bot,'_owned_revisit_no_positions',False) is not True
@@ -278,6 +279,45 @@ class WarmReleaseBinding:
             self._report_hold(s,'WARM_REVISIT_NATIVE_INPUTS_REFUSED')
             return None
         return row,values
+
+    def prepare_archived(self,first,s):
+        """Candidate authority is new; data carries only archived source and cutoff."""
+        from native_minute_custody import load_renewed_source
+        from native_minute_projection import project
+        sc=self.sc
+        if (first.generation>=s.generation or (first.pair,first.symbol,first.end)!=(s.pair,s.symbol,s.end)
+                or not sc.plan.can_rebind_provisional(first,s,sc.wall())):
+            return False
+        active=sc.plan.accepted_candidate(s)
+        start=sc.plan.checkpoint_cursor(sc.worker.freqtrade,active,s.end) if active is not None else None
+        if type(start) is not int or not self.eligible(s,start):
+            return False
+        self.data_scope=s
+        self.prepared=None
+        armed=False
+        try:
+            def valid():
+                return (self._current(s) and sc.wall()-s.end<60_000
+                        and sc.worker.freqtrade.native_paper_exchange())
+            row=load_renewed_source(sc.adapter.ready.store,s,sc.wall(),valid)
+            if row is None:
+                return False
+            prefix=self.prefix[s]
+            if type(prefix) is not tuple:
+                prefix=fill_previous_five(prefix,s.end,row.raw,row.received_ms)
+                if prefix is None:
+                    return False
+            batches=project(s.end,row.raw,row.received_ms,sc.wall(),prefix[0],prefix[1])
+            if batches is None or not valid():
+                return False
+            if (s.pair,s.end) in self.claimed or (s.pair,s.end) in self.renewal_only:
+                return False
+            self.prepared=(first,s,row,batches,False)
+            armed=True
+            return True
+        finally:
+            if not armed:
+                self.data_scope=None
 
     def revisit(self,first,pair,end,*,fresh_source=None):
         sc=self.sc
