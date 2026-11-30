@@ -1,7 +1,9 @@
 # Renewed-scope staged native-minute handoff (known-red acceptance)
 
 ## 基於哪一版
-6d72d374331c900040c5938b751fa86c8093a211 (#114, protected data custody plus pinned hosted fixtures).
+3c1b4a71c9e52ade2036f7fe14cce49fd8a8a6fb
+
+#114 preserves protected data custody and pinned hosted fixtures.
 
 ## 改了什麼
 Extends the existing required ARM packaged custody test with an explicitly known-red owner handoff acceptance. The synthetic replay uses actual queue budget accounting, original scope reconstruction and the original revisit entrypoint; no production source changes.
