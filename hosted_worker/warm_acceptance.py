@@ -44,6 +44,10 @@ terminal_gap_case=os.environ.get('C11_WARM_TERMINAL_GAP_CASE')=='yes'
 ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE')=='yes'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
 divergent_fallback=[]
+custody_case=os.environ.get('C11_WARM_RENEWED_CUSTODY')=='yes'
+def custody_stage(stage):
+    if custody_case:
+        print('C11_CUSTODY_STAGE',stage,flush=True)
 paper_lifecycle_case=os.environ.get('C11_WARM_PAPER_LIFECYCLE_CASE')=='yes'
 allow_native_simulation=[False]
 native_create_order=C11PaperExchange.create_order
@@ -209,6 +213,17 @@ class ReplayPublication:
             fresh={**raw,'generation':self.late_fixture,'received_at':first.isoformat(),
                    'lease_until':(first+timedelta(seconds=60)).isoformat()}
             return {**fresh,'nonce':nonce,'status':'FRESH','left_ms':60_000}
+        if custody_case:
+            from datetime import datetime,timezone
+            cutoff=E+26715
+            # Scenario reconstructs when this roster was published, not the
+            # collector's TTL. Keep the real 60s provider lease and observe
+            # only the remaining part; don't backdate the observer receipt.
+            source=cutoff-60_000
+            assert source<=clock[0]<cutoff, 'C11_CUSTODY_FIXTURE_OLD_PUBLICATION_OUTSIDE_LEASE'
+            raw={**raw,'received_at':datetime.fromtimestamp(source/1000,timezone.utc).isoformat(),
+                 'lease_until':datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat()}
+            return {**raw,'nonce':nonce,'status':'FRESH','left_ms':cutoff-clock[0]}
         if unicode_case:
             # Synthetic contract alias only: reuse harmless fixture candles as
             # injected transport response; never claim historical Chinese data.
@@ -217,6 +232,7 @@ class ReplayPublication:
                                for x in raw['rows']]}
         return {**raw,'nonce':nonce,'status':'FRESH','left_ms':W['expiry']-clock[0]}
 def main(outer):
+    custody_stage('ENTER_WORKER')
     manifest=Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()
     h=sha256(manifest).hexdigest()
     assert h==os.environ['C11_EXACT_FINAL_RUNTIME_SHA']
@@ -258,6 +274,7 @@ def main(outer):
     import startup_status
     o=DockerObserver(ROOT/'docker-observer.sqlite',B)
     f=None
+    custody_stage('VERIFIED_RUNTIME_MANIFEST')
     publication=ReplayPublication()
     b=CaptureBridge(publication,o,B,lambda:f.classification)
     b.send(dict(op='C11_PAPER_BRIDGE_V1',nonce='0'*32));b.receive(2)
@@ -267,6 +284,7 @@ def main(outer):
     got=tuple(x.symbol for x in f.read())
     assert got==(MISSING,'STBLUSDT'),got
     assert f.tracking_pairs()==(UNKNOWN_PAIR,PAIR),f.tracking_pairs()
+    custody_stage('INITIAL_NATIVE_ROSTER_VERIFIED')
     cfg=config_for(1000.0,[UNKNOWN_PAIR,PAIR])
     assert cfg['dry_run'] and not cfg['exchange'].get('key')
     seal=sha256(Path('/opt/c11_owned_modules/compiled_candidate_factory.py').read_bytes()).hexdigest()
@@ -457,6 +475,7 @@ def main(outer):
           pending.start()
       try:
           w=PaperWorker(cfg,policy,f,obs)
+          custody_stage('WORKER_CONSTRUCTED')
       finally:
           if pending is not None:pending.stop()
 
@@ -794,8 +813,43 @@ def main(outer):
                 return result
             return exact_frame(binding,first)
         first_hold=None
+        retained_rows=[]
+        @contextmanager
+        def production_verdict_pipe():
+            # Exercise the same nonblocking stderr redactor as release_stage.
+            # Only the fixture reader stands in for Docker's logging driver.
+            from retained_diagnostic import redacted_fd2_only
+            sys.stdout.flush()
+            sys.stderr.flush()
+            readfd,writefd=os.pipe()
+            stdout,stderr=os.dup(1),os.dup(2)
+            close=None
+            try:
+                os.dup2(writefd,2)
+                os.close(writefd)
+                _,close=redacted_fd2_only()
+                yield
+            finally:
+                if close is not None:
+                    close()
+                os.dup2(stdout,1)
+                os.dup2(stderr,2)
+                os.close(stdout)
+                os.close(stderr)
+                with os.fdopen(readfd,'rb') as reader:
+                    for line in reader:
+                        retained_rows.append(json.loads(line))
         for i in range(3):
-          clock[0]=E+2000+5000*i
+          clock[0]=E+((2000,26428,31462)[i] if custody_case else 2000+5000*i)
+          if custody_case and i==2:
+            publication.late_fixture=first_hold.generation+1
+            fresh=f.read()
+            assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
+            observed.meta=None
+            real_header=observed.note_authoritative_ip_header
+            observed.note_authoritative_ip_header=lambda at,_used,limit:real_header(at,limit,limit)
+            real_header(clock[0],2400,2400)
+            baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER
@@ -898,6 +952,27 @@ def main(outer):
                 if i>=1:
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
+          elif custody_case and i==2:
+            custody_stage('RENEWED_NATIVE_PROCESS_AND_REDACTOR')
+            with production_verdict_pipe():
+                w.freqtrade.process()
+                w.freqtrade.strategy.analyze_pair(PAIR)
+                w.freqtrade.strategy.analyze_pair(PAIR)
+          elif custody_case and i==1:
+            def old_frame_not_released(binding,first):
+                if first.pair==PAIR:
+                    # Explicitly delay ordinary frame release in the fixture;
+                    # custody and strategy remain real, with no fake decision.
+                    return ()
+                return exact_frame(binding,first)
+            with patch.object(WarmReleaseBinding,'frame',old_frame_not_released):
+                w.freqtrade.process()
+            custody_stage('OLD_PROTECTED_CUSTODY_CHECK')
+            assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice)
+            row=policy.bars.db.execute('SELECT observed FROM native_closed_minute_custody WHERE symbol=? AND boundary=?',
+                                      ('STBLUSDT',E)).fetchone()
+            assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'
+            assert policy.bars.range('STBLUSDT',60000,E-900000,E,clock[0])==()
           elif mixed_pressure and i==1:
             with patch.object(WarmReleaseBinding,'frame',frame_after_wait):
                 w.freqtrade.process()
@@ -933,7 +1008,12 @@ def main(outer):
           print('ORIGINAL_PAPERBOT_PROCESS_COMPLETED',i,clock[0],len(x),getattr(sc,'marker',None),
                 len(sc.queue.inflight) if sc else None, len(sc.covers) if sc else None,flush=True)
           if sc:
-            if i==0:
+            if i==0 and custody_case:
+                lane=w.freqtrade.strategy._c11_native_entry_owner
+                first_hold=lane.holds.get(PAIR)
+                custody_stage('NATIVE_FIRST_HOLD_CHECK')
+                assert first_hold is not None and first_hold.end==E, 'C11_CUSTODY_NATIVE_FIRST_HOLD_MISSING'
+            elif i==0:
                 # Isolate the later-first-analyzer scenario. The previous
                 # unscoped fixture analysis is not this scenario's first attempt.
                 lane=w.freqtrade.strategy._c11_native_entry_owner
@@ -951,6 +1031,28 @@ def main(outer):
             print('PROVEN',[(r.ticket.lane,len(r.raw))for r in sc.adapter._proven.values()],flush=True)
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
           if i<2: w._sleep(w._throttle_secs)
+        if custody_case:
+            custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
+            assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
+                'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
+            assert sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)==baseline_wires, (
+                'C11_CUSTODY_RENEWED_WIRE_NOT_ZERO')
+            analyzed,_=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')
+            assert not analyzed.empty and int(analyzed.iloc[-1]['date'].timestamp()*1000)==E-900000
+            canonical=policy.bars.range('STBLUSDT',900000,E-900000,E,clock[0])
+            assert len(canonical)==1 and float(analyzed.iloc[-1]['close'])==canonical[0].close
+            assert (PAIR,E) in sc.warm.claimed and not Trade.get_trades().all()
+            from entry_verdict_receipt import accepted_verdict_event
+            decisions=[event for event in retained_rows if (
+                event.get('schema'),event.get('symbol'),event.get('end_ms'),event.get('phase'),event.get('route')
+                )==('c11-entry-verdict-v1','STBLUSDT',E,'primary','c11_primary')]
+            assert len(decisions)==1 and accepted_verdict_event(decisions[0]) and (
+                decisions[0]['reason'] in ('NO_PRIMARY_SIGNAL','PRIMARY_SIGNAL_ONLY')), (
+                'C11_CUSTODY_RETAINED_NATIVE_DECISION_RECEIPT_MISSING_OR_NON_STRATEGY_DENIAL')
+            print('C11_CUSTODY_PRODUCTION_REDACTOR_READBACK', decisions[0]['symbol'],
+                  decisions[0]['end_ms'],1,decisions[0]['reason'],'retained_fd2',flush=True)
+            print('C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE',flush=True)
+            return
         if race_case:
             print('C11_RENEWAL_RACE_COUNTS',len(race_before),len(race_reads),len(race_verdicts),flush=True)
             print('C11_RENEWAL_RACE_LAST_STAGE',
@@ -1357,6 +1459,13 @@ if __name__=='__main__':
           else:
               main(outer)
     except BaseException as e:
+      if custody_case:
+          sites=[x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename==__file__]
+          kinds={'SystemExit','OSError','RuntimeError','AssertionError','AttributeError','OperationalException',
+                 'ValueError','KeyError','TypeError','UnboundLocalError','IndexError','FileNotFoundError','ImportError'}
+          codes=sorted(set(re.findall(r'\bC11_[A-Z0-9_]{4,85}\b',str(e))))
+          print('C11_CUSTODY_FAILURE',type(e).__name__ if type(e).__name__ in kinds else 'OtherFailure',
+                sites[-1] if sites else 0,*codes[:4],flush=True)
       print('EXACT_HOLD',type(e).__name__,str(e)[:180],[(Path(x.filename).name,x.name,x.lineno) for x in traceback.extract_tb(e.__traceback__)][-12:],flush=True)
       raise
     finally:

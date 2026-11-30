@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 
 from adapter import StrictInitialReadyAdapter
 from capture import Capture,query_for
-from causal_bars import CausalBars,MINUTE,QUARTER
+from causal_bars import CausalBars,ClosedBar,MINUTE,QUARTER
 from compiled_candidate_factory import OriginalPlan
 from coordinator import Ready
 from native_shadow_queue import Receipt
@@ -104,6 +104,26 @@ def run(control, *, verify_adoption=False):
         fresh=plan.provisional_scope(PAIR,END)
         assert fresh is not None and plan.current(fresh,now[0])
         assert plan.can_rebind_provisional(scope,fresh,now[0])
+        from dataclasses import replace
+        from native_minute_custody import load_renewed_source
+        auth=lambda:plan.current(fresh,now[0])
+        archived=load_renewed_source(store,fresh,now[0],auth)
+        assert archived is not None and archived.raw==rows
+        assert (archived.arrived_ms,archived.received_ms)==(END+21880,END+26428)
+        assert not load_renewed_source(store,fresh,END+26000,lambda:True)
+        assert not load_renewed_source(store,scope,now[0],lambda:True)
+        assert not load_renewed_source(store,replace(fresh,pair='BAD/USDT:USDT'),now[0],lambda:True)
+        assert not load_renewed_source(store,replace(fresh,end=END+QUARTER),now[0],lambda:True)
+        assert not load_renewed_source(store,fresh,now[0],lambda:False)
+        captured=store.db.execute('SELECT capture FROM native_closed_minute_capture').fetchone()[0]
+        altered=json.loads(captured)
+        altered['raw_kline_rows'][0][1]='99'
+        with store.db:
+            store.db.execute('UPDATE native_closed_minute_capture SET capture=?',(json.dumps(altered),))
+        assert not load_renewed_source(store,fresh,now[0],auth)
+        with store.db:
+            store.db.execute('UPDATE native_closed_minute_capture SET capture=?',(captured,))
+        print('C11_CUSTODY_NEW_OWNER_REVALIDATED_EXACT_RAW_AS_OF_WITHOUT_WIRE',flush=True)
         meter=SharedNativeBudget(clock)
         meter.set_scope(g+1,END)
         meter.note_authoritative_ip_header(now[0],2400,2400)
@@ -120,6 +140,13 @@ def run(control, *, verify_adoption=False):
         owner.covers.clear()
         owner.tickets.clear()
         owner.verified.clear()
+        owner.commit_and_decide.wants_multilane=lambda _scope:False
+        bot.native_paper_exchange=lambda:True
+        # A deterministic complete pre-existing closed prefix, not implied by
+        # the observed incident. Every historical bar was visible before E.
+        store.record(SYMBOL,QUARTER,tuple(
+            ClosedBar(t,t+QUARTER,100.,101.,99.,100.,150.,15000.)
+            for t in range(END-260*QUARTER,END-QUARTER,QUARTER)))
         owner.warm=WarmReleaseBinding(owner)
         owner.warm.selected.add(new_scope)  # current planned input; no wire or cover claimed
         plan.verified_readiness_at=owner.warm.readiness_at
@@ -135,7 +162,11 @@ def run(control, *, verify_adoption=False):
             print('Expected: current scope authorizes durable data without physical-wire ownership',flush=True)
             print('Actual: empty fresh covers; no prepared native input or canonical rows',flush=True)
             raise AssertionError('C11_CUSTODY_RENEWED_SCOPE_HAS_NO_DATA_ONLY_INGRESS')
-        raise AssertionError('C11_CUSTODY_READY_NEEDS_ORIGINAL_CALLBACK_AND_SQLITE_PROOF')
+        assert owner.warm.frame(scope)
+        assert tuple(b.open_ms for b in store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0]))==tuple(range(END-QUARTER,END,MINUTE))
+        assert not owner.covers and not owner.tickets and not owner.warm.claimed
+        print('C11_CUSTODY_FRESH_SCOPE_PERSISTED_EXACT_CANONICAL_BARS_WITHOUT_WIRE',flush=True)
+
     store.db.close()
 
 
