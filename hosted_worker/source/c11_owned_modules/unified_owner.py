@@ -156,6 +156,59 @@ class UnifiedScheduler:
         ordered=tuple(by_lane[k] for k in ('1m','5m','15m'))
         return self.adapter.normalize(scope,ordered) is None
 
+    def _end_original_history_owners(self,end):
+        if getattr(self,'_original_history_end',None)!=end:
+            self._original_history_end=end
+            self._original_public_admitted=set()
+            self._terminal_data_admitted=set()
+            self._terminal_data_release={}
+
+    def _release_unwired_terminal_history(self,task,scope,ticket):
+        key=(scope.symbol,scope.end)
+        if (self._original_history_end!=scope.end
+                or key in self._original_public_admitted or key in self._terminal_data_admitted
+                or scope not in self.warm.selected or task.tf!='1m'
+                or getattr(task,'triad_only',False)
+                or self.plan.last.get((scope.generation,scope.end,scope.pair))!=((task,scope,ticket),)
+                or self.marker!=(scope.generation,scope.end)
+                or not self.plan.current(scope,self.wall())
+                or any(job.symbol==scope.symbol and job.end==scope.end for job,_,_ in self.queue.inflight.values())):
+            return False
+        self._terminal_data_release[key]=scope
+        self._transition(scope,'ORIGINAL_UNWIRED_TERMINAL_DATA_RELEASED')
+        return True
+
+    def unwired_terminal_history_current(self,f,scope,now):
+        self._owner()
+        if getattr(self,'_original_history_end',None)!=scope.end:
+            return False
+        key=(scope.symbol,scope.end)
+        original=self._terminal_data_release.get(key)
+        return (original is not None and key not in self._original_public_admitted
+                and (f.symbol,f.pair,f.generation,f.boundary)==
+                    (scope.symbol,scope.pair,scope.generation,scope.end)==
+                    (original.symbol,original.pair,original.generation,original.end)
+                and self.marker==(scope.generation,scope.end)
+                and scope.end<=now<scope.expires<=original.expires
+                and self.plan.current(original,now))
+
+    def unwired_terminal_history_admitted(self,scope):
+        self._owner()
+        return ((scope.symbol,scope.end) in getattr(self,'_terminal_data_admitted',()))
+
+    def note_unwired_terminal_history_admitted(self,scope):
+        self._owner()
+        key=(scope.symbol,scope.end)
+        old=self._terminal_data_release.get(key)
+        if (old is not None and self.marker==(scope.generation,scope.end)
+                and (old.pair,old.symbol,old.generation,old.end)==
+                    (scope.pair,scope.symbol,scope.generation,scope.end)):
+            # The data lane already acquired a real reservation from the
+            # same meter. From here an uncertain outcome cannot duplicate
+            # a physical request, and supplies no rank/decision permission.
+            self._terminal_data_admitted.add(key)
+            self._transition(scope,'ORIGINAL_UNWIRED_TERMINAL_DATA_ADMITTED')
+
     def offer_after_protection(self,bot):
         result=self._offer_after_protection(bot)
         lane=getattr(self,'public_oi',None)
@@ -180,6 +233,7 @@ class UnifiedScheduler:
             self._count('no_plan')
             return 'HOLD_UNPROVEN_ORIGINAL_PLAN'
         generation,end,items=plan
+        self._end_original_history_owners(end)
         _,held=self.plan.entries()
         accepted_symbols={r.symbol for r in held if r.generation==generation}
         if self.first_gate is not None:
@@ -267,7 +321,8 @@ class UnifiedScheduler:
             q=query_for(task)
             key=(scope.symbol,{'1m':60000,'5m':300000,'15m':900000}[task.tf],
                  int(q['startTime']),scope.end,int(q['limit']))
-            if key in self.covers or reqid in self.retired:
+            if (key in self.covers or reqid in self.retired or
+                    (scope.symbol,scope.end) in self._terminal_data_admitted):
                 self.pending_roster.retire(reqid)
                 continue
             if not self.adapter.register_original_dispatch(task,scope,reqid):continue
@@ -283,9 +338,18 @@ class UnifiedScheduler:
                         self._transition(scope,why)
                 # No physical Future was created by queue if rejected.
                 # Return its unissued ticket so no artificial cap is consumed.
-                self.adapter.forget_unsent(reqid)
+                forgotten=self.adapter.forget_unsent(reqid)
+                detail=getattr(self.queue,'last_direct_reason',None)
+                from diagnostic_schema import DIRECT_BUDGET_DENIAL
+                if detail in DIRECT_BUDGET_DENIAL:
+                    self._transition(scope,DIRECT_BUDGET_DENIAL[detail])
+                if forgotten and detail in ('HISTORY_BUDGET_REQUEST_COUNT','HISTORY_BUDGET_WEIGHT_COUNT'):
+                    self._release_unwired_terminal_history(task,scope,reqid)
                 continue
             self._count('submitted')
+            original_key=(scope.symbol,scope.end)
+            self._original_public_admitted.add(original_key)
+            self._terminal_data_release.pop(original_key,None)
             self.pending_roster.retire(reqid)
             self.covers[key]=scope
             self.tickets[key]=reqid

@@ -46,7 +46,8 @@ class Host:
         self.budget.costs=costs
         if used is not None:self.budget.note_authoritative_ip_header(self.now,used,2400)
         self.original=[]
-        self.executor=N(exclusive_parallelism=1,capture=Capture(E,seconds))
+        self.executor=N(exclusive_parallelism=1,capture=Capture(E,seconds),
+                        owned_proof_matches=lambda _job,payload:payload is not None)
         self.executor.submit_original_public=self.submit_original
         self.queue=WorkerOwnedPublicQueue(worker=worker,wall=seconds,authority=self.plan.current,
             protection_due=lambda:False,executor=self.executor,global_limiter=self.budget,
@@ -126,5 +127,95 @@ def missing_terminal_after_local_admission_refusal():
     finally:h.close()
 
 
+def candidate_and_meter_negative_cases():
+    # A trusted meter that has no physical room does not permit data even
+    # when the direct local cap failed first. Pause/missing header/venue
+    # reserve-only refusal never even yields a local-cap authority witness.
+    for used,costs,paused,expect in ((None,(96,96),False,'submit_rate_header_missing'),
+             (2400,(96,96),False,'HISTORY_BUDGET_REQUEST_COUNT'),
+             (1200,(0,0),False,'HISTORY_BUDGET_IP_RESERVE'),
+             (100,(96,96),True,'HISTORY_BUDGET_PAUSED')):
+        h=Host(costs=costs,used=used)
+        try:
+            if paused:h.budget.optional_wire_fault(429,60_000)
+            h.cycle()
+            assert h.queue.last_direct_reason==expect, (
+                'C11_SQD_DETAILED_DIRECT_REFUSAL_DIVERGENCE',expect,h.queue.last_direct_reason)
+            assert not h.grants and not h.sends and not h.original and not h.budget.pending
+            assert not h.store.range(S,MINUTE,E-QUARTER,E,h.now)
+        finally:h.close()
+
+    h=Host()
+    try:
+        h.run._offer_after_protection(h.bot)
+        scope=h.plan.provisional_scope(P,E)
+        assert scope is not None and h.run.unwired_terminal_history_current(h.fact,scope,h.now)
+        for wrong in (N(**(vars(h.fact)|{'pair':'OTHER/USDT:USDT'})),
+                      N(**(vars(h.fact)|{'symbol':'OTHERUSDT'})),
+                      N(**(vars(h.fact)|{'generation':G+1})),
+                      N(**(vars(h.fact)|{'boundary':E+QUARTER}))):
+            assert not h.run.unwired_terminal_history_current(wrong,scope,h.now)
+        h.now=E+60_000
+        h.tick()
+        assert not h.run.unwired_terminal_history_current(h.fact,scope,h.now)
+        assert not h.grants and not h.budget.pending
+    finally:h.close()
+    print('C11_SQD_EXACT_AUTHORITY_HEADER_IP_BACKOFF_AND_SCOPE_GUARDS',flush=True)
+
+
+def original_owner_never_duplicated_and_data_uses_only_real_headroom():
+    h=Host(costs=(0,0))
+    try:
+        h.cycle()
+        assert len(h.original)==1 and not h.grants and len(h.queue.inflight)==1
+        job,token,claim=h.original[0]
+        assert h.budget.pending[job.ticket] is token and not h.budget.sent
+        assert claim() and h.budget.sent[job.ticket] is token
+        # The old original owner's issued receipt may fail or arrive late;
+        # removing its pending entry still cannot authorize a second wire.
+        (_,future,_)=h.queue.inflight[job.ticket]
+        future.set_result(None)
+        h.budget.costs=(96,96)
+        h.cycle()
+        h.cycle()
+        assert not h.queue.inflight and not h.grants and not h.sends
+        assert h.budget.sent[job.ticket] is token
+    finally:h.close()
+
+    # Existing actual venue headroom is consumed by another pending typed
+    # reservation first; when that unsent reservation is truly released,
+    # the original preclaim no longer blocks this exact terminal refill.
+    h=Host(used=2303)
+    unrelated=PrimaryMinuteJob('OTHERUSDT',G,E,E+60_000,E-QUARTER,E,'f'*32)
+    token=h.budget.try_reserve_history(unrelated)
+    try:
+        assert token is not None
+        h.cycle()
+        assert h.budget.last_history_hold=='HISTORY_BUDGET_IP_RESERVE'
+        assert not h.grants and not h.budget.sent
+        h.budget.release_if_never_sent(token)
+        h.cycle()
+        assert len(h.grants)==1 and not h.budget.sent
+        h.cycle()
+        assert h.grants==h.sends and len(h.sends)==1
+    finally:h.close()
+
+    # A real header change between accepted reservation and physical GO
+    # must be rechecked. An uncertain issued fallback does not duplicate.
+    h=Host()
+    try:
+        h.cycle()
+        assert len(h.grants)==1 and not h.budget.sent
+        h.budget.note_authoritative_ip_header(h.now,2400,2400)
+        h.cycle()
+        h.cycle()
+        assert len(h.grants)==1 and not h.budget.pending and not h.sends and not h.original
+        assert not h.store.range(S,MINUTE,E-QUARTER,E,h.now)
+    finally:h.close()
+    print('C11_SQD_NATIVE_OR_DATA_SINGLE_OWNER_REAL_HEADROOM_ONLY',flush=True)
+
+
 if __name__=='__main__':
     missing_terminal_after_local_admission_refusal()
+    candidate_and_meter_negative_cases()
+    original_owner_never_duplicated_and_data_uses_only_real_headroom()

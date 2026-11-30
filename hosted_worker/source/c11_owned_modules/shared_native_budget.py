@@ -30,6 +30,7 @@ class SharedNativeBudget:
         self.escrow_scope=None
         self.boundary_spend=deque(maxlen=8)
         self.last_reserve_status=None
+        self.last_direct_reason=None
         self.pre_scope_incumbent={}
         self.pre_scope_history={}
 
@@ -204,6 +205,7 @@ class SharedNativeBudget:
     def try_reserve(self,j):
         with self.lock:
             self.last_reserve_status='submit_rate'
+            self.last_direct_reason=None
             if self.marker!=(j.generation,j.end) or j.ticket in self.sent or j.ticket in self.pending:
                 return None
             is_recheck=getattr(j.native_task,'triad_only',False)
@@ -211,9 +213,14 @@ class SharedNativeBudget:
                 if self.escrow<1 or self.escrow_scope!=(j.symbol,j.generation,j.end,j.expires) or j.weight!=1:
                     return None
                 self.escrow-=1
-            denial=self._denial(j.weight)
+            denial=self._denial(j.weight,history_detail=True)
             if denial is not None:
-                self.last_reserve_status=denial
+                self.last_reserve_status=('submit_rate' if denial.startswith('HISTORY_BUDGET_') else denial)
+                # Values come from the same locked evaluation used for the
+                # actual refusal. Never infer that a stale/duplicate ticket
+                # was unwired from the old aggregate submit_rate bucket.
+                if not is_recheck:
+                    self.last_direct_reason=denial
                 if is_recheck:self.escrow+=1
                 return None
             t=Token(self.marker,j.ticket,j.weight);self.pending[t.ticket]=t;return t
