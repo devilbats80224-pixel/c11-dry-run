@@ -28,6 +28,7 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
     history_gate=[]
     typed_requests=[]
     peers=[]
+    peer_errors=[]
     receipts={row['timeframe']:row for row in receipts}
     clock[0]=end+2_000
     start=end-QUARTER
@@ -77,12 +78,19 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
     def start_peer():
         p,c=socket.socketpair()
         p.setblocking(False);c.setblocking(False)
+        async def launch():
+            loop=asyncio.get_running_loop()
+            loop.set_exception_handler(lambda _loop,ctx:peer_errors.append(
+                type(ctx['exception']).__name__ if 'exception' in ctx else 'MissingException'))
+            await shared_history_child.serve(c,3,FixtureSession())
         def serve():
             with c:
                 try:
-                    asyncio.run(shared_history_child.serve(c,3,FixtureSession()))
+                    asyncio.run(launch())
                 except ConnectionResetError:
                     pass
+                except (OSError,ValueError,TypeError,AttributeError) as e:
+                    peer_errors.append(type(e).__name__)
         thread=Thread(target=serve,name='offline-typed-warm-tape',daemon=True)
         thread.start()
         peers.append(thread)
@@ -178,8 +186,8 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
             committed.extend(bars_now)
         # Give the actual offline IPC child scheduling time, not permission
         # to cross a future source generation or close.
-        time.sleep(.035)
-        clock[0]+=500
+        time.sleep(.15)
+        clock[0]+=100
     bars.inputs=existing_inputs
     run._release_unwired_terminal_history=try_release
     stage={x.get('stage') for x in offers}
@@ -188,6 +196,12 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
           int(any(s.symbol==symbol and s.end==end for s in run.warm.selected)),
           int(any(s==symbol for s,_ in h.tap.caps)),
           int(end in raw_frames),int(end in holds),flush=True)
+    print('C11_TYPED_WARM_PUBLIC_STAGES',*sorted(stage),flush=True)
+    reasons=sorted({x['stage_reason'] for x in offers if 'stage_reason' in x})
+    if reasons:
+        print('C11_TYPED_WARM_REPLY_REASONS',*reasons,flush=True)
+    if peer_errors:
+        print('C11_TYPED_WARM_PEER_ERRORS',*sorted(set(peer_errors)),flush=True)
     if history_gate:
         print('C11_TYPED_WARM_SCHEDULER_GATE',*sorted(set(history_gate)),flush=True)
     print('C11_TYPED_WARM_WORKER_STAGE',len(typed_requests),len(committed),len(stage),

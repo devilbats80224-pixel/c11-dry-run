@@ -304,6 +304,10 @@ if errors:
         print('typed prerequisites (release attempts, accepted, warm scope, authenticated rank, provider E, first HOLD): '+typed_prerequisites[-1])
     if typed_gates:
         print(typed_gates[-1])
+    typed_detail=[row for row in rows if re.fullmatch(
+        r'C11_TYPED_WARM_(?:PUBLIC_STAGES|REPLY_REASONS|PEER_ERRORS)(?: [A-Za-z0-9_]{1,65}){1,14}',row)]
+    for row in typed_detail[-3:]:
+        print(row)
     if typed_stage:
         print('typed data (HTTP reads, durable bars, stages, ownership): '+typed_stage[-1])
     if typed:
