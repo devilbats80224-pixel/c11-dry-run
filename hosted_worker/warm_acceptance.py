@@ -216,7 +216,13 @@ class ReplayPublication:
         if custody_case:
             from datetime import datetime,timezone
             cutoff=E+26715
-            raw={**raw,'lease_until':datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat()}
+            # Scenario reconstructs when this roster was published, not the
+            # collector's TTL. Keep the real 60s provider lease and observe
+            # only the remaining part; don't backdate the observer receipt.
+            source=cutoff-60_000
+            assert source<=clock[0]<cutoff, 'C11_CUSTODY_FIXTURE_OLD_PUBLICATION_OUTSIDE_LEASE'
+            raw={**raw,'received_at':datetime.fromtimestamp(source/1000,timezone.utc).isoformat(),
+                 'lease_until':datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat()}
             return {**raw,'nonce':nonce,'status':'FRESH','left_ms':cutoff-clock[0]}
         if unicode_case:
             # Synthetic contract alias only: reuse harmless fixture candles as
