@@ -35,9 +35,10 @@ def rows(channel, days, *, lower=0):
     return tuple(out)
 
 
-def main():
+def derive(store=None):
     now = END+1000
-    store = CausalBars(':memory:')
+    owned=store is None
+    store = CausalBars(':memory:') if owned else store
     AtrErCheckpoint(store)
     fact = N(symbol=SYMBOL,pair=PAIR,origin=LISTING,boundary=END)
     owner = N(store=store,check_store=lambda:None,tap=N(current=lambda x:x is fact),
@@ -81,10 +82,12 @@ def main():
             **features,bound_oi=bound,as_of_ms=now)
         assert verdict.state=='PRIMARY_SIGNAL_ONLY', ('C11_NOV01_RSR_NATIVE_PRIMARY_DIVERGENCE',verdict)
         print('C11_NOV01_RSR_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
+        return primary,state.closed(),ratio
     finally:
         lane.close()
-        store.db.close()
+        if owned:
+            store.db.close()
 
 
 if __name__=='__main__':
-    main()
+    derive()

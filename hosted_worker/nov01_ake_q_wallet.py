@@ -120,6 +120,10 @@ def after_ake_exit(bot, store, ake_trade_id):
             called = bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag='c11_supplement')
     finally:
         ADMISSION.reset(token)
+        # The native ArchivedRoutes.supplement caller always releases
+        # these call-scoped markers, including after a valid own fill.
+        bot.entry_journal.pending_sweep = None
+        bot._sweep_offer = None
     assert called, ('C11_AKE_Q_SAME_NATIVE_WALLET_Q_ORDER_REFUSED', trace)
     (opened,) = Trade.get_open_trades()
     (order,) = opened.orders
@@ -134,3 +138,5 @@ def after_ake_exit(bot, store, ake_trade_id):
     print('C11_AKE_Q_SAME_NATIVE_WALLET_Q_FILLED_PERSISTED', EXPECTED, actual, flush=True)
     from nov01_q_hold_for_rsr import continue_q
     continue_q(bot, store, opened)
+    from nov01_rsr_same_wallet import enter_rsr
+    enter_rsr(bot,store)

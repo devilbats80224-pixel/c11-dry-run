@@ -50,7 +50,7 @@ def main():
                     for day in DAYS[1:] for channel in ('5m', '15m', '1h')]
         pending += [workers.submit(download, root, 'RSRUSDT', day, '1m') for day in GWEI_WARM]
         pending += [workers.submit(download, root, 'RSRUSDT', day, channel)
-                    for day in DAYS[1:] for channel in ('5m', '15m')]
+                    for day in DAYS[1:] for channel in ('5m', '15m', '1h')]
         for f in pending:
             f.result()
 
