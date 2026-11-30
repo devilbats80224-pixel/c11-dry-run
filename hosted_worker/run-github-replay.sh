@@ -55,6 +55,13 @@ if [ "$2" = build ]; then
             exit 2
         fi
     done
+    for day in 23 24 25 26 27 28 29 30; do
+        file=AKEUSDT-1m-2026-10-$day.zip
+        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
+            echo "C11_HISTORICAL_WARM_DOWNLOAD_FAILED: expected pinned Binance warmup minutes; failed archive $file." >&2
+            exit 2
+        fi
+    done
     python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
     mkdir -m 755 "$out/lista-public"
     for day in 19 20 21 22 23; do
@@ -163,10 +170,10 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
-          test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py)
+          test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
             set -- --mount "type=bind,src=$out/c11-history-public,dst=/c11-history-public,readonly" \
                 --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/ake-input-tools/historical_public_inputs.py,readonly" \
                 --mount "type=bind,src=$d/ake_native_archive_tape.py,dst=/ake-input-tools/ake_native_archive_tape.py,readonly"

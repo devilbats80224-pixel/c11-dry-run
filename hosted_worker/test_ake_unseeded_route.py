@@ -1,0 +1,137 @@
+"""Bounded historical discovery from exchange bytes; no expected order injected."""
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import json
+from pathlib import Path
+from struct import pack
+from types import SimpleNamespace as N
+from unittest.mock import patch
+
+from ake_native_archive_tape import ROOT, SYMBOL, METRICS, historical_usd_ratio, market_window
+from archived_routes import sweep_offer
+from atr_er_checkpoint import AtrErCheckpoint
+from auto_cold_archive import AutoColdAdmission
+from causal_bars import CausalBars, ClosedBar, FIVE, MINUTE, QUARTER
+from closed_oi_value import DAY
+from historical_public_inputs import kline_day, oi_day
+from live_signal_evidence import RuntimeRouteEvidence
+from observer_store import ObserverStore
+
+# Exact archived OHLCV day digests (big-endian epoch ms and five float64s).
+# Warmup is input only. It never opens positions or consumes order capacity.
+WARM = {
+    '2026-10-23':'e439b4a257c1531230c146a5d541a35791746e7f3e4fd839ef9cc4dd6234bf93',
+    '2026-10-24':'83894b4e1d0c000f7ff267124377e9105624095ec93b61ded5d4aedec7298e61',
+    '2026-10-25':'58857ebcb0114e87a4525ccb1a852b020405446c3d5f9d71a5690d0fec6b9b18',
+    '2026-10-26':'ef8f904af81de39fcc773c540bdba593daa10564d1a6a7470f70fc7ba948851c',
+    '2026-10-27':'b333696d08be381ffcdce2040b736f0d34e515f75e9e6b41e3da06261a858aee',
+    '2026-10-28':'a65fb6b3073009458463608f4ffc271a3bc83f857274f844cd1b65a2c53dff7b',
+    '2026-10-29':'816da53675dacbc6bf76c3fb204fd751090af19f5e45293fd2f566985e8de1d9',
+    '2026-10-30':'c7d8a07f9cd3caa9682e6445c14cd92ec67832bb8df52caceb48ca6a24cac7e6',
+    '2026-10-31':'7616c29a9353646ce3748da48c01b65b3c7619f88a3a327993bf3c4826f25eff',
+}
+# Binance exchangeInfo archive b2be0b98752dce9688beec43740327afda89a03417bcda19f3ce9087c9b2624b.
+LISTING = 1758889800000
+TAIPEI_FIRST_NOV = 1793462400000
+CROSS = 1793472900000
+BOUNDARY = 1793473200000
+EXPECTED = 1793474100000
+PAIR = 'AKE/USDT:USDT'
+
+
+def market_minutes():
+    bars = []
+    for key, expected in WARM.items():
+        p = ROOT / f'{SYMBOL}-1m-{key}.zip'
+        blob = p.read_bytes()
+        rows = list(kline_day(blob,sha256(blob).hexdigest(),SYMBOL,'1m',date.fromisoformat(key)))
+        check = sha256()
+        for opened, closed, *values in rows:
+            record = tuple(map(float,values))
+            check.update(pack('>q5d',opened,*record[:5]))
+            bars.append(ClosedBar(opened,closed,*record))
+        assert len(rows)==1440 and check.hexdigest()==expected, (
+            'C11_AKE_HISTORICAL_WARM_INPUT_MISMATCH',key,len(rows),check.hexdigest())
+    assert all(a.open_ms+MINUTE==b.open_ms for a,b in zip(bars,bars[1:])), 'C11_AKE_WARM_GRID_GAP'
+    return bars
+
+
+def discovery():
+    assert TAIPEI_FIRST_NOV < CROSS < BOUNDARY < EXPECTED
+    minutes = market_minutes()
+    raw = {}
+    for day,pin in METRICS.items():
+        f=ROOT/f'{SYMBOL}-metrics-{day}.zip'
+        raw.update(oi_day(f.read_bytes(),pin,SYMBOL,day))
+    oi = ObserverStore(':memory:')
+    store = CausalBars(':memory:')
+    AtrErCheckpoint(store)
+    now=[CROSS-1]
+    def no_external(*_):
+        raise AssertionError('C11_HISTORICAL_DISCOVERY_ATTEMPTED_NETWORK')
+    lane = AutoColdAdmission(lambda: now[0],no_external)
+    fact=N(symbol=SYMBOL,pair=PAIR,origin=LISTING,boundary=BOUNDARY)
+    owner=N(store=store, check_store=lambda:None, tap=N(current=lambda f:f is fact),
+            cold_delivery_window=lambda:True,cold_delivery_allows=lambda f:f is fact)
+    bot=N(exchange=N(markets={PAIR:dict(id=SYMBOL,info={'onboardDate':LISTING})}),
+          position_observer=N(store=oi),policy=N(bars=store))
+    # For this one-symbol historical case, rank eligibility is reconstructed
+    # from known USD values. The live rank/authorization path is not invoked.
+    bot.feed=N(candidate=lambda _p:None)
+    bot.observed_ranked=lambda f:f is bot.feed.candidate(PAIR)
+    ev=RuntimeRouteEvidence(None)
+    try:
+        idx=0
+        known=set()
+        offers=[]
+        for e in range(CROSS-FIVE,EXPECTED+FIVE,FIVE):
+            now[0]=e+1000
+            start=idx
+            while idx<len(minutes) and minutes[idx].received_ms<=e:
+                idx+=1
+            store.record(SYMBOL,MINUTE,tuple(minutes[start:idx]))
+            assert not store.range(SYMBOL,MINUTE,e,e+MINUTE,now[0]), 'C11_AKE_FUTURE_MINUTE_VISIBLE'
+            for t in (e-FIVE-DAY,e-FIVE):
+                if t not in known:
+                    body=json.dumps([{'symbol':SYMBOL,'timestamp':t,'sumOpenInterestValue':str(raw[t])}]).encode()
+                    # Separate archive-visible time from real live HTTP receipts.
+                    oi.record_usd_oi(SYMBOL,t,t,now[0],now[0],body)
+                    known.add(t)
+            ratio=historical_usd_ratio(e,now[0])
+            assert ratio is not None
+            candidate=N(symbol=SYMBOL) if ratio>=Decimal('.20') else None
+            bot.feed.candidate=lambda _p,c=candidate:c
+            if e==CROSS:
+                assert lane.offer_retained(owner,fact)=='AUTO_RETAINED_MINUTES_QUEUED', 'C11_AKE_WARM_NOT_QUEUED'
+                lane.tick(owner,prepare_only=True)
+                lane.active[2].result(timeout=45)
+                lane.tick(owner,ready_only=True)
+                assert store.contract_segment(SYMBOL,LISTING,now[0]) is not None, 'C11_AKE_WARM_NOT_INSTALLED'
+            if candidate is None:
+                assert ev.sweep(bot,PAIR,now[0]) is None, 'C11_AKE_NEGATIVE_OI_OFFERED'
+                continue
+            # Read copied *closed*, independently pinned native fives where
+            # needed for sizing/quote; the 15m primary continues from minutes.
+            fives=market_window('5m',e-6*FIVE,e,now[0])
+            store.record(SYMBOL,FIVE,tuple(ClosedBar(t,t+FIVE,*x) for t,*x in fives))
+            with patch('live_signal_evidence.now_ms',return_value=now[0]):
+                basis=ev.sweep(bot,PAIR,now[0])
+                proposal=sweep_offer(basis)
+            offers.append((e,proposal))
+            print('C11_AKE_HISTORICAL_DISCOVERY',e,'OFFER' if proposal else 'NO_OFFER',
+                  'BASIS' if basis else 'NO_BASIS',flush=True)
+        found=[(t,o) for t,o in offers if o is not None]
+        assert len(found)==1 and found[0][0]==EXPECTED, (
+            'C11_AKE_HISTORICAL_FIRST_DIVERGENCE', 'expected one original unseeded offer',EXPECTED,
+            'actual offers',[(t,o.symbol) for t,o in found])
+        assert (found[0][1].symbol,found[0][1].episode_start)==(SYMBOL,CROSS)
+        print('C11_HOSTED_AKE_ORIGINAL_UNSEEDED_OFFER',EXPECTED,flush=True)
+    finally:
+        lane.close()
+        oi.db.close()
+        store.db.close()
+
+
+if __name__=='__main__':
+    discovery()
