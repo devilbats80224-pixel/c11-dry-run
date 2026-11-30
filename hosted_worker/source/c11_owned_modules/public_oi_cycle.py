@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from sqlite3 import OperationalError
 from threading import Lock, get_ident
 
-from oi_deficit import missing_oi_at
+from oi_deficit import read_owned_oi_tape
 from closed_oi_value import FIVE
 from public_oi_owner import PublicOiOwner
 from public_oi_receipt import OiRange, apply_receipt, fetch_receipt
@@ -22,19 +22,7 @@ class PublicOiAcquisition:
             raise RuntimeError('C11_PUBLIC_OI_CYCLE_OWNER')
 
     def deficit(self, symbol, decision, at):
-        # Extend the local read horizon when the first missing point is
-        # outside the pages already inspected. Do not request old pages
-        # blindly or treat the page boundary as a known negative.
-        oldest = decision
-        facts = []
-        while oldest > FIVE:
-            end = oldest - FIVE
-            oldest = max(FIVE, end - 499 * FIVE)
-            facts.extend(self.store.usd_oi_as_of(symbol, oldest, end, at))
-            missing = missing_oi_at(symbol, decision, at, facts)
-            if not missing or min(missing) >= oldest:
-                return missing
-        return missing_oi_at(symbol, decision, at, facts)
+        return read_owned_oi_tape(self.store, symbol, decision, at)[1]
 
     def cycle(self, candidates):
         self._owner()

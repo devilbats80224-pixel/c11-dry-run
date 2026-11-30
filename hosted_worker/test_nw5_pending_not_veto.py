@@ -17,7 +17,7 @@ rows = (
     ClosedBar(end-2*FIVE, end-FIVE, 100, 102, 99, 101, 50, 5050),
     ClosedBar(end-FIVE, available, 101, 103, 100, 102, 50, 5100),
 )
-observer = NS(point=lambda *_: (17, 1, Decimal('.21')))
+tape = NS(ratio=lambda _: Decimal('.21'))
 
 
 def minute(t, veto):
@@ -28,7 +28,7 @@ def minute(t, veto):
 
 def offer(store, at):
     with patch('nw5_entry.nw_flags', return_value=((), (True, True), {end})),             patch('nw5_entry._rpd_status', return_value='PASS'):
-        return first_offer(store, observer, symbol, end, end, at, rows)
+        return first_offer(store, tape, symbol, end, end, at, rows)
 
 
 for veto in (False, True):
