@@ -236,7 +236,8 @@ warm() {
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
     if [ "$2" = warm-terminal-gap ]; then terminal_gap=yes; fi
     if [ "$2" = warm-unicode ]; then unicode=yes; fi
-    if [ "$2" = warm-missing-analysis ]; then missing=yes; fi
+    renewal_budget=no
+    if [ "$2" = warm-missing-analysis ]; then missing=yes; renewal_budget=yes; fi
     if [ "$2" = warm-primary-renewal-race ]; then renewal_race=yes; fi
     docker run --rm --pull never --network none --read-only --user 1000:2000 \
       --cpus 1 --memory 768m --pids-limit 64 --cap-drop ALL --security-opt=no-new-privileges \
@@ -244,7 +245,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -356,11 +357,14 @@ PYFAIL
       grep -Fx NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK "$out/warm-runtime.log" &&
       grep -E '^C11_UNREADY_PEER_DOES_NOT_DELAY_ORIGINAL_CALLBACK [0-9]+$' "$out/warm-runtime.log" ||
       { echo C11_HOSTED_WORKER_CASE_FAILED warm-original-callback; return 1; }
+    if [ "$renewal_budget" = yes ]; then
+      test "$(grep -Fxc C11_WARM_BUDGET_FRESH_SCOPE_ONE_CALLBACK_WITHOUT_EXTRA_WIRE "$out/warm-runtime.log")" = 1
+    fi
     if [ "$missing" = yes ]; then
       count="$(grep -E -c '^C11_LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)$' "$out/warm-runtime.log" || :)"
-      if [ "$count" != 2 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
+      if [ "$count" != 3 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
           ! awk '/^C11_FRESH_READY_OFFSET_MS / && $2>0 && $2<60000 { ok=1 } END { exit !ok }' "$out/warm-runtime.log"; then
-          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: two known original results, one before the previous nominal expiry and one at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: known original results before previous nominal expiry, under exhausted shared budget at +31462ms and at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           return 1
       fi
       grep -E '^C11_(LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)|FRESH_READY_OFFSET_MS [0-9]+)$' "$out/warm-runtime.log"
