@@ -18,7 +18,7 @@ PAIR='FIXTURE/USDT:USDT'
 SYMBOL='FIXTUREUSDT'
 
 
-def run(control):
+def run(control, *, verify_adoption=False):
     now=[END+8000]
     g=10060
     pending=[N(symbol=SYMBOL,pair=PAIR,rank=3,ratio=Decimal('.31'),generation=g,
@@ -94,6 +94,48 @@ def run(control):
         assert tuple(r[0] for r in json.loads(body))==tuple(range(END-QUARTER,END,MINUTE))
     else:
         assert stage is None, ('C11_UNTRUSTED_TERMINAL_DATA_ACQUIRED_CUSTODY',control)
+    if verify_adoption:
+        from dedicated_queue import Job
+        from shared_native_budget import SharedNativeBudget
+        from warm_release_binding import WarmReleaseBinding
+
+        bot.feed.latest_owner_observation=(N(symbol=SYMBOL,pair=PAIR,rank=3,ratio=Decimal('.31'),
+            generation=g+1,received_at=2,expires_ns=(END+58_000)*1_000_000),)
+        fresh=plan.provisional_scope(PAIR,END)
+        assert fresh is not None and plan.current(fresh,now[0])
+        assert plan.can_rebind_provisional(scope,fresh,now[0])
+        meter=SharedNativeBudget(clock)
+        meter.set_scope(g+1,END)
+        meter.note_authoritative_ip_header(now[0],2400,2400)
+        new_task,new_scope,new_ticket=plan(bot)[2][0]
+        job=Job(new_ticket,SYMBOL,g+1,END,new_scope.expires,'1m',1,new_task,new_ticket)
+        assert meter.try_reserve(job) is None and meter.last_reserve_status=='submit_rate'
+        assert not meter.sent and not meter.pending and meter.costs==(0,0)
+        assert (new_scope.symbol,new_scope.end,new_scope.generation)==(SYMBOL,END,g+1)
+        owner.thread=get_ident()
+        owner.closed=False
+        owner.first_gate=None
+        owner.plan=plan
+        owner.marker=(g+1,END)
+        owner.covers.clear()
+        owner.tickets.clear()
+        owner.verified.clear()
+        owner.warm=WarmReleaseBinding(owner)
+        owner.warm.selected.add(new_scope)  # current planned input; no wire or cover claimed
+        plan.verified_readiness_at=owner.warm.readiness_at
+        events=[]
+        owner._transition=lambda _scope,label,*args:events.append(label)
+        ready=owner.revisit_ready(scope,PAIR,END)
+        if not ready:
+            assert events==['REVISIT_ORIGINAL_LEASE_EXPIRED'], events
+            assert not owner.warm.claimed and owner.warm.late is None and owner.warm.prepared is None
+            assert not store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0])
+            print('Case: renewed protected staged terminal market data under saturated shared budget',flush=True)
+            print('Last success: verified staged receipt with exact cutoff and newly current rank; quota correctly denied wire',flush=True)
+            print('Expected: current scope authorizes durable data without physical-wire ownership',flush=True)
+            print('Actual: empty fresh covers; no prepared native input or canonical rows',flush=True)
+            raise AssertionError('C11_CUSTODY_RENEWED_SCOPE_HAS_NO_DATA_ONLY_INGRESS')
+        raise AssertionError('C11_CUSTODY_READY_NEEDS_ORIGINAL_CALLBACK_AND_SQLITE_PROOF')
     store.db.close()
 
 
@@ -101,3 +143,5 @@ if __name__=='__main__':
     for control in (None,'late','protected','wrongscope','fenced','conflict','unverified','uncertain'):
         run(control)
     print('C11_PROTECTED_NATIVE_MINUTE_PERSISTED_DATA_ONLY_AFTER_FENCE',flush=True)
+
+    run(None, verify_adoption=True)
