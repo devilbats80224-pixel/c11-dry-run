@@ -173,6 +173,27 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert all(b.open_ms-a.open_ms==QUARTER for a,b in zip(basis,basis[1:]))
             assert reader(reopened,SYMBOL,listing+QUARTER,proof,CUTOFF,WALL,(CUTOFF,))==((),None)
             assert reader(reopened,SYMBOL,listing,proof,CUTOFF,WALL-1,(CUTOFF,))==((),None)
+            # A local bootstrap is not proof that older source candles exist.
+            # Store a real one-quarter hole well outside the NW15 lane and
+            # another earlier hole. Ask for only the first unmet interval.
+            gap=CUTOFF-800*QUARTER
+            older=gap-2*QUARTER
+            with reopened.db:
+                for t in (gap,older):
+                    reopened.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
+                                        (SYMBOL,QUARTER,t))
+            plan=getattr(routes,'sweep_quarter_deficit',lambda *_:None)
+            with patch.object(routes,'alternate_events',side_effect=convergence):
+                expected=(gap,gap+QUARTER)
+                actual=plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))
+                assert actual==expected, (
+                    f'C11_SWEEP_FIRST_MISSING_PAGE_NOT_PLANNED expected={expected} actual={actual}')
+                assert plan(reopened,SYMBOL,listing+QUARTER,proof,CUTOFF,WALL,(CUTOFF,)) is None
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL-1,(CUTOFF,)) is None
+                reopened.record(SYMBOL,QUARTER,(ClosedBar(gap,WALL,100,101,99,100,10,1000),))
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))==(older,older+QUARTER)
+                reopened.record(SYMBOL,QUARTER,(ClosedBar(older,WALL,100,101,99,100,10,1000),))
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,)) is None
         finally:
             reopened.db.close()
         print('C11_2020_LISTING_RECENT_LOCAL_RECONSTRUCTION_PASS')
