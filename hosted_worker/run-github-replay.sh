@@ -1,32 +1,35 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-typed-terminal|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
-fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-curl -fsSL --retry 2 --max-time 180 -o "$out/input.tgz" "$fixture_url"
-printf '%s  %s\n' "$fixture_sha" "$out/input.tgz" | sha256sum -c -
+if [ "$2" = build ]; then
+    fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+    warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
+    python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
+else
+    effective_merge=$(git -C "$d" rev-parse HEAD)
+    python3 -I -B "$d/replay_artifact_envelope.py" "$artifact" "$effective_merge" "$fixture_sha" "$warm_sha" "$out"
+fi
 mkdir -m 700 "$out/fixture"
 tar -xzf "$out/input.tgz" --directory "$out/fixture" --no-same-owner --no-same-permissions
 # Only make the reviewed fixture mounts readable to UID 1000, not the run log folder.
 find "$out/fixture" -type d -exec chmod 0755 '{}' +
 find "$out/fixture" -type f -exec chmod 0444 '{}' +
-warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
-warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
-curl -fsSL --retry 2 --max-time 180 -o "$out/warm-input.tgz" "$warm_url"
-printf '%s  %s\n' "$warm_sha" "$out/warm-input.tgz" | sha256sum -c -
 mkdir -m 755 "$out/warm"
 tar -xzf "$out/warm-input.tgz" --directory "$out/warm" --no-same-owner --no-same-permissions
 find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
-for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
+for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py typed_warm_worker_case.py; do
     cp "$d/$helper" "$out/warm/$helper"
     chmod 0444 "$out/warm/$helper"
 done
@@ -96,10 +99,12 @@ if [ "$2" = build ]; then
     docker save -o "$out/image.tar" "$image"
     gzip -1c "$out/image.tar" >"$artifact/image.tar.gz"
     rm "$out/image.tar"
-    (cd "$artifact" && sha256sum image.tar.gz image.iid runtime.sha source.sha >SHA256SUMS)
+    cp "$out/input.tgz" "$artifact/input.tgz"
+    cp "$out/warm-input.tgz" "$artifact/warm-input.tgz"
+    (cd "$artifact" &&
+        printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
+        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
 else
-    (cd "$artifact" && test "$(wc -l <SHA256SUMS)" = 4 && sha256sum -c SHA256SUMS)
-    test "$(git -C "$d" rev-parse HEAD)" = "$(cat "$artifact/source.sha")"
     docker load -i "$artifact/image.tar.gz"
     image=$(cat "$artifact/image.iid")
 fi
@@ -226,6 +231,7 @@ warm() {
     unicode=no
     ready_basis=no
     terminal_gap=no
+    typed_terminal=no
     divergent_fallback=no
     mixed_history_pressure=no
     lifecycle=no
@@ -235,6 +241,7 @@ warm() {
     if [ "$2" = warm-mixed-history-pressure ]; then mixed_history_pressure=yes; fi
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
     if [ "$2" = warm-terminal-gap ]; then terminal_gap=yes; fi
+    if [ "$2" = warm-typed-terminal ]; then typed_terminal=yes; fi
     if [ "$2" = warm-unicode ]; then unicode=yes; fi
     if [ "$2" = warm-missing-analysis ]; then missing=yes; fi
     if [ "$2" = warm-primary-renewal-race ]; then renewal_race=yes; fi
@@ -244,7 +251,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_TYPED_TERMINAL_CASE="$typed_terminal" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -274,7 +281,7 @@ warm() {
 from pathlib import Path
 import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
+frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape|typed_warm_worker_case)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
 code=re.compile(r'\b(?:C11_[A-Z0-9_]{4,85}|NO_PAPER_ORDER_TEST_BOUNDARY)\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
@@ -289,6 +296,22 @@ if errors:
     if flows:
         print(flows[-1])
     depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
+    typed=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_WORKER_COUNTS(?: [0-9]{1,5}){4}',row)]
+    typed_stage=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_WORKER_STAGE(?: [0-9]{1,5}){4}',row)]
+    typed_prerequisites=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_SCHEDULER_PREREQUISITES(?: [0-9]{1,5}){6}',row)]
+    typed_gates=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_SCHEDULER_GATE(?: [A-Z0-9_]{1,65}){1,12}',row)]
+    if typed_prerequisites:
+        print('typed prerequisites (release attempts, accepted, warm scope, authenticated rank, provider E, first HOLD): '+typed_prerequisites[-1])
+    if typed_gates:
+        print(typed_gates[-1])
+    typed_detail=[row for row in rows if re.fullmatch(
+        r'C11_TYPED_WARM_(?:PUBLIC_STAGES|REPLY_REASONS|PEER_ERRORS)(?: [A-Za-z0-9_]{1,65}){1,14}',row)]
+    for row in typed_detail[-3:]:
+        print(row)
+    if typed_stage:
+        print('typed data (HTTP reads, durable bars, stages, ownership): '+typed_stage[-1])
+    if typed:
+        print('typed original continuation (physical data, durable rows, original native callbacks, other public reads): '+typed[-1])
     if depth:
         print(depth[-1])
     managed=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_MANAGED_COUNTS(?: [0-9]{1,4}){8}',row)]
@@ -342,6 +365,10 @@ PYFAIL
     fi
     if [ "$renewal_race" = yes ]; then
         grep -Fx C11_PACKAGED_WARM_RENEWAL_RACE_ONE_READ_NO_NEW_WIRE_OR_INTENT "$out/warm-runtime.log"
+        return
+    fi
+    if [ "$typed_terminal" = yes ]; then
+        grep -Fx C11_PACKAGED_TYPED_TERMINAL_ORIGINAL_WARM_CALLBACK_ONCE "$out/warm-runtime.log"
         return
     fi
     if [ "$terminal_gap" = yes ]; then
@@ -552,4 +579,5 @@ case "$2" in package-entry)
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
     ;;
-    warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+    warm-mixed-history-pressure) warm "$@" && warm "$1" warm-typed-terminal "$3";;
+    warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-typed-terminal|warm-divergent-fallback) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
