@@ -185,7 +185,8 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly"
             ;;
         esac
-        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        provenance_log="$out/provenance-test.log"
+        if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
             "$@" \
             --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \
@@ -197,7 +198,20 @@ sys.path.insert(0, "/opt/c11_owned_modules")
 from pathlib import Path
 if Path("/ake-input-tools").is_dir():
     sys.path.append("/ake-input-tools")
-runpy.run_path("/provenance-test.py", run_name="__main__")'
+runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
+            cat "$provenance_log"
+            if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
+                failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; see packaged fixture traceback}"
+                printf '%s\n' '### C11 retained-history owner install' \
+                    '- Failed step: packaged native retained-history install.' \
+                    '- Case: advanced stale RPD; BLESS or MANTRA-shaped same-close publication rotation; unrelated holdings.' \
+                    '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            exit 2
+        fi
+        cat "$provenance_log"
     done
     exit 0
 fi
