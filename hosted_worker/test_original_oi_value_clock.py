@@ -77,3 +77,37 @@ for invalid, start, end, seen in negatives:
         continue
     raise AssertionError('C11_UNVERIFIED_BINANCE_USD_OI_RECEIPT_ACCEPTED')
 print('C11_PUBLIC_OI_USD_RECEIPT_PASS')
+
+# Use the same store module resolved by the production Docker observer.
+import tempfile
+from pathlib import Path
+from observer_host import store_module
+
+store_type = store_module().ObserverStore
+assert callable(getattr(store_type,'record_usd_oi',None)), 'C11_USD_OI_OBSERVER_SERIES_MISSING'
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp)/'isolated-observer.sqlite'
+    writer = store_type(db)
+    assert writer.record_usd_oi(symbol,anchor,p,E-10,E,wire) is True
+    assert writer.record_usd_oi(symbol,anchor,p,E-10,E,wire) is False, 'C11_OI_EXACT_RETRY_NOT_IDEMPOTENT'
+    try:
+        writer.record_usd_oi(symbol,anchor,p,E+1,E,wire)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('C11_OI_FUTURE_REQUEST_RECEIPT_ACCEPTED')
+    revised = json.dumps([{**rows[1],'sumOpenInterestValue':'100'}]).encode()
+    assert writer.record_usd_oi(symbol,p,p,E+1,E+10,revised) is True
+    writer.db.close()
+    reader = store_type.read_only(db)
+    try:
+        assert reader.usd_oi_as_of(symbol,anchor,p,E-1)==(), 'C11_OBSERVER_OI_FUTURE_SEEN'
+        past = reader.usd_oi_as_of(symbol,anchor,p,E)
+        assert ClosedOiValue(symbol,E,past).ratio(E).quantize(Decimal('.000001'))==Decimal('.394523')
+        now = reader.usd_oi_as_of(symbol,anchor,p,E+10)
+        assert ClosedOiValue(symbol,E+10,now).ratio(E) is None, 'C11_OBSERVER_OI_CONFLICT_HIDDEN'
+        assert ClosedOiValue(symbol,E,reader.usd_oi_as_of(symbol,anchor,p,E)).ratio(E) is not None, (
+            'C11_OBSERVER_OI_LATER_CONFLICT_REWROTE_PAST')
+    finally:
+        reader.db.close()
+print('C11_USD_OI_OBSERVER_SERIES_PASS')
