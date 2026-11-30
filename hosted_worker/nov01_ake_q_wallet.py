@@ -40,6 +40,12 @@ def after_ake_exit(bot, store, ake_trade_id):
     old = Trade.session.get(Trade, ake_trade_id)
     assert old is not None and not old.is_open and old.close_rate == .011242
     assert not Trade.get_open_trades() and Order.session.query(Order).count() == 2
+    # A normal later PaperBot process reconciles the unmodified native ledger
+    # into the campaign journal before new orders can claim released slots.
+    assert bot.policy.reconcile_restart(bot), 'C11_AKE_Q_NATIVE_AKE_CLOSE_RECONCILE_REFUSED'
+    assert bot.slots.active == {} and bot.slots.slots.tags.get(0) == (
+        'AKEUSDT',1793474100000,1793484960000), 'C11_AKE_Q_NATIVE_AKE_SLOT_RELEASE_DIVERGENCE'
+    bot.wallets.update()
     bankroll = bot.wallets.get_available_stake_amount()
     closed_profit = old.close_profit_abs
     print('C11_AKE_Q_SAME_NATIVE_WALLET_BEFORE_Q', bankroll, closed_profit, flush=True)
@@ -116,4 +122,5 @@ def after_ake_exit(bot, store, ake_trade_id):
     assert actual == (48968.,309.183952,.03157,5.), ('C11_AKE_Q_NATIVE_Q_SIZING_DIVERGENCE',actual)
     assert bot.entry_journal.paper_buy_receipt(PAIR,EXPECTED,order.order_id) is not None
     assert Order.session.query(Order).count() == 3
+    assert bot.slots.active.get(SYM) == (1,EXPECTED), 'C11_AKE_Q_NATIVE_SLOT_DIVERGENCE'
     print('C11_AKE_Q_SAME_NATIVE_WALLET_Q_FILLED_PERSISTED', EXPECTED, actual, flush=True)
