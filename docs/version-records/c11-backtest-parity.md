@@ -34,3 +34,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 共享額度組成回歸 46355812136 已明確紅 C11_PUBLIC_OI_COMPILED_TRANSPORT_BINDING_MISSING。新增構造原生 owner 資料 lane 的組件：共享同一交易所計量，在實際送公用 GET 前檢查幣種租約與風控狀態，保留原收件時間，只由 owner SQL 落庫，關閉時不留工作。仍未透過 installed_site_factory 預設啟用、不改策略或執行服務。
 
 20da196 已通過 exact Actions 46357383906。新增對預設正式啟動入口的封裝測試，核對真正 installed_site_factory 呼叫 compiled factory、接同一 owner store/共享 budget/候選核實，且尊重尚未釋放的啟動風控。此提交只補回歸。
+
+首跑工廠基準 46359034496 因測試替身漏了既有 exchange._api，未執行到目標檢查；補替身與清理能力，原服務和待驗功能皆沒變。要等下一輪實際命中目標再提交程式修正。

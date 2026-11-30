@@ -430,6 +430,7 @@ seeded_store=SimpleNamespace(usd_oi_as_of=lambda *args:(),record_usd_oi=lambda *
 signed=SimpleNamespace(symbol=symbol,pair='LYN/USDT:USDT',expires_ns=10000,
                        generation=8,ratio=Decimal('.21'))
 native_bot=SimpleNamespace(config={'dry_run':True},native_paper_exchange=lambda:True,
+                 exchange=SimpleNamespace(_api=object()),
                  observed_ranked=lambda row:row is signed,
                  feed=SimpleNamespace(latest_owner_observation=(signed,)),
                  policy=SimpleNamespace(bars=object()),position_observer=SimpleNamespace(store=seeded_store))
@@ -444,7 +445,7 @@ def receive_builder(**kw):
     return SimpleNamespace(close=fake)
 
 with patch.object(installed,'installed_build_inputs',return_value=inputs), \
-        patch.multiple(factory, ExclusiveUnsignedTransport=lambda **kw:SimpleNamespace(capture=None),
+        patch.multiple(factory, ExclusiveUnsignedTransport=lambda **kw:SimpleNamespace(capture=None,stop_and_join=fake),
                        WorkerOwnedPublicQueue=fake,Ready=fake,StrictInitialReadyAdapter=fake,
                        NativePublisher=fake,OriginalReconfirm=fake,ReconfirmDispatch=fake,
                        OriginalCommitSite=fake,UnifiedScheduler=lambda **kw:run_fixture), \
