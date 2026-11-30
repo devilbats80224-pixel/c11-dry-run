@@ -392,7 +392,30 @@ else:
         # Fail closed before network. Unexpected public requests are visible without URL/parameters.
         raise AssertionError('UNSUPPORTED_FIXTURE_FAPI_PATH:'+u.path)
 
-    def sync_send(_session,prepared,**_):
+    def sync_send(_session,prepared,**opts):
+        assert prepared.method=='GET'
+        parsed=urlsplit(prepared.url)
+        if parsed.path=='/futures/data/openInterestHist':
+            # Offline-only rows; never treat this mock USD value as market proof.
+            # Keep this endpoint separate from the candle-count contract.
+            fields=parse_qs(parsed.query)
+            assert (parsed.scheme=='https' and parsed.netloc=='fapi.binance.com'
+                    and not prepared.body and not prepared.headers.get('Authorization')
+                    and not prepared.headers.get('X-MBX-APIKEY') and opts.get('verify') is True
+                    and opts.get('allow_redirects') is False
+                    and set(fields)=={'symbol','period','startTime','endTime','limit'}
+                    and fields['symbol'] in ([SYMBOL],)
+                    and fields['period']==['5m'] and fields['limit']==['1']
+                    and fields['startTime']==fields['endTime']), 'C11_OFFLINE_PUBLIC_OI_SCOPE'
+            stamp=int(fields['endTime'][0])
+            assert 0<stamp<=now and stamp%300_000==0, 'C11_OFFLINE_PUBLIC_OI_CLOCK'
+            r=prepareds.Response()
+            r.status_code=200
+            r.url=prepared.url
+            r._content=json.dumps([dict(symbol=fields['symbol'][0],timestamp=stamp,
+                                        sumOpenInterestValue='100')]).encode()
+            r._content_consumed=True
+            return r
         response=requests.Response()
         response.status_code=200
         response.headers.update({'Content-Type':'application/json','x-mbx-used-weight-1m':'40'})
