@@ -79,3 +79,5 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
     assert Order.session.query(Order).count()==10
     print('C11_LA_SAME_NATIVE_WALLET_POWR_REPLACEMENT_BASIS_PERSISTED',END,readback.amount,
           readback.stake_amount,readback.open_rate,10,flush=True)
+    from nov01_la_same_wallet_settlement import settle_la
+    settle_la(bot,store,load_red=load_red,la=readback)
