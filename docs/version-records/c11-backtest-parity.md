@@ -18,3 +18,5 @@ a5954ca6682778c6066ac02913cc2827b652ca31
 原始 OI 公開回應收件與落庫拆開：修前 GitHub Actions 46344792950 在 ARM64 實際封裝報 C11_ORIGINAL_OI_OWNER_RECEIPT_SPLIT_MISSING。新增不可變收件，以真正收件時間記帳，由 SQLite 單一寫入者提交，不把排程等待時間誤認為取數時間；此階段不接線、不部署。
 
 並行公開 OI 收集測試：驗證獨立幣種可同時取數，同一批不重複送，失敗不拖累其他幣。以真封裝驗同一位 owner 落庫，未接現役流程。
+
+ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING。新增可接既有 executor 的資料收件佇列、同範圍在途排重、原線程落庫及短暫 SQLite 寫入錯誤的收據保留；無法取數不會記為原策略拒單。還未接原生 owner 生命週期或候選資格。
