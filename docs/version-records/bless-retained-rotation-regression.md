@@ -14,3 +14,7 @@
 
 ## 保留項目與驗證
 隔離 #77 應重現無保留契約；只換既有 #82 暖機模組應通過相同檢查。GitHub Actions 另以實際候選 ARM64 映像重跑。保留候選時限、同幣持倉、待委託及未對帳阻擋，不增添策略或行情來源。
+
+### Original offer witness
+
+The packaged installed cursor refuses the old RPD gap before install. At the same incident-relative clock, the refreshed generation with the rebuilt durable prefix offers exactly one BLESS current native minute task, not a three-lane fallback or an expired wire. This is still a deterministic market/roster fixture, not proof of a completed wire, native strategy decision, allowance, or fill.

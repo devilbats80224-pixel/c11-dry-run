@@ -105,6 +105,11 @@ def bless_retained_data_crosses_original_publication_rotation():
     from freqtrade.persistence import Trade
     from prepared_owner_history import BoundOwnerHistory
     from cold_archive_binding import ColdSourceAdmission
+    from compiled_candidate_factory import OriginalPlan
+    from installed_build_inputs import installed_build_inputs
+    from warm_release_binding import WarmReleaseBinding
+    from decimal import Decimal
+    from c11_paper_exchange import C11PaperExchange
 
     end=1796062500000
     cutoff=end-QUARTER
@@ -147,7 +152,31 @@ def bless_retained_data_crosses_original_publication_rotation():
         raise AssertionError('C11_BLESS_READY_CANDIDATE_UNEXPECTED_PUBLIC_REFETCH')
     lane=admission.public
     lane.prepare=unexpected_network
+    bot.native_paper_exchange=lambda:True
+    bot.exchange=object.__new__(C11PaperExchange)
+    bot.exchange.close=lambda:None  # No exchange transport or event loop was constructed.
+    bot.exchange._markets={pair:dict(id=symbol,symbol=pair,active=True,swap=True,linear=True,
+                              quote='USDT',settle='USDT',info={'onboardDate':listing})}
+    bot.policy=N(bars=store)
+    bot.feed=N(latest_owner_observation=())
+    bot.observed_ranked=lambda row: row in bot.feed.latest_owner_observation
+    def ranked(f):
+        return N(symbol=f.symbol,pair=f.pair,generation=f.generation,rank=1,
+                 ratio=Decimal('.21'),received_at=f.generation,expires_ns=f.expires*1_000_000)
+    worker=owner.worker
+    production=installed_build_inputs(worker,native_entry_deadline_ns=lambda:fresh.expires*1_000_000,
+                                      record=lambda *_:None)
+    plan=OriginalPlan(worker,lambda:clock[0],lambda:clock[0]*1_000_000,
+                      production.original_checkpoint_cursor)
+    warm=WarmReleaseBinding(N(worker=worker,wall=plan.wall,plan=plan,
+          commit_and_decide=N(wants_multilane=lambda _:False),adapter=N(ready=N(store=store))))
+    plan.warm_prepare=warm.eligible
+    plan.warm_minute_span=warm.minute_span
+    plan.warm_keep_legacy=lambda _:False
     try:
+        with patch('installed_build_inputs.time_ns',lambda:clock[0]*1_000_000):
+            bot.feed.latest_owner_observation=(ranked(old),)
+            assert plan(bot)==(9850,end,()), 'C11_BLESS_OLD_RPD_INCORRECTLY_OFFERED_NATIVE_PLAN'
         decision=admission.offer_existing(owner,old)
         assert decision=='AUTO_RETAINED_MINUTES_QUEUED', 'C11_BLESS_RETAINED_DATA_NOT_QUEUED'
         admission.tick(owner,prepare_only=True)
@@ -172,6 +201,14 @@ def bless_retained_data_crosses_original_publication_rotation():
         ).fetchone()==(checkpoint.next_open,)
         assert store.range(symbol,MINUTE,cutoff,end,clock[0])==raw[-15:]
         assert bot.entry_journal.active=={peer_symbol:(0,1)} and bot.entry_journal.slots.pending is None
+        bot.feed.latest_owner_observation=(ranked(fresh),)
+        with patch('installed_build_inputs.time_ns',lambda:clock[0]*1_000_000):
+            gen,close,jobs=plan(bot)
+            assert (gen,close)==(9851,end)
+            assert tuple((req.tf,scope.symbol,scope.generation) for req,scope,_ in jobs)==(
+                ('1m','BLESSUSDT',9851),), (
+                  'C11_BLESS_FRESH_NATIVE_PLAN_MISSING',len(jobs),plan.unplanned_checkpoint_count)
+        print('C11_BLESS_FRESH_GENERATION_NATIVE_MINUTE_PLAN_PASS',flush=True)
     finally:
         admission.close()
         store.db.close()
