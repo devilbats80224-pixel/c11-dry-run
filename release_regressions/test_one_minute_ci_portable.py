@@ -273,3 +273,10 @@ class ObserverLeaseChecks(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn("C11_OBSERVER_CLASSIFIER_LEASE_PASS", result.stdout)
+
+
+
+class HistoricalComparatorChecks(unittest.TestCase):
+    def test_exact_candidate_pin_and_first_historical_difference(self):
+        from test_historical_trace import exercise
+        exercise()
