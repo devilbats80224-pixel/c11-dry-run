@@ -82,6 +82,7 @@ def derive(store=None):
             **features,bound_oi=bound,as_of_ms=now)
         assert verdict.state=='PRIMARY_SIGNAL_ONLY', ('C11_NOV01_RED_NATIVE_PRIMARY_DIVERGENCE',verdict)
         print('C11_NOV01_RED_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
+        return primary,state.closed(),ratio
     finally:
         lane.close()
         if owned:
