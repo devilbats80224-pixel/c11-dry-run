@@ -228,3 +228,34 @@ prior=[OiFact(symbol,base-FIVE,E,'100'),OiFact(symbol,spot-FIVE,E,'80')]
 assert missing_oi_at(symbol,E,E,[OiFact(symbol,base,E,'100'),OiFact(symbol,spot,E,'120'),*prior])==()
 assert missing_oi_at('BTCUSDT',E,E,[OiFact(symbol,base,E,'100')])==(base,spot)
 print('C11_ORIGINAL_OI_DYNAMIC_DEFICIT_PLANNER_PASS')
+
+# Fetch on a separate acquisition thread, but publish SQLite evidence only
+# from the observer owner. The owner must not stamp the later drain time.
+import public_oi_receipt
+from concurrent.futures import ThreadPoolExecutor
+from threading import get_ident
+capture_only=getattr(public_oi_receipt,'fetch_receipt',None)
+apply_receipt=getattr(public_oi_receipt,'apply_receipt',None)
+assert callable(capture_only) and callable(apply_receipt), 'C11_ORIGINAL_OI_OWNER_RECEIPT_SPLIT_MISSING'
+market_time[:]=[E+20]
+calls.clear()
+market_budget=SharedNativeBudget(lambda:market_time[0])
+owner=get_ident()
+with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool:
+    writer=store_type(Path(tmp)/'owner-only.sqlite')
+    try:
+        def side_wire(*args,**kwargs):
+            assert get_ident()!=owner
+            return send_venue(*args,**kwargs)
+        work=pool.submit(capture_only,OiRange(symbol,anchor,p),wall=lambda:market_time[0],
+                         budget=market_budget,send=side_wire)
+        proof=work.result(timeout=4)
+        assert writer.usd_oi_as_of(symbol,anchor,p,E+99)==()
+        market_time[0]+=50
+        assert apply_receipt(proof,store=writer) is True
+        assert not writer.usd_oi_as_of(symbol,anchor,p,E+28)
+        assert len(writer.usd_oi_as_of(symbol,anchor,p,E+29))==2
+        assert apply_receipt(proof,store=writer) is False, 'C11_OWNER_MUST_NOT_PUBLISH_DUPLICATE_RECEIPT'
+    finally:
+        writer.db.close()
+print('C11_ORIGINAL_OI_OWNER_RECEIPT_SPLIT_PASS')
