@@ -152,6 +152,27 @@ class StrictInitialReadyAdapter:
             finally:self.gate.release()
         except (AttributeError,KeyError,ValueError,TypeError,IndexError):return False
 
+    def verified_owned_minute(self,scope,request_id):
+        """Return a currently owned, immutable native receipt, not any market authority."""
+        if get_ident()!=self.owner or not self.gate.acquire(blocking=False):
+            return None
+        try:
+            dispatch=self._planned.get(request_id)
+            receipt=self._proven.get(request_id)
+            record=self.capture.records.get(request_id)
+            now=self.wall()
+            if (self.marker!=(scope.generation,scope.end) or now>=scope.expires
+                    or dispatch is None or receipt is None or record is None or not pins(record)
+                    or receipt.ticket is not dispatch.owner_ticket or receipt.ticket.scope is not scope
+                    or receipt.ticket.lane!='1m' or receipt.source_proof!=record['row_sha256']
+                    or record['capture_grade']!='VALIDATED_ROWS'
+                    or record['receive_ms']!=receipt.received_ms
+                    or tuple(map(tuple,record['raw_kline_rows']))!=receipt.raw):
+                return None
+            return receipt
+        finally:
+            self.gate.release()
+
     def verified_committed_receipts(self,scope):
         """Immutable rows and exact wire clocks only, indexed by original accepted plan."""
         if get_ident()!=self.owner or not self.gate.acquire(blocking=False):
