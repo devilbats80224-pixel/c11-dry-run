@@ -18,3 +18,7 @@
 ### Original offer witness
 
 The packaged installed cursor refuses the old RPD gap before install. At the same incident-relative clock, the refreshed generation with the rebuilt durable prefix offers exactly one BLESS current native minute task, not a three-lane fallback or an expired wire. This is still a deterministic market/roster fixture, not proof of a completed wire, native strategy decision, allowance, or fill.
+
+### Original strategy callback boundary
+
+The incident-shape fixture now continues through the original plan, receipt sanitizer/adapter and warm owner to a committed 260-quarter analyzed frame. The original packaged C11 entry-trend method and policy observe one defined `NO_SIGNAL` (not `UNKNOWN` or a missing callback), confirm exact RPD availability and leave entry clear. The duplicate callback is refused. The preserved timing and pair are based on the observed incident; candle prices, network response and ranked OI are deterministic fixtures and cannot establish the historical BLESS buy/no-buy outcome or public connectivity. The outer Worker loop and actual paper fills are not part of this regression.

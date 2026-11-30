@@ -136,8 +136,13 @@ def bless_retained_data_crosses_original_publication_rotation():
     assert checkpoint.next_open==1758769500000
     with store.db:
         store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,checkpoint.pack()))
-    raw=tuple(ClosedBar(t,end+11_593 if t>=cutoff else end+11_754,100,101,99,100,10,1000)
-              for t in range(start,end,MINUTE))
+    def replay_bar(t):
+        # Vary price enough to make the original oscillator defined. A fully
+        # flat fixture yields UNKNOWN, not a valid no-signal callback case.
+        close=100+((t//QUARTER)%23)
+        return ClosedBar(t,end+11_593 if t>=cutoff else end+11_754,
+                         close,close+1,close-1,close,10,10*close)
+    raw=tuple(map(replay_bar,range(start,end,MINUTE)))
     store.record(symbol,MINUTE,raw)
     def active(f):
         return f is current[0] and clock[0]<f.expires
@@ -168,8 +173,15 @@ def bless_retained_data_crosses_original_publication_rotation():
                                       record=lambda *_:None)
     plan=OriginalPlan(worker,lambda:clock[0],lambda:clock[0]*1_000_000,
                       production.original_checkpoint_cursor)
-    warm=WarmReleaseBinding(N(worker=worker,wall=plan.wall,plan=plan,
-          commit_and_decide=N(wants_multilane=lambda _:False),adapter=N(ready=N(store=store))))
+    from adapter import StrictInitialReadyAdapter
+    from capture import Capture
+    from coordinator import Ready
+    capture=Capture(end,plan.wall)
+    ready=Ready(wall=plan.wall,authority=plan.current,original_store=store)
+    adapter=StrictInitialReadyAdapter(ready,plan.wall,capture)
+    sc=N(worker=worker,wall=plan.wall,plan=plan,
+          commit_and_decide=N(wants_multilane=lambda _:False,remaining=lambda:1_000),adapter=adapter)
+    warm=WarmReleaseBinding(sc)
     plan.warm_prepare=warm.eligible
     plan.warm_minute_span=warm.minute_span
     plan.warm_keep_legacy=lambda _:False
@@ -209,10 +221,75 @@ def bless_retained_data_crosses_original_publication_rotation():
                 ('1m','BLESSUSDT',9851),), (
                   'C11_BLESS_FRESH_NATIVE_PLAN_MISSING',len(jobs),plan.unplanned_checkpoint_count)
         print('C11_BLESS_FRESH_GENERATION_NATIVE_MINUTE_PLAN_PASS',flush=True)
+        bless_original_callback(bot,sc,warm,jobs[0],clock,raw)
     finally:
         admission.close()
         store.db.close()
     print('C11_BLESS_STALE_RPD_PEER_ROTATION_RETAINED_INSTALL_PASS')
+
+
+def bless_original_callback(bot,sc,warm,job,clock,minutes):
+    """Evidence from real packaged plan, adapter, binding and entry-trend method.
+
+    HTTP body, response timings, and rank are bounded offline fixture inputs.
+    No production transport, outer Worker loop, exchange fills or real verdict.
+    """
+    from capture import query_for
+    from native_shadow_queue import Receipt
+    from C11NativePaperCandidate import C11NativePaperCandidate
+    from standalone_policy import StandalonePolicy
+    from c11_primary_decision_seam_v1.exact_rpd5_join import join
+    import pandas as pd
+    task,scope,ticket=job
+    adapter=sc.adapter
+    assert adapter.reset(scope.generation,scope.end)
+    assert adapter.register_original_dispatch(*job)
+    query=query_for(task)
+    by_open={bar.open_ms:bar for bar in minutes}
+    def exchange_row(t):
+        r=by_open[t]
+        return (t,*map(str,(r.op,r.high,r.low,r.close,r.volume)),t+MINUTE-1,str(r.quote),1,'0','0','0')
+    rows=tuple(map(exchange_row,range(int(query['startTime']),scope.end,MINUTE)))
+    clock[0]+=200
+    receipt=Receipt(task,ticket,task.request,clock[0],200,200,None,None,rows)
+    simulated_wire=dict(method='GET',scheme='https',host='fapi.binance.com',path='/fapi/v1/klines',
+        initial_request_uses_tls_verification=True,status=200,request_query=query,
+        request_time_ms=task.request,response_time_ms=clock[0])
+    adapter.capture.records[ticket]=adapter.capture.record(receipt,simulated_wire)
+    assert adapter.accept_native(receipt), 'C11_BLESS_ORIGINAL_1M_RESPONSE_NOT_ADMITTED'
+    sc.marker=(scope.generation,scope.end)
+    sc.covers={'BLESS':scope}
+    sc.queue=N(accept_completed_original_scope=lambda *_:False)
+    sc.tickets={}
+    assert warm.revisit(scope,scope.pair,scope.end) is True,'C11_BLESS_NATIVE_REVISIT_DID_NOT_ARM'
+    quarters=warm.frame(scope)
+    assert len(quarters)==260,'C11_BLESS_NATIVE_TERMINAL_BATCH_NOT_COMMITTED'
+    frame=pd.DataFrame([(r.open_ms,r.op,r.high,r.low,r.close,r.volume) for r in quarters],
+                      columns=['date','open','high','low','close','volume'])
+    frame['date']=pd.to_datetime(frame['date'],unit='ms',utc=True)
+    strategy=C11NativePaperCandidate(bot.config)
+    bot.policy.slots=bot.entry_journal
+    observed=[]
+    original=bot.policy.bars.inputs
+    def inputs(*a,**kw):
+        primary,state=kw['primary'],kw['state']
+        observed.append((primary[2].status,join(state.scope,clock[0],[state])[0]))
+        return original(*a,**kw)
+    active=sc.plan.accepted_candidate(scope)
+    strategy.primary_inputs=lambda pair:StandalonePolicy.primary_inputs(bot.policy,bot,pair,active)
+    called=[]
+    def callback():
+        called.append(True)
+        return strategy.populate_entry_trend(frame,{'pair':scope.pair})
+    with patch('standalone_policy.time.time_ns',lambda:clock[0]*1_000_000), \
+            patch.object(bot.policy.bars,'inputs',side_effect=inputs):
+        status,result=warm.publish(scope,lambda:frame,callback)
+    assert status=='ORIGINAL_NATIVE_CALLBACK',('C11_BLESS_NATIVE_STRATEGY_CALLBACK_MISSING',status)
+    assert called==[True] and len(observed)==1 and observed[0][0]=='NO_SIGNAL' and observed[0][1] in ('PASS','VETO'),(
+                'C11_BLESS_NATIVE_STRATEGY_INPUT_UNPROVEN',len(called),observed)
+    assert not result['enter_long'].any(),'C11_BLESS_NEGATIVE_FIXTURE_ENTERED'
+    assert warm.publish(scope,lambda:frame,callback)[0]=='HOLD_ALREADY_DRAINED' and called==[True]
+    print('C11_BLESS_INCIDENT_SHAPE_NATIVE_CALLBACK_ONCE_NO_SIGNAL',flush=True)
 
 
 if __name__=='__main__':
