@@ -196,6 +196,7 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/nov01_q_hold_for_rsr.py,dst=/ake-input-tools/nov01_q_hold_for_rsr.py,readonly" \
                 --mount "type=bind,src=$d/nov01_rsr_same_wallet.py,dst=/ake-input-tools/nov01_rsr_same_wallet.py,readonly" \
                 --mount "type=bind,src=$d/nov01_red_tagged_wallet.py,dst=/ake-input-tools/nov01_red_tagged_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_red_native_fill.py,dst=/ake-input-tools/nov01_red_native_fill.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_red_native_primary.py,dst=/ake-input-tools/test_nov01_red_native_primary.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_rsr_native_primary.py,dst=/ake-input-tools/test_nov01_rsr_native_primary.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_q_native_sweep.py,dst=/ake-input-tools/test_nov01_q_native_sweep.py,readonly"

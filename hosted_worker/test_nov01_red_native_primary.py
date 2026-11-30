@@ -27,11 +27,11 @@ def load(channel, day):
     return raw.read_bytes(), pin
 
 
-def rows(channel, days, *, lower=0):
+def rows(channel, days, *, lower=0, end=END):
     out = [ClosedBar(t,e,*map(float,x)) for day in days
            for t,e,*x in kline_day(*load(channel,day),SYMBOL,channel,day)
-           if lower <= t and e <= END]
-    assert out and out[-1].received_ms == END, ('C11_NOV01_RED_ARCHIVE_MISSING_TERMINAL',channel)
+           if lower <= t and e <= end]
+    assert out and out[-1].received_ms == end, ('C11_NOV01_RED_ARCHIVE_MISSING_TERMINAL',channel)
     return tuple(out)
 
 
@@ -82,6 +82,7 @@ def derive(store=None):
             **features,bound_oi=bound,as_of_ms=now)
         assert verdict.state=='PRIMARY_SIGNAL_ONLY', ('C11_NOV01_RED_NATIVE_PRIMARY_DIVERGENCE',verdict)
         print('C11_NOV01_RED_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
+        return primary,state.closed(),ratio
     finally:
         lane.close()
         if owned:

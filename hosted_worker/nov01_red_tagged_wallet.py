@@ -70,7 +70,7 @@ def continue_at_red(bot,store):
                     pos=bot.policy.facts.position_state(bot,trades[pair],END)
                     assert pos is not None, ('C11_RED_INCUMBENT_SIZING_UNAVAILABLE',symbol,read.state)
                     print('C11_RED_NATIVE_EXISTING_RISK',symbol,END,pos.mark,pos.stop(),flush=True)
-    derive(store)
+    ready=derive(store)
     raw=rows('5m',RECENT,lower=END-30*MINUTE)
     store.record(SYMBOL,FIVE,raw)
     prev=sum(r.quote for r in raw[:3]); curr=sum(r.quote for r in raw[3:])
@@ -96,3 +96,5 @@ def continue_at_red(bot,store):
     assert bot.slots.slots.tags=={0:TAG} and set(bot.slots.active)==set(PAIRS)
     print('C11_RED_NATIVE_AKE_TAG_AND_REAL_QUOTE_ELIGIBLE',END,prev,curr,flush=True)
     oi.db.close()
+    from nov01_red_native_fill import enter_red
+    enter_red(bot,store,ready)
