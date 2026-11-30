@@ -88,10 +88,38 @@ def archived_half(store, symbol, end, as_of, close):
 
 class StandalonePolicy:
     def __init__(self, root, *, facts=None):
-        self.slots = CampaignJournal(root / 'intents.sqlite')
         self.bars = CausalBars(root / 'causal-candles.sqlite')
+        self.slots = CampaignJournal(root / 'intents.sqlite',primary_quote=self.primary_slot_quote)
         self.candles = NativeCandles(self.bars)
         self.facts = NativeEvidence(self, market_meta) if facts is None else facts
+
+    def primary_slot_quote(self, symbol, end):
+        """Read both original closed turnover buckets, scoped to their receipts."""
+        now=time.time_ns()//1_000_000
+        if type(end) is not int or end%FIVE or not end<=now<end+MINUTE:
+            return None
+        closed=end//QUARTER*QUARTER
+        if closed<2*QUARTER:
+            return None
+        left=closed-2*QUARTER
+        try:
+            # The frozen reference sums the six exact 5m closes. A whole
+            # proven 15m pair is the original native alternate source.
+            fives=self.bars.range(symbol,FIVE,left,closed,now)
+            if fives:
+                if any(not math.isfinite(r.quote) or r.quote<0 for r in fives):
+                    return None
+                prev,current=sum(r.quote for r in fives[:3]),sum(r.quote for r in fives[3:])
+            else:
+                quarters=self.bars.range(symbol,QUARTER,left,closed,now)
+                if not quarters or any(not math.isfinite(r.quote) or r.quote<0 for r in quarters):
+                    return None
+                prev,current=(r.quote for r in quarters)
+        except (sqlite3.Error,Refused):
+            return None
+        if not (math.isfinite(prev) and math.isfinite(current)):
+            return None
+        return dict(previous=prev,current=current,previous_end=closed-QUARTER,current_end=closed)
 
     def reconcile_restart(self, bot):
         need(bot.config['dry_run'] is True and bot.native_paper_exchange(), 'C11_RESTART_PAPER_BOUNDARY')
