@@ -800,18 +800,32 @@ def main(outer):
                 return result
             return exact_frame(binding,first)
         first_hold=None
-        custody_verdicts=None
-        if custody_case:
-            from entry_verdict_receipt import DIAGNOSTIC_SINK,accepted_verdict_event
-            custody_verdicts=sqlite3.connect(ROOT/'ci-observed-native-verdict.sqlite')
-            custody_verdicts.execute('CREATE TABLE verdict (symbol TEXT, boundary INTEGER, phase TEXT, reason TEXT, observed INTEGER)')
-            def receive_verdict(body):
-                event=json.loads(body)
-                assert accepted_verdict_event(event)
-                with custody_verdicts:
-                    custody_verdicts.execute('INSERT INTO verdict VALUES (?,?,?,?,?)',
-                        (*(event[key] for key in ('symbol','end_ms','phase','reason')),clock[0]))
-            verdict_sink=DIAGNOSTIC_SINK.set(receive_verdict)
+        retained_rows=[]
+        @contextmanager
+        def production_verdict_pipe():
+            # Exercise the same nonblocking stderr redactor as release_stage.
+            # Only the fixture reader stands in for Docker's logging driver.
+            from retained_diagnostic import redacted_fd2_only
+            sys.stdout.flush()
+            sys.stderr.flush()
+            readfd,writefd=os.pipe()
+            stdout,stderr=os.dup(1),os.dup(2)
+            close=None
+            try:
+                os.dup2(writefd,2)
+                os.close(writefd)
+                _,close=redacted_fd2_only()
+                yield
+            finally:
+                if close is not None:
+                    close()
+                os.dup2(stdout,1)
+                os.dup2(stderr,2)
+                os.close(stdout)
+                os.close(stderr)
+                with os.fdopen(readfd,'rb') as reader:
+                    for line in reader:
+                        retained_rows.append(json.loads(line))
         for i in range(3):
           clock[0]=E+((2000,26428,31462)[i] if custody_case else 2000+5000*i)
           if custody_case and i==2:
@@ -925,6 +939,11 @@ def main(outer):
                 if i>=1:
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
+          elif custody_case and i==2:
+            with production_verdict_pipe():
+                w.freqtrade.process()
+                w.freqtrade.strategy.analyze_pair(PAIR)
+                w.freqtrade.strategy.analyze_pair(PAIR)
           elif custody_case and i==1:
             def old_frame_not_released(binding,first):
                 if first.pair==PAIR:
@@ -974,7 +993,11 @@ def main(outer):
           print('ORIGINAL_PAPERBOT_PROCESS_COMPLETED',i,clock[0],len(x),getattr(sc,'marker',None),
                 len(sc.queue.inflight) if sc else None, len(sc.covers) if sc else None,flush=True)
           if sc:
-            if i==0:
+            if i==0 and custody_case:
+                lane=w.freqtrade.strategy._c11_native_entry_owner
+                first_hold=lane.holds.get(PAIR)
+                assert first_hold is not None and first_hold.end==E, 'C11_CUSTODY_NATIVE_FIRST_HOLD_MISSING'
+            elif i==0:
                 # Isolate the later-first-analyzer scenario. The previous
                 # unscoped fixture analysis is not this scenario's first attempt.
                 lane=w.freqtrade.strategy._c11_native_entry_owner
@@ -993,9 +1016,6 @@ def main(outer):
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
           if i<2: w._sleep(w._throttle_secs)
         if custody_case:
-            strategy=w.freqtrade.strategy
-            strategy.analyze_pair(PAIR)
-            strategy.analyze_pair(PAIR)
             assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
                 'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
             assert sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)==baseline_wires, (
@@ -1005,14 +1025,15 @@ def main(outer):
             canonical=policy.bars.range('STBLUSDT',900000,E-900000,E,clock[0])
             assert len(canonical)==1 and float(analyzed.iloc[-1]['close'])==canonical[0].close
             assert (PAIR,E) in sc.warm.claimed and not Trade.get_trades().all()
-            DIAGNOSTIC_SINK.reset(verdict_sink)
-            custody_verdicts.close()
-            with sqlite3.connect('file:/c11-paper/ci-observed-native-verdict.sqlite?mode=ro',uri=True) as observed_sql:
-                decisions=observed_sql.execute(
-                    'SELECT reason FROM verdict WHERE symbol=? AND boundary=? AND phase=? AND observed=?',
-                    ('STBLUSDT',E,'primary',E+31462)).fetchall()
-            assert len(decisions)==1 and decisions[0][0] in ('NO_PRIMARY_SIGNAL','PRIMARY_SIGNAL_ONLY'), (
-                'C11_CUSTODY_NATIVE_DECISION_RECEIPT_MISSING_OR_NON_STRATEGY_DENIAL')
+            from entry_verdict_receipt import accepted_verdict_event
+            decisions=[event for event in retained_rows if (
+                event.get('schema'),event.get('symbol'),event.get('end_ms'),event.get('phase'),event.get('route')
+                )==('c11-entry-verdict-v1','STBLUSDT',E,'primary','c11_primary')]
+            assert len(decisions)==1 and accepted_verdict_event(decisions[0]) and (
+                decisions[0]['reason'] in ('NO_PRIMARY_SIGNAL','PRIMARY_SIGNAL_ONLY')), (
+                'C11_CUSTODY_RETAINED_NATIVE_DECISION_RECEIPT_MISSING_OR_NON_STRATEGY_DENIAL')
+            print('C11_CUSTODY_PRODUCTION_REDACTOR_READBACK', decisions[0]['symbol'],
+                  decisions[0]['end_ms'],1,decisions[0]['reason'],'retained_fd2',flush=True)
             print('C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE',flush=True)
             return
         if race_case:

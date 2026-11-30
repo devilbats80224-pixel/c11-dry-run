@@ -12,7 +12,10 @@ While the original native minute ticket remains owned and protected, preserve th
 An isolated synthetic replay verifies that the original native canonical store now accepts the target quarter under the renewed approved scope even when the meter rejects a new wire. Exact locally captured bytes and observed timestamps are preserved; times and price fields are not reconstructed from normalized data.
 
 ## 尚未解決或未驗證
-The required packaged Worker case now attempts the actual original callback, an exact native Freqtrade cache readback and independently persisted observations of the native verdict stream. Hosted result remains pending. SQLite verdict observation is a test sink, not a production verdict database. This is a reconciled flat Worker fixture with documented old-frame disruption; held-position and historical BERA receipt are not proven. No merge or deployment.
+The required packaged Worker case now attempts the actual original callback, an exact native Freqtrade cache readback and readback of one emitted verdict through the production FD2 redactor. Hosted result remains pending. This is a reconciled flat Worker fixture with documented old-frame disruption; held-position and historical BERA receipt are not proven. No merge or deployment.
 
 ## 保留項目與驗證
 Preserve original terminal aggregation, verified prefix, protection, normal strategy and quota assumptions. As-of read refuses wrong pair/time, old generation, missing current authority and mutated raw capture. Native canonical conflict checks remain enabled and no historical overrides or fresh fake wire receipts are introduced.
+
+### Separate acceptance: retained logs across replacement
+Read-only inspected incumbent Docker logging configuration: local driver, max-size 1m, max-file 2. Two isolated no-network, no-volume containers on the same incumbent image and logging configuration showed two published native-redacted verdicts remained across a restart of the same container, while a separate fresh replacement had zero historical verdicts. Retention under rotation/replacement is an independent auditability gap, not the strategy callback itself. This branch adds no durable audit store or log-disclosure change.
