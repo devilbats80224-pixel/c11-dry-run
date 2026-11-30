@@ -1,5 +1,6 @@
 """Continuous certainty, not old calendar age, distinguishes reusable state."""
 from types import SimpleNamespace as N
+from unittest.mock import patch
 import json
 
 from atr_er_checkpoint import AtrErCheckpoint
@@ -9,7 +10,7 @@ from causal_bars import CausalBars,ClosedBar,FIVE,MINUTE,QUARTER,SegmentStart
 from rpd_checkpoint import RpdState
 
 
-def main():
+def main(*, peer_held=False):
     end=1795773600000
     cutoff=end-QUARTER
     earliest=cutoff-REQUIRED_QUARTERS*QUARTER
@@ -39,6 +40,26 @@ def main():
     owner=N(store=store,check_store=lambda:None,tap=N(current=lambda x:x is fact),
             cold_delivery_window=lambda:True,cold_delivery_allows=lambda x:x is fact,
             advanced_bootstrap_allowed=lambda x:x is fact)
+    if peer_held:
+        from freqtrade.persistence import Trade
+        from prepared_owner_history import BoundOwnerHistory
+        # Production authority, not a test-provided allow decision. Other
+        # symbols are held through installation; this symbol is not.
+        peer_symbol='FOGOUSDT'
+        peer_trade=N(pair='FOGO/USDT:USDT')
+        peer_prior=SegmentStart(peer_symbol,listing,listing)
+        store.set_segment(peer_prior)
+        peer_rpd=RpdState.start(peer_prior).pack()
+        with store.db:
+            store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(peer_symbol,peer_rpd))
+        bot=N(_owned_revisit_no_positions=False,_owned_revisit_reconciled=True,
+              _owned_revisit_protection_completed=True,config={'dry_run':True},
+              entry_journal=N(ready=True,active={peer_symbol:(0,1)},slots=N(pending=None)))
+        owner.worker=N(freqtrade=bot)
+        def production_authority(candidate):
+            with patch.object(Trade,'get_open_trades',return_value=[peer_trade]):
+                return BoundOwnerHistory.advanced_bootstrap_allowed(owner,candidate)
+        owner.advanced_bootstrap_allowed=production_authority
     try:
         lane.offer_existing(owner,fact)
         slot=lane.pending.get(symbol)
@@ -58,6 +79,11 @@ def main():
         assert json.loads(raw)['rpd']==prior.pack()
         raw_minutes=store.range(symbol,MINUTE,earliest,cutoff,end+100)
         assert len(raw_minutes)==(cutoff-earliest)//MINUTE and raw_minutes[0].received_ms==earliest+MINUTE
+        if peer_held:
+            assert store.segment(peer_symbol)==peer_prior
+            assert store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(peer_symbol,)).fetchone()==(peer_rpd,)
+            assert bot.entry_journal.active=={peer_symbol:(0,1)} and bot.entry_journal.slots.pending is None
+            print('C11_PACKAGED_ADVANCED_RETAINED_PEER_HOLDING_INSTALLED_AND_PRESERVED')
     finally:
         lane.close()
         store.db.close()
@@ -66,3 +92,4 @@ def main():
 
 if __name__=='__main__':
     main()
+    main(peer_held=True)
