@@ -126,3 +126,27 @@ for q in [query+'&symbol=BTCUSDT', query+'&timestamp=42', query.replace('5m','15
           query.replace('limit=289','limit=288')]:
     assert classify_official(OI+'?'+q).weight_1m is None, ('C11_OI_WIRE_SCOPE',q)
 print('C11_PUBLIC_OI_DISTINCT_IP_POOL_PASS')
+
+# The installed public pre-send meter, not the integer classifier alone,
+# must debit OI separately and refuse a physical request at the documented limit.
+from public_meter import PublicWire
+from shared_native_budget import SharedNativeBudget
+wall=[E]
+budget=SharedNativeBudget(lambda:wall[0])
+budget.set_scope(12,E)
+budget.note_authoritative_ip_header(E,19,2400)
+public=PublicWire(budget,lambda *_:None,lambda:wall[0],lambda:2400)
+for _ in range(1000):
+    public.before(OI+'?'+query,'GET',{},None)
+assert not budget.unknown_incumbent and budget.meta==(E//60_000,19,2400) and budget.costs==(0,0), (
+    'C11_PUBLIC_OI_METER_CONTAMINATES_NATIVE_LANE')
+assert not budget.funding_5m, 'C11_OI_METER_MUST_NOT_DEBIT_FUNDING'
+try:
+    public.before(OI+'?'+query,'GET',{},None)
+except RuntimeError as exc:
+    assert str(exc)=='C11_PUBLIC_OI_IP_RATE_EXHAUSTED'
+else:
+    raise AssertionError('C11_PUBLIC_OI_PHYSICAL_REQUEST_OVER_VENUE_LIMIT')
+wall[0]+=300_000
+public.before(OI+'?'+query,'GET',{},None)
+print('C11_PUBLIC_OI_PREWIRE_POOL_PASS')
