@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from pandas import DataFrame, to_datetime
 from causal_bars import FIVE, HOUR, MINUTE, QUARTER
+from closed_minute_basis import project_closed_minutes
 from entry_verdict_receipt import ADMISSION
 from test_nov01_rsr_native_primary import END, LISTING, PAIR, SYMBOL, RECENT, derive, rows
 
@@ -63,9 +64,18 @@ def enter_rsr(bot,store):
                 'bids':[[.001529,100.]]}
 
     ex._api.fapiPublicGetKlines=hour
+    # NW15 returns a close-only projection; the analyzed frame requires
+    # the full OHLCV selected under the identical retained-store authority.
+    candles=primary[0]
+    prefix=store.strategy_quarters(SYMBOL,candles[0].open_ms,END-QUARTER,now,terminal_end=END)
+    terminal=project_closed_minutes(store,SYMBOL,QUARTER,END-QUARTER,END,now)
+    history=(*prefix,*terminal)
+    assert tuple((r.open_ms,r.close,r.received_ms) for r in history)==tuple(
+        (c.open_ms,c.close,c.observed_ms) for c in candles), (
+        'C11_RSR_NATIVE_ANALYZED_FRAME_SOURCE_MISMATCH',len(history),len(candles))
     frame=DataFrame([dict(date=to_datetime(r.open_ms,unit='ms',utc=True),open=r.op,
                           high=r.high,low=r.low,close=r.close,volume=r.volume)
-                     for r in primary[0]])
+                     for r in history])
     assert len(frame)>=2 and frame.iloc[-1].close==.00153
     trace=dict(pair=PAIR,end=None,reason=None,attempted=False)
     token=ADMISSION.set(trace)
