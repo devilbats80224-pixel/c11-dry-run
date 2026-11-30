@@ -1,7 +1,9 @@
 """No-network, exact archived raw candles; observed scheduling condition is modeled."""
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from threading import Thread
+from threading import Thread, get_ident
+from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit, parse_qs
 import asyncio
 import json
@@ -12,10 +14,12 @@ from multidict import CIMultiDict
 from freqtrade.persistence import Trade
 
 from causal_bars import ClosedBar, FIVE, MINUTE, QUARTER
+from entry_verdict_receipt import ACTIVE
+from native_entry_owner import exact_frame_end
 import shared_history_child
 
 
-def run_case(worker, policy, run, wire, receipts, clock, end, pair, advice, exact_requests,
+def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exact_requests,
              reset_process_cycle):
     symbol='STBLUSDT'
     bars=policy.bars
@@ -84,12 +88,46 @@ def run_case(worker, policy, run, wire, receipts, clock, end, pair, advice, exac
         future.set_result(p)
         return future
 
-    wire.start=start_peer
-    original_trace=wire.trace
+    # Reuse the sealed native history scheduler with the same fixture-only
+    # attachment used in replay_jct_worker.py: the guarded release itself
+    # stays disabled. The replacement does not synthesize market authority.
+    from atr_er_checkpoint import AtrErCheckpoint
+    from cold_prefix import ColdPrefixAdmission
+    from current_history import CurrentHistory
+    from native_minute_admission_loop import MinuteAdmissionLoop
+    from native_primary_lane import NativePrimaryLane
+    from prepared_owner_history import BoundOwnerHistory
+    from shared_history_forwarder import SharedHistoryForwarder
+    existing=run.isolated_history
+    existing.close()
+    h=BoundOwnerHistory.__new__(BoundOwnerHistory)
+    h.worker=run.worker
+    h.run=run
+    h.owner=get_ident()
+    h.tap=CurrentHistory(run.worker.freqtrade,run.wall,run.plan.mono,())
+    h.store=bars
+    h.atr=AtrErCheckpoint(bars)
+    h.facts=()
+    h.pending=h.last_background=h.archive_prep=h.opg_recovery=None
+    h.history_sink=None
+    h.cold_prefix=ColdPrefixAdmission({},run.wall)
+    h.io=SimpleNamespace(spawn=None,active=None,tick=lambda:None,close=lambda:None)
+    path=Path('/c11-paper/causal-candles.sqlite')
+    identity=path.lstat()
+    def check_store():
+        outer.check_locked()
+        now=path.lstat()
+        assert (now.st_dev,now.st_ino)==(identity.st_dev,identity.st_ino)
+        assert h.store.db.execute('PRAGMA database_list').fetchall()==[(0,'main',str(path))]
+    h.check_store=check_store
+    h.shared_minute=SharedHistoryForwarder(run.queue.limiter,run.wall,start_peer)
+    wire=h.shared_minute
+    h.minute_admission=MinuteAdmissionLoop(h,wire.lane)
+    h.primary_admission=NativePrimaryLane(h,wire.lane)
+    run.isolated_history=h
     def trace(event):
         if event.get('symbol')==symbol and (event.get('page_start_ms'),event.get('page_end_ms'))==(start,end):
             offers.append(event)
-        if original_trace is not None:original_trace(event)
     wire.trace=trace
 
     # Raise only the existing local counter under a credible, current public
@@ -101,9 +139,28 @@ def run_case(worker, policy, run, wire, receipts, clock, end, pair, advice, exac
     initial=len(exact_requests)
     initial_trace=len(advice)
     committed=[]
+    owner=worker.freqtrade.strategy._c11_native_entry_owner
+    bot=worker.freqtrade
+    raw_frames=[]
+    holds=[]
+    strategy_reads=[]
+    existing_inputs=bars.inputs
+    def observed_inputs(s,e,at,**kw):
+        output=existing_inputs(s,e,at,**kw)
+        if (s,e)==(symbol,end) and ACTIVE.get() is not None:
+            current=kw.get('primary')
+            if current is not None and kw.get('state') is not None:
+                strategy_reads.append((at, tuple(row.open_ms for row in current[1]),current[1][-1].close))
+        return output
+    bars.inputs=observed_inputs
     for i in range(12):
         reset_process_cycle()
-        worker.freqtrade.process()
+        bot.process()
+        ohlcv=bot.strategy.dp.ohlcv(pair,'15m',copy=False,candle_type=bot.config['candle_type_def'])
+        if not ohlcv.empty:
+            raw_frames.append(exact_frame_end(ohlcv))
+        if pair in owner.holds:
+            holds.append(owner.holds[pair].end)
         bars_now=tuple(bars.range(symbol,MINUTE,start,end,clock[0]))
         if len(bars_now)==15 and not committed:
             assert [r.close for r in bars_now]==[float(r[4]) for r in raw], 'C11_TYPED_WARM_EXACT_CURRENT_BARS'
@@ -112,21 +169,25 @@ def run_case(worker, policy, run, wire, receipts, clock, end, pair, advice, exac
         # to cross a future source generation or close.
         time.sleep(.015)
         clock[0]+=500
+    bars.inputs=existing_inputs
     wire.close()
     for thread in peers:thread.join(.25)
     assert not any(thread.is_alive() for thread in peers),'C11_TYPED_WARM_CHILD_NOT_JOINED'
     stage={x.get('stage') for x in offers}
     print('C11_TYPED_WARM_WORKER_STAGE',len(typed_requests),len(committed),len(stage),
-          int((symbol,end) in run._terminal_data_admitted),flush=True)
+          int((symbol,end) in getattr(run,'_terminal_data_admitted',())),flush=True)
     assert (len(typed_requests),len(committed))==(1,15) and {
         'RESERVED','GRANT_WRITTEN','REPLY_ACCEPTED','PERSISTED'}<=stage, (
             'C11_TYPED_WARM_NO_EXACT_DATA_RECEIPT',len(typed_requests),len(committed),
             {x.get('stage_reason') for x in offers}, {x.get('reason') for x in offers})
     assert run._original_history_end==end and (symbol,end) in run._terminal_data_admitted and (
         symbol,end) not in run._original_public_admitted, 'C11_TYPED_WARM_DID_NOT_CROSS_ORIGINAL_WIRE'
+    assert end in raw_frames and end in holds, 'C11_TYPED_WARM_NATIVE_PROVIDER_FRAME_OR_HOLD_MISSING'
     actual=tuple(e for e in advice[initial_trace:] if e[1:]==(pair,'ORIGINAL_NATIVE_CALLBACK'))
     print('C11_TYPED_WARM_WORKER_COUNTS',len(typed_requests),len(committed),len(actual),
           len(exact_requests)-initial,flush=True)
     assert len(actual)==1 and (pair,end) in run.warm.claimed, 'C11_TYPED_WARM_ROWS_DO_NOT_REACH_NATIVE_CALLBACK'
+    assert len(strategy_reads)==1 and strategy_reads[0][1][-15:]==tuple(range(start,end,MINUTE)) and (
+        strategy_reads[0][2]==float(raw[-1][4])), 'C11_TYPED_WARM_ACTUAL_STRATEGY_READ_NOT_EXACT_MINUTES'
     assert not Trade.get_trades().all(), 'C11_TYPED_WARM_UNEXPECTED_ORDER'
     print('C11_PACKAGED_TYPED_TERMINAL_ORIGINAL_WARM_CALLBACK_ONCE',flush=True)

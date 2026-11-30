@@ -205,8 +205,11 @@ class AsyncResponse:
 async def async_send(self,method,url,*,ssl=True,**kwargs):
     assert method=='GET'
     rows=valid(url)
-    if typed_terminal_case and parse_qs(urlsplit(str(url)).query).get('symbol')==['STBLUSDT']:
+    fields=parse_qs(urlsplit(str(url)).query)
+    if typed_terminal_case and fields.get('symbol')==['STBLUSDT'] and fields.get('interval')!=['15m']:
         rows=[r for r in rows if r[0]<E-900_000]
+    # The separately received current native backup is only a provider frame
+    # boundary; it is not admitted to canonical projection or selected raw 1m.
     return AsyncResponse(url,rows)
 class ReplayPublication:
     def response(self,nonce):
@@ -672,7 +675,7 @@ def main(outer):
             from typed_warm_worker_case import run_case
             def reset_process_cycle():
                 in_post_dispatch[0]=False
-            run_case(w,policy,learner.scheduler,binding.shared_minute,W['actual_public_receipts'],
+            run_case(w,policy,learner.scheduler,outer,W['actual_public_receipts'],
                      clock,E,PAIR,advice,exact_requests,reset_process_cycle)
             return
         if ready_basis_case:
