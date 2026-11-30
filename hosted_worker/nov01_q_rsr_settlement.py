@@ -11,7 +11,7 @@ from closed_minute_basis import project_closed_minutes
 from historical_public_inputs import kline_day, oi_day
 from live_signal_evidence import RuntimeRouteEvidence
 from observer_store import ObserverStore
-from nov01_q_hold_for_rsr import END as START
+from test_nov01_red_native_primary import END as START
 from test_nov01_q_native_sweep import EXPECTED as ENTRY, PAIR, SYM, load
 
 STOP_END=1793513160000
@@ -48,8 +48,8 @@ def advance_q(bot,store,trade,start,stop):
     assert trade.pair==PAIR and trade.amount==48968. and trade.open_rate==.03157
     assert trade.initial_stop_loss==.02968
     saved=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
-    assert saved is not None and Holding.restore(saved[0]).old.last_E==start, (
-        'C11_Q_PREPOWR_PREVIOUS_NATIVE_HOLD_NOT_PERSISTED')
+    actual=Holding.restore(saved[0]).old.last_E if saved else None
+    assert actual==start, ('C11_Q_PREPOWR_PREVIOUS_NATIVE_HOLD_NOT_PERSISTED',start,actual)
     minutes=tuple(r for r in official('1m') if start<r.received_ms<=stop)
     hours={r.received_ms:r for r in official('1h')}
     assert tuple(r.received_ms for r in minutes)==tuple(range(start+MINUTE,stop+MINUTE,MINUTE))
