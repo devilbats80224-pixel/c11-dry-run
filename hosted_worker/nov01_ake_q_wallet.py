@@ -132,3 +132,5 @@ def after_ake_exit(bot, store, ake_trade_id):
     assert Order.session.query(Order).count() == 3
     assert bot.slots.active.get(SYM) == (1,EXPECTED), 'C11_AKE_Q_NATIVE_SLOT_DIVERGENCE'
     print('C11_AKE_Q_SAME_NATIVE_WALLET_Q_FILLED_PERSISTED', EXPECTED, actual, flush=True)
+    from nov01_q_hold_for_rsr import continue_q
+    continue_q(bot, store, opened)
