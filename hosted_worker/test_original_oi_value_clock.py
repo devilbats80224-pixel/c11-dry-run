@@ -37,3 +37,43 @@ assert recent.episode(E)==start+FIVE, f'C11_EXACT_IN_BAND_ONSET expected={start+
 gap=[v for v in tape if v.period_end!=start+FIVE]
 assert ClosedOiValue(symbol,E,gap).episode(E) is None, 'C11_OI_GAP_MUST_NOT_INVENT_ONSET'
 print('C11_ORIGINAL_OI_VALUE_CLOCK_PASS')
+
+# The public Binance endpoint supplies both contract quantity and USD value.
+# A fresh HTTP receipt must attach its actual observation time to either row.
+import closed_oi_value
+import json
+
+decode = getattr(closed_oi_value, 'decode_binance_oi_value', None)
+assert callable(decode), 'C11_PUBLIC_OI_USD_RECEIPT_DECODER_MISSING'
+rows = [
+    {'symbol': symbol, 'timestamp': anchor, 'sumOpenInterest': '1',
+     'sumOpenInterestValue': initial[1].value},
+    {'symbol': symbol, 'timestamp': p, 'sumOpenInterest': '1',
+     'sumOpenInterestValue': initial[0].value},
+]
+wire = json.dumps(rows).encode()
+decode_wire = lambda raw, seen, start=anchor, end=p: decode(symbol, start, end, seen, raw)
+facts = decode_wire(wire, E)
+assert len(facts)==2 and all(f.seen_at==E for f in facts), 'C11_OI_MUST_USE_LOCAL_RECEIPT_TIME'
+assert ClosedOiValue(symbol,E,facts).ratio(E).quantize(Decimal('.000001'))==Decimal('.394523'), (
+    'C11_OI_WIRE_MUST_USE_USD_VALUE_NOT_CONTRACT_QUANTITY')
+assert ClosedOiValue(symbol,E-1,facts).ratio(E-1) is None
+assert ClosedOiValue(symbol,E,decode_wire(wire,E+10)).ratio(E) is None, (
+    'C11_OI_AGGREGATE_DOES_NOT_PROVE_EARLIER_OBSERVATION')
+
+negatives=[
+    ([rows[0], {**rows[1], 'symbol':'BTCUSDT'}], anchor, p, E),
+    ([rows[0], {**rows[1], 'timestamp':p+1}], anchor, p+FIVE, E),
+    ([rows[0], {**rows[1], 'timestamp':E+FIVE}], anchor, E+FIVE, E),
+    ([rows[1]], anchor, p-FIVE, E),
+    ([rows[0], {**rows[1], 'sumOpenInterestValue':'NaN'}], anchor, p, E),
+    ([rows[0], {k:v for k,v in rows[1].items() if k!='sumOpenInterestValue'}], anchor, p, E),
+    ([*rows,{**rows[1], 'sumOpenInterestValue':'100'}], anchor, p, E),
+]
+for invalid, start, end, seen in negatives:
+    try:
+        decode_wire(json.dumps(invalid).encode(), seen, start, end)
+    except ValueError:
+        continue
+    raise AssertionError('C11_UNVERIFIED_BINANCE_USD_OI_RECEIPT_ACCEPTED')
+print('C11_PUBLIC_OI_USD_RECEIPT_PASS')
