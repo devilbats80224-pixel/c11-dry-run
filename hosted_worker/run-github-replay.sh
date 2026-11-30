@@ -9,8 +9,7 @@ fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
 fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-curl -fsSL --retry 2 --max-time 180 -o "$out/input.tgz" "$fixture_url"
-printf '%s  %s\n' "$fixture_sha" "$out/input.tgz" | sha256sum -c -
+python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
 mkdir -m 700 "$out/fixture"
 tar -xzf "$out/input.tgz" --directory "$out/fixture" --no-same-owner --no-same-permissions
 # Only make the reviewed fixture mounts readable to UID 1000, not the run log folder.
@@ -18,8 +17,7 @@ find "$out/fixture" -type d -exec chmod 0755 '{}' +
 find "$out/fixture" -type f -exec chmod 0444 '{}' +
 warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
-curl -fsSL --retry 2 --max-time 180 -o "$out/warm-input.tgz" "$warm_url"
-printf '%s  %s\n' "$warm_sha" "$out/warm-input.tgz" | sha256sum -c -
+python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
 mkdir -m 755 "$out/warm"
 tar -xzf "$out/warm-input.tgz" --directory "$out/warm" --no-same-owner --no-same-permissions
 find "$out/warm" -type d -exec chmod 0755 '{}' +
