@@ -45,6 +45,7 @@ def main():
                    for symbol in SYMBOLS for day in DAYS for channel in ('1m', 'metrics')]
         pending += [workers.submit(download, root, 'GWEIUSDT', day, '1m') for day in GWEI_WARM]
         pending += [workers.submit(download, root, 'GWEIUSDT', day, 'metrics') for day in GWEI_OI]
+        pending += [workers.submit(download, root, 'QUSDT', day, '1m') for day in GWEI_WARM]
         for f in pending:
             f.result()
 
