@@ -22,6 +22,8 @@ def enter_rsr(bot,store):
     from freqtrade.exchange import Exchange
     from freqtrade.persistence import Order,Trade
 
+    assert bot.entry_journal.pending_sweep is None and bot._sweep_offer is None, (
+        'C11_RSR_PREVIOUS_SWEEP_SCOPE_NOT_RELEASED')
     now=END+1000
     primary,state,ratio=derive(store)
     store.record(SYMBOL,FIVE,rows('5m',RECENT,lower=END-45*MINUTE))
