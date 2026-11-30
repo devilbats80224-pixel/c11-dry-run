@@ -180,7 +180,7 @@ def execute_discovered_buy(store, offer, now):
     from c11_paper_exchange import C11PaperExchange
     from C11NativePaperCandidate import C11NativePaperCandidate
     from native_candles import NativeCandles
-    from native_worker import PaperBot
+    from native_worker import PaperBot, config_for
     from runtime_facts import EntryClock
     from standalone_policy import StandalonePolicy
 
@@ -196,10 +196,10 @@ def execute_discovered_buy(store, offer, now):
         existing=store.range(SYMBOL,width,rows[0][0],rows[-1][0]+width,now)
         if not existing:
             store.record(SYMBOL,width,tuple(ClosedBar(t,t+width,*x) for t,*x in rows))
-    cfg={'dry_run':True,'dry_run_wallet':1000.,'stake_currency':'USDT',
-         'stake_amount':'unlimited','tradable_balance_ratio':1.0,
-         'timeframe':'15m','max_open_trades':3,'exchange':{'name':'binance'},
-         'trading_mode':TradingMode.FUTURES,'margin_mode':MarginMode.ISOLATED}
+    cfg=config_for(1000., [PAIR])
+    # The regular bot loader materializes this optional Freqtrade default.
+    # This constructor-free fixture must supply it before using native Wallets.
+    cfg['amend_last_stake_amount']=False
     market=dict(id=SYMBOL,symbol=PAIR,active=True,linear=True,swap=True,
         settle='USDT',quote='USDT',base='AKE',contractSize=1.,
         precision={'amount':1.,'price':.000001},limits={'cost':{'max':None}},
@@ -225,6 +225,8 @@ def execute_discovered_buy(store, offer, now):
                 for t,o,h,l,c,v,q in hours]
     ex=object.__new__(C11PaperExchange)
     ex._config=cfg
+    ex.trading_mode=TradingMode.FUTURES
+    ex.margin_mode=MarginMode.ISOLATED
     ex._exchange_ws=None
     ex._api_async=None
     ex._dry_run_open_orders={}
@@ -234,7 +236,7 @@ def execute_discovered_buy(store, offer, now):
     ex.get_proxy_coin=lambda:'USDT'
     ex.exchange_has=lambda _:True
     ex.get_option=lambda _k,default=None:default
-    ex.price_to_precision=lambda _p,v:round(v,6)
+    ex.price_to_precision=lambda _p,v,**_k:round(v,6)
     ex.amount_to_contract_precision=lambda _p,v:round(v)
     ex.amount_to_precision=lambda _p,v:round(v)
     ex._amount_to_contracts=lambda _p,v:v
