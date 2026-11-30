@@ -20,9 +20,10 @@ old = trail.read_text().splitlines() if trail.exists() else []
 with trail.open('a') as out:
     out.write(json.dumps(args)+'\\n')
 cases = json.loads(os.environ['TEST_RESPONSES'])
-status,body = cases[len(old)]
+status,body,*host = cases[len(old)]
 Path(args[args.index('--output')+1]).write_text(body)
-print(status, end='')
+print(status)
+print('https://'+(host[0] if host else 'release-assets.githubusercontent.com')+'/fake-object?test-signed=evidence')
 """
 
 
@@ -64,6 +65,9 @@ class Transport(unittest.TestCase):
         for code in [401,403,404,618]:
             self.check_case([(code,'different denial - not a signed URL expiry')],
                             False,1,'C11_FIXTURE_HTTP_REFUSED')
+
+    def test_expiry_from_unrecognized_redirect_host_refused(self):
+        self.check_case([(618,'jwt:expired','non-github.invalid')], False,1,'C11_FIXTURE_HTTP_REFUSED')
 
     def test_digest_mismatch_is_fatal_even_after_recovery(self):
         self.check_case([(618,'jwt:expired'),(200,'altered bytes')],
