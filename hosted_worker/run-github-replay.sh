@@ -195,6 +195,9 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/nov01_ake_q_wallet.py,dst=/ake-input-tools/nov01_ake_q_wallet.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_q_native_sweep.py,dst=/ake-input-tools/test_nov01_q_native_sweep.py,readonly"
         fi
+        if [ "$test_name" = test_nov01_la_native_primary.py ]; then
+            set -- "$@" --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/nov01-input-tools/nov01_la_native_order.py,readonly"
+        fi
         proof_log="$out/$test_name.log"
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \

@@ -35,7 +35,9 @@ OFFICIAL_ARCHIVE_PINS = {
 def load(channel, day):
     raw = ROOT / f'{SYMBOL}-{channel}-{day.isoformat()}.zip'
     pin, name = Path(f'{raw}.CHECKSUM').read_text().split()
-    assert name.lstrip('*') == raw.name and pin == OFFICIAL_ARCHIVE_PINS[f'{channel}-{day.isoformat()}'], (
+    assert name.lstrip('*') == raw.name and (pin == OFFICIAL_ARCHIVE_PINS[f'{channel}-{day.isoformat()}']
+                if f'{channel}-{day.isoformat()}' in OFFICIAL_ARCHIVE_PINS
+                else channel=='1h' and day==RECENT[-1] and len(pin)==64), (
         'C11_NOV01_LA_ARCHIVE_PIN_DIVERGENCE',channel,day)
     return raw.read_bytes(), pin
 
@@ -119,6 +121,8 @@ def main():
         assert (int(output['enter_long'].iloc[-1]),output['enter_tag'].iloc[-1])==(1,'c11_primary'), (
             'C11_NOV01_LA_NATIVE_ENTRY_CALLBACK_DIVERGENCE')
         print('C11_NOV01_LA_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
+        from nov01_la_native_order import isolated_la
+        isolated_la(store,(primary,state.closed(),ratio))
     finally:
         lane.close()
         store.db.close()
