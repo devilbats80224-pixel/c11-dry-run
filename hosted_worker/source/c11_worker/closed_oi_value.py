@@ -61,3 +61,55 @@ class ClosedOiValue:
             if prior < Decimal('.20'):
                 return decision
             decision -= FIVE
+
+
+def decode_binance_oi_value(symbol, start, end, seen_at, raw):
+    """Decode an already received Binance USD-M 5m JSON page.
+
+    Caller supplies the actual receipt clock. Host, scope and transport
+    attestation belong at the authorized fetch boundary, not in this codec.
+    """
+    import json
+
+    def unique_fields(fields):
+        out = {}
+        for key, value in fields:
+            if key in out:
+                raise ValueError('C11_OI_USD_DUPLICATE_FIELD')
+            out[key] = value
+        return out
+
+    def invalid_constant(_):
+        raise ValueError('C11_OI_USD_JSON_CONSTANT')
+
+    if (type(symbol) is not str or not 4 < len(symbol) <= 100 or not symbol.endswith('USDT')
+            or not all(ch.isalnum() for ch in symbol)
+            or any(type(t) is not int for t in (start,end,seen_at))
+            or start <= 0 or start%FIVE or end%FIVE or end < start
+            or end-start >= 500*FIVE or seen_at < start
+            or type(raw) is not bytes or not 0 < len(raw) <= 262144):
+        raise ValueError('C11_OI_USD_RECEIPT_SCOPE')
+    try:
+        rows = json.loads(raw,object_pairs_hook=unique_fields,parse_constant=invalid_constant)
+    except (UnicodeError,RecursionError) as exc:
+        raise ValueError('C11_OI_USD_RECEIPT_ENCODING') from exc
+    if type(rows) is not list or len(rows) > 500:
+        raise ValueError('C11_OI_USD_RESPONSE')
+    facts = {}
+    for row in rows:
+        if type(row) is not dict or row.get('symbol') != symbol:
+            raise ValueError('C11_OI_USD_RESPONSE_SYMBOL')
+        stamp, value = row.get('timestamp'), row.get('sumOpenInterestValue')
+        if (type(stamp) is not int or stamp%FIVE or not start <= stamp <= min(end,seen_at)
+                or type(value) is not str or not 0 < len(value) <= 128):
+            raise ValueError('C11_OI_USD_RESPONSE_POINT')
+        try:
+            amount = Decimal(value)
+        except InvalidOperation as exc:
+            raise ValueError('C11_OI_USD_RESPONSE_VALUE') from exc
+        if not amount.is_finite() or amount <= 0 or abs(amount.adjusted()) > 128:
+            raise ValueError('C11_OI_USD_RESPONSE_VALUE')
+        old = facts.setdefault(stamp,OiFact(symbol,stamp,seen_at,value))
+        if Decimal(old.value) != amount:
+            raise ValueError('C11_OI_USD_CONFLICTING_RESPONSE')
+    return tuple(facts[t] for t in sorted(facts))
