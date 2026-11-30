@@ -159,22 +159,29 @@ def recover_owned_gaps(store, oi, minutes, now, gaps, expected):
         active[0]=False
         lane.tick_sweep_history((published,),lambda:True)
         assert wire==expected
-        print('C11_AKE_AUTOMATIC_WARM_GAPS_PERSISTED_AND_STOPPED', 'requests',len(wire),flush=True)
+        print('C11_AKE_AUTOMATIC_WARM_GAPS_PERSISTED_AND_STOPPED',
+              'minutes_by_request',[(b-a)//MINUTE for a,b in wire],flush=True)
     finally:
         lane.close()
 
 
-def discovery(*, recover=False, contiguous=False):
+def discovery(*, recover=False, contiguous_quarters=1):
     assert TAIPEI_FIRST_NOV < CROSS < BOUNDARY < EXPECTED
     minutes = market_minutes()
     newest, older = EXPECTED-900*QUARTER, EXPECTED-950*QUARTER
     gaps=(newest,older) if recover else ()
     expected=[(g,g+QUARTER) for g in gaps]
-    if contiguous:
-        # The previous stable quarter bounds this requested page. The older
-        # independent hole must not cause repeated reads of valid history.
-        gaps=(*gaps, newest-QUARTER, newest-2*QUARTER)
-        expected=[(newest-2*QUARTER,newest+QUARTER),(older,older+QUARTER)]
+    if contiguous_quarters>1:
+        # Archive one 45-minute gap or a true gap larger than a single page.
+        # Exact expected windows are independent assertions, not the planner.
+        gaps=(*gaps,*(newest-i*QUARTER for i in range(1,contiguous_quarters)))
+        assert contiguous_quarters in (3,40)
+        if contiguous_quarters==3:
+            expected=[(newest-2*QUARTER,newest+QUARTER),(older,older+QUARTER)]
+        else:
+            # 600 missing minutes => 495 + 105, plus independent 15.
+            expected=[(newest-32*QUARTER,newest+QUARTER),
+                      (newest-39*QUARTER,newest-32*QUARTER),(older,older+QUARTER)]
     raw = {}
     for day,pin in METRICS.items():
         f=ROOT/f'{SYMBOL}-metrics-{day}.zip'
@@ -255,4 +262,5 @@ def discovery(*, recover=False, contiguous=False):
 if __name__=='__main__':
     discovery()
     discovery(recover=True)
-    discovery(recover=True, contiguous=True)
+    discovery(recover=True, contiguous_quarters=3)
+    discovery(recover=True, contiguous_quarters=40)
