@@ -149,13 +149,13 @@ def recover_owned_gaps(store, oi, minutes, now, gaps):
             minute_admission=N(cycle_headroom=lambda:True))
     lane=NativePrimaryLane(owner,Wire)
     try:
-        assert all(not project_closed_minutes(store,SYMBOL,g,g+QUARTER,now[0]) for g in gaps)
+        assert all(not project_closed_minutes(store,SYMBOL,QUARTER,g,g+QUARTER,now[0]) for g in gaps)
         for _ in range(3):
             lane.tick_sweep_history((published,),lambda:True)
             lane.pending.drain(lane.complete)
         assert wire==[(g,g+QUARTER) for g in gaps], ('C11_AKE_AUTOFILL_FIRST_DIVERGENCE',
             'expected disjoint gaps newest then oldest, no redundant history',gaps,'actual requests',wire)
-        assert all(project_closed_minutes(store,SYMBOL,g,g+QUARTER,now[0]) for g in gaps)
+        assert all(project_closed_minutes(store,SYMBOL,QUARTER,g,g+QUARTER,now[0]) for g in gaps)
         active[0]=False
         lane.tick_sweep_history((published,),lambda:True)
         assert len(wire)==2
