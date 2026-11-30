@@ -1,10 +1,12 @@
 """Approved AKE sweep exit through real packaged evidence and dispatch.
 
-The native Freqtrade call is instrumented and returns a fixture paper receipt.
-This does not claim a real exchange fill or a full wallet replay.
+Instrumented receipt and real native simulator passes are separate.
+The latter keeps Freqtrade matching and SQLite trade/order persistence intact.
 """
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
 from unittest.mock import patch
 
@@ -12,8 +14,10 @@ from campaign_journal import CampaignJournal
 from causal_bars import CausalBars, ClosedBar, FIVE, MINUTE
 from causal_exit_basis import CausalExitBasis, Holding
 from firstproof import should_exit
-from freqtrade.enums import ExitType
+from freqtrade.enums import ExitType, MarginMode, TradingMode
 from freqtrade.freqtradebot import FreqtradeBot
+from freqtrade.persistence import Order, Trade, init_db
+from c11_paper_exchange import C11PaperExchange
 from live_signal_evidence import RuntimeRouteEvidence
 from observer_store import ObserverStore
 from route_worker import ArchivedRoutes
@@ -263,7 +267,64 @@ OI = (
 )
 
 
-def exercise(*, mode):
+def apply_native_engine(path, opening, rate, bid, visible_qty, market_reads, now):
+    init_db('sqlite:///'+path)
+    ex = object.__new__(C11PaperExchange)
+    ex._config = {'dry_run': True}
+    ex._dry_run_open_orders = {}
+    ex._markets = {PAIR:{'id':SYMBOL}}
+    ex._api = N(fapiPublicGetKlines=opening)
+    ex.get_rate = rate
+    ex.exchange_has = lambda _: True
+    ex.get_option = lambda _k, default=None: default
+    ex.price_to_precision = lambda _p, v: round(v,6)
+    ex.amount_to_precision = lambda _p, v: round(v)
+    ex._amount_to_contracts = lambda _p, v: v
+    ex._contracts_to_amount = lambda _p, v: v
+    ex.get_fee = lambda _p, **_: .0005
+    ex.get_funding_fees = lambda **_: 0.19373736851839998
+    ex.get_pair_base_currency = lambda _: 'AKE'
+    ex.get_pair_quote_currency = lambda _: 'USDT'
+
+    def l2(pair,limit):
+        assert pair==PAIR and limit==20
+        market_reads.append(('real_simulator_book',now[0]))
+        # Valid but thin visible depth must not become a C11 veto.
+        return {'symbol':pair,'timestamp':now[0]+83,'bids':[[bid,visible_qty]],'asks':[[RATE,QUANTITY]]}
+    ex.fetch_l2_order_book = l2
+    start = ENTRY+1000
+    with patch('freqtrade.exchange.exchange.dt_now',return_value=datetime.fromtimestamp(start/1000,timezone.utc)), \
+         patch('freqtrade.persistence.trade_model.dt_ts',return_value=start):
+        entry_raw = ex.create_order(pair=PAIR,ordertype='market',side='buy',
+                                    amount=QUANTITY,rate=RATE,leverage=5)
+        entry = Order.parse_from_ccxt_object(entry_raw,PAIR,'buy',QUANTITY,RATE)
+    market_reads.clear()
+    assert entry.safe_filled==QUANTITY and entry.average==RATE
+    trade = Trade(exchange='binance',pair=PAIR,amount=QUANTITY,stake_amount=151.145806,
+                  base_currency='AKE',stake_currency='USDT',is_open=True,is_short=False,
+                  open_rate=RATE,open_date=datetime.fromtimestamp(start/1000,timezone.utc),
+                  fee_open=.0005,fee_close=.0005,leverage=5.,contract_size=1.,
+                  stop_loss=HARD,initial_stop_loss=HARD,enter_tag='c11_supplement',
+                  trading_mode=TradingMode.FUTURES)
+    trade.orders.append(entry)
+    Trade.session.add(trade)
+    Trade.commit()
+    bot = FreqtradeBot.__new__(FreqtradeBot)
+    bot.config = {'dry_run':True,'stake_currency':'USDT'}
+    bot.exchange = ex
+    bot.trading_mode = TradingMode.FUTURES
+    bot.margin_mode = MarginMode.ISOLATED
+    bot.strategy = N(order_types={'exit':'market','stoploss_on_exchange':False},
+                     order_time_in_force={'exit':'GTC'}, confirm_trade_exit=lambda **_:True,
+                     order_filled=lambda **_:None,use_custom_stoploss=False)
+    bot.wallets = N(update=lambda:None)
+    bot._exit_reason_cache = {}
+    bot._notify_exit = lambda *_a,**_k:None
+    bot.handle_protections = lambda *_:None
+    return bot, trade, entry_raw['id']
+
+
+def exercise(*, mode, native=None):
     bars = CausalBars(':memory:')
     observer = ObserverStore(':memory:')
     journal = CampaignJournal(':memory:')
@@ -272,20 +333,6 @@ def exercise(*, mode):
     called = []
     terminal_open = MINUTES[-1][1]
     assert terminal_open == .011242
-    # Seed the real ownership journal with the approved earlier paper entry.
-    ref = 'dry_run_buy_ake_approved_fixture'
-    journal.ready = True
-    journal.slots.pending = (SYMBOL, ENTRY, 0, None)
-    journal.pending_sweep = N(episode_start=1793472900000)
-    assert journal.reserve('entry', PAIR, ENTRY, QUANTITY)
-    journal.acknowledge('entry', PAIR, ENTRY, ref)
-    trade = N(id=42, pair=PAIR, amount=QUANTITY, open_rate=RATE, is_open=True,
-              is_short=False, leverage=5, enter_tag='c11_supplement', has_open_orders=False,
-              initial_stop_loss=HARD, stop_loss=HARD, exit_reason=None,
-              orders=[N(order_id=ref, ft_order_side='buy', ft_pair=PAIR,
-                        status='closed', ft_is_open=False, safe_filled=QUANTITY)])
-    assert journal.owns(trade) and journal.supplement_episode(trade) == 1793472900000
-
     def opening(args):
         market_reads.append(('opening', args))
         return [[TERMINAL, str(terminal_open), 0, 0, 0, 0, TERMINAL+MINUTE-1, 0, 1]]
@@ -294,11 +341,30 @@ def exercise(*, mode):
         market_reads.append(('rate', args, kwargs))
         return terminal_open - .000001
 
-    bot = N(exchange=N(markets={PAIR:{'id':SYMBOL}},
-                       _api=N(fapiPublicGetKlines=opening), get_rate=rate),
-            policy=N(bars=bars, facts=N(campaign_entry=lambda _:(ENTRY, QUANTITY))),
-            entry_journal=journal, native_paper_exchange=lambda:True, campaign=lambda t:f'{t.id}:{t.pair}',
-            hard_guard=N(trim_can_resume=lambda _:True))
+    if native:
+        path,bid,visible_qty = native
+        bot,trade,ref = apply_native_engine(path,opening,rate,bid,visible_qty,market_reads,now)
+    else:
+        ref = 'dry_run_buy_ake_approved_fixture'
+        trade = N(id=42, pair=PAIR, amount=QUANTITY, open_rate=RATE, is_open=True,
+                  is_short=False, leverage=5, enter_tag='c11_supplement', has_open_orders=False,
+                  initial_stop_loss=HARD, stop_loss=HARD, exit_reason=None,
+                  orders=[N(order_id=ref, ft_order_side='buy', ft_pair=PAIR,
+                            status='closed', ft_is_open=False, safe_filled=QUANTITY)])
+        bot = N(exchange=N(markets={PAIR:{'id':SYMBOL}},
+                          _api=N(fapiPublicGetKlines=opening),get_rate=rate))
+
+    journal.ready = True
+    journal.slots.pending = (SYMBOL, ENTRY, 0, None)
+    journal.pending_sweep = N(episode_start=1793472900000)
+    assert journal.reserve('entry', PAIR, ENTRY, QUANTITY)
+    journal.acknowledge('entry', PAIR, ENTRY, ref)
+    assert journal.owns(trade) and journal.supplement_episode(trade) == 1793472900000
+    bot.policy = N(bars=bars,facts=N(campaign_entry=lambda _:(ENTRY, QUANTITY)))
+    bot.entry_journal = journal
+    bot.native_paper_exchange = lambda:True
+    bot.campaign = lambda t:f'{t.id}:{t.pair}'
+    bot.hard_guard = N(trim_can_resume=lambda _:True)
     try:
         bars.record(SYMBOL, MINUTE, tuple(
             ClosedBar(t, t+MINUTE+(1200 if t+MINUTE==TERMINAL else 0),o,h,l,c,v,0.)
@@ -343,17 +409,40 @@ def exercise(*, mode):
                                 order_date_utc=stamp,order_filled_utc=stamp))
             return True
 
-        with patch('time.time_ns',side_effect=lambda:now[0]*1_000_000), \
-             patch.object(FreqtradeBot,'execute_trade_exit',side_effect=native_paper_boundary):
+        with ExitStack() as stack:
+            stack.enter_context(patch('time.time_ns',side_effect=lambda:now[0]*1_000_000))
+            if native:
+                clock = datetime.fromtimestamp(now[0]/1000,timezone.utc)
+                stack.enter_context(patch('freqtrade.exchange.exchange.dt_now',return_value=clock))
+                stack.enter_context(patch('freqtrade.persistence.trade_model.dt_ts',return_value=now[0]))
+            else:
+                stack.enter_context(patch.object(FreqtradeBot,'execute_trade_exit',side_effect=native_paper_boundary))
             sent = routes.after_native_protection(bot,trade)
             duplicate = routes.after_native_protection(bot,trade)
         want = mode=='complete'
         assert (sent,duplicate)==(want,False), ('C11_AKE_EXIT_DISPATCH',mode,(sent,duplicate))
-        want_call = [(terminal_open-.000001,ExitType.CUSTOM_EXIT,WHY,QUANTITY)] if want else []
-        assert called == want_call, ('C11_AKE_NATIVE_EXIT_CALL','expected',want_call,'actual',called)
-        assert len(market_reads)==(2 if want else 0), market_reads
-        assert journal.settled_route(trade,trade.orders)==((TERMINAL+MINUTE,WHY) if want else None)
+        if native:
+            trade_id = trade.id
+            Trade.session.remove()
+            reread = Trade.session.get(Trade,trade_id)
+            sells = [o for o in reread.orders if o.ft_order_side=='sell']
+            assert len(sells)==1, ('C11_AKE_NATIVE_PERSISTED_SELL_COUNT',sells)
+            sell, = sells
+            actual = (reread.is_open, reread.exit_reason, reread.close_rate, sell.order_type,
+                      sell.status, sell.safe_filled, sell.average)
+            expected = (False, WHY, bid, 'market', 'closed', QUANTITY, bid)
+            assert actual==expected, ('C11_AKE_NATIVE_SELL_PERSISTENCE','expected',expected,'actual',actual)
+            assert sell.order_id in bot.exchange._dry_run_open_orders
+            assert [r[0] for r in market_reads]==['opening','rate','real_simulator_book'], market_reads
+            assert journal.settled_route(reread,reread.orders)==(TERMINAL+MINUTE,WHY)
+        else:
+            want_call = [(terminal_open-.000001,ExitType.CUSTOM_EXIT,WHY,QUANTITY)] if want else []
+            assert called == want_call, ('C11_AKE_NATIVE_EXIT_CALL','expected',want_call,'actual',called)
+            assert len(market_reads)==(2 if want else 0), market_reads
+            assert journal.settled_route(trade,trade.orders)==((TERMINAL+MINUTE,WHY) if want else None)
     finally:
+        if native:
+            Trade.session.remove()
         journal.db.close()
         observer.db.close()
         bars.db.close()
@@ -363,3 +452,7 @@ if __name__=='__main__':
     for mode in ('complete','missing_oi','early'):
         exercise(mode=mode)
     print('C11_PACKAGED_AKE_APPROVED_FIRST_PROOF_TO_NATIVE_DISPATCH_RECEIPT')
+    with TemporaryDirectory() as tmp:
+        exercise(mode='complete',native=(tmp+'/ake-first.sqlite',.011241,QUANTITY*2))
+        exercise(mode='complete',native=(tmp+'/ake-thin.sqlite',.011210,1.))
+    print('C11_PACKAGED_AKE_NATIVE_MARKET_SELL_CLOSE_PERSISTED_WITH_THIN_DEPTH_AND_SLIPPAGE')
