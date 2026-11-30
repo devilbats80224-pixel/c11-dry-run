@@ -282,6 +282,9 @@ def execute_discovered_buy(store, offer, now):
         assert bot.wallets.get_available_stake_amount()==1000.
         print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_READY',flush=True)
         try:
+            if Path('/nov01-public').is_dir():
+                from nov01_gwei_warm_peer import before_ake_entry
+                before_ake_entry(bot,store,explain_sweep)
             with patch('time.time_ns',return_value=now*1_000_000), \
                  patch('time.monotonic_ns',return_value=1), \
                  patch('freqtrade.freqtradebot.datetime',wraps=datetime) as ft_clock, \
