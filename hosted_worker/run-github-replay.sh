@@ -229,6 +229,8 @@ warm() {
     missing=no
     renewal_race=no
     unicode=no
+    custody=no
+    if [ "$2" = warm-renewed-custody ]; then custody=yes; fi
     ready_basis=no
     terminal_gap=no
     divergent_fallback=no
@@ -250,7 +252,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_RENEWED_CUSTODY="$custody" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -345,6 +347,10 @@ PYFAIL
     elif [ "$lifecycle" = yes ]; then
         grep -Fx C11_PACKAGED_OCCUPIED_WITH_ROOM_ORIGINAL_ENTRY_PERSISTS_BUY "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
+    fi
+    if [ "$custody" = yes ]; then
+        grep -Fx C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE "$out/warm-runtime.log"
+        return
     fi
     if [ "$renewal_race" = yes ]; then
         grep -Fx C11_PACKAGED_WARM_RENEWAL_RACE_ONE_READ_NO_NEW_WIRE_OR_INTENT "$out/warm-runtime.log"
@@ -561,4 +567,8 @@ case "$2" in package-entry)
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
     ;;
-    warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+    warm-missing-analysis)
+        warm "$@"
+        sh "$0" "$1-renewed-custody" warm-renewed-custody "$3"
+        ;;
+    warm|warm-clean-restart|warm-renewed-custody|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac

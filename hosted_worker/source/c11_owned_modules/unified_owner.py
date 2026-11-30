@@ -399,7 +399,21 @@ class UnifiedScheduler:
                     receipt.ticket.lane=='1m' and receipt.ticket.request_id==ticket and
                     self.warm._current(scope)):
                 return True
-        return False
+        # Availability hint only: not wire ownership and not readiness.
+        # The native entry owner retains and rechecks its original HOLD
+        # before it can use the separately current data-only route.
+        from native_minute_custody import load_renewed_source
+        fresh=self.plan.provisional_scope(pair,end)
+        bot=self.worker.freqtrade
+        def still():
+            return (fresh is not None and self.marker==(fresh.generation,end)
+                    and self.plan.current(fresh,self.wall())
+                    and bot.config.get('dry_run') is True and bot.native_paper_exchange()
+                    and getattr(bot,'_owned_revisit_reconciled',False) is True
+                    and (getattr(bot,'_owned_revisit_no_positions',False) is True or
+                         getattr(bot,'_owned_revisit_protection_completed',False) is True)
+                    and self.commit_and_decide.remaining()>self.adapter.ready.latency_budget)
+        return (still() and load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None)
 
     def requires_staged_revisit_frame(self,proof):
         # The warm route installs exact reconstructed input. Ordinary and

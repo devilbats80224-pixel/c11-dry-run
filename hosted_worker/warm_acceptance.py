@@ -44,6 +44,7 @@ terminal_gap_case=os.environ.get('C11_WARM_TERMINAL_GAP_CASE')=='yes'
 ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE')=='yes'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
 divergent_fallback=[]
+custody_case=os.environ.get('C11_WARM_RENEWED_CUSTODY')=='yes'
 paper_lifecycle_case=os.environ.get('C11_WARM_PAPER_LIFECYCLE_CASE')=='yes'
 allow_native_simulation=[False]
 native_create_order=C11PaperExchange.create_order
@@ -209,6 +210,11 @@ class ReplayPublication:
             fresh={**raw,'generation':self.late_fixture,'received_at':first.isoformat(),
                    'lease_until':(first+timedelta(seconds=60)).isoformat()}
             return {**fresh,'nonce':nonce,'status':'FRESH','left_ms':60_000}
+        if custody_case:
+            from datetime import datetime,timezone
+            cutoff=E+26715
+            raw={**raw,'lease_until':datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat()}
+            return {**raw,'nonce':nonce,'status':'FRESH','left_ms':cutoff-clock[0]}
         if unicode_case:
             # Synthetic contract alias only: reuse harmless fixture candles as
             # injected transport response; never claim historical Chinese data.
@@ -794,8 +800,29 @@ def main(outer):
                 return result
             return exact_frame(binding,first)
         first_hold=None
+        custody_verdicts=None
+        if custody_case:
+            from entry_verdict_receipt import DIAGNOSTIC_SINK,accepted_verdict_event
+            custody_verdicts=sqlite3.connect(ROOT/'ci-observed-native-verdict.sqlite')
+            custody_verdicts.execute('CREATE TABLE verdict (symbol TEXT, boundary INTEGER, phase TEXT, reason TEXT, observed INTEGER)')
+            def receive_verdict(body):
+                event=json.loads(body)
+                assert accepted_verdict_event(event)
+                with custody_verdicts:
+                    custody_verdicts.execute('INSERT INTO verdict VALUES (?,?,?,?,?)',
+                        (*(event[key] for key in ('symbol','end_ms','phase','reason')),clock[0]))
+            verdict_sink=DIAGNOSTIC_SINK.set(receive_verdict)
         for i in range(3):
-          clock[0]=E+2000+5000*i
+          clock[0]=E+((2000,26428,31462)[i] if custody_case else 2000+5000*i)
+          if custody_case and i==2:
+            publication.late_fixture=first_hold.generation+1
+            fresh=f.read()
+            assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
+            observed.meta=None
+            real_header=observed.note_authoritative_ip_header
+            observed.note_authoritative_ip_header=lambda at,_used,limit:real_header(at,limit,limit)
+            real_header(clock[0],2400,2400)
+            baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER
@@ -898,6 +925,20 @@ def main(outer):
                 if i>=1:
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
+          elif custody_case and i==1:
+            def old_frame_not_released(binding,first):
+                if first.pair==PAIR:
+                    # Explicitly delay ordinary frame release in the fixture;
+                    # custody and strategy remain real, with no fake decision.
+                    return ()
+                return exact_frame(binding,first)
+            with patch.object(WarmReleaseBinding,'frame',old_frame_not_released):
+                w.freqtrade.process()
+            assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice)
+            row=policy.bars.db.execute('SELECT observed FROM native_closed_minute_custody WHERE symbol=? AND boundary=?',
+                                      ('STBLUSDT',E)).fetchone()
+            assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'
+            assert policy.bars.range('STBLUSDT',60000,E-900000,E,clock[0])==()
           elif mixed_pressure and i==1:
             with patch.object(WarmReleaseBinding,'frame',frame_after_wait):
                 w.freqtrade.process()
@@ -951,6 +992,29 @@ def main(outer):
             print('PROVEN',[(r.ticket.lane,len(r.raw))for r in sc.adapter._proven.values()],flush=True)
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
           if i<2: w._sleep(w._throttle_secs)
+        if custody_case:
+            strategy=w.freqtrade.strategy
+            strategy.analyze_pair(PAIR)
+            strategy.analyze_pair(PAIR)
+            assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
+                'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
+            assert sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)==baseline_wires, (
+                'C11_CUSTODY_RENEWED_WIRE_NOT_ZERO')
+            analyzed,_=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')
+            assert not analyzed.empty and int(analyzed.iloc[-1]['date'].timestamp()*1000)==E-900000
+            canonical=policy.bars.range('STBLUSDT',900000,E-900000,E,clock[0])
+            assert len(canonical)==1 and float(analyzed.iloc[-1]['close'])==canonical[0].close
+            assert (PAIR,E) in sc.warm.claimed and not Trade.get_trades().all()
+            DIAGNOSTIC_SINK.reset(verdict_sink)
+            custody_verdicts.close()
+            with sqlite3.connect('file:/c11-paper/ci-observed-native-verdict.sqlite?mode=ro',uri=True) as observed_sql:
+                decisions=observed_sql.execute(
+                    'SELECT reason FROM verdict WHERE symbol=? AND boundary=? AND phase=? AND observed=?',
+                    ('STBLUSDT',E,'primary',E+31462)).fetchall()
+            assert len(decisions)==1 and decisions[0][0] in ('NO_PRIMARY_SIGNAL','PRIMARY_SIGNAL_ONLY'), (
+                'C11_CUSTODY_NATIVE_DECISION_RECEIPT_MISSING_OR_NON_STRATEGY_DENIAL')
+            print('C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE',flush=True)
+            return
         if race_case:
             print('C11_RENEWAL_RACE_COUNTS',len(race_before),len(race_reads),len(race_verdicts),flush=True)
             print('C11_RENEWAL_RACE_LAST_STAGE',

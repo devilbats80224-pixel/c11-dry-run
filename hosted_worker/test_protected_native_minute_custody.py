@@ -166,7 +166,7 @@ def run(control, *, verify_adoption=False):
         assert tuple(b.open_ms for b in store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0]))==tuple(range(END-QUARTER,END,MINUTE))
         assert not owner.covers and not owner.tickets and not owner.warm.claimed
         print('C11_CUSTODY_FRESH_SCOPE_PERSISTED_EXACT_CANONICAL_BARS_WITHOUT_WIRE',flush=True)
-        raise AssertionError('C11_CUSTODY_READY_NEEDS_ORIGINAL_CALLBACK_AND_SQLITE_PROOF')
+
     store.db.close()
 
 
