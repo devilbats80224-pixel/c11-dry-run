@@ -206,6 +206,8 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/nov01_powr_same_wallet.py,dst=/ake-input-tools/nov01_powr_same_wallet.py,readonly" \
                 --mount "type=bind,src=$d/fixtures/nov01-la-public/REDUSDT-funding-before-la.json,dst=/ake-input-tools/REDUSDT-funding-before-la.json,readonly" \
                 --mount "type=bind,src=$d/nov01_la_same_wallet_handoff.py,dst=/ake-input-tools/nov01_la_same_wallet_handoff.py,readonly" \
+                --mount "type=bind,src=$d/nov01_la_same_wallet_settlement.py,dst=/ake-input-tools/nov01_la_same_wallet_settlement.py,readonly" \
+                --mount "type=bind,src=$d/fixtures/nov01-la-public/LAUSDT-funding-exit-bracket.json,dst=/ake-input-tools/LAUSDT-funding-exit-bracket.json,readonly" \
                 --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/ake-input-tools/nov01_la_native_order.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_la_native_primary.py,dst=/ake-input-tools/test_nov01_la_native_primary.py,readonly" \
                 --mount "type=bind,src=$d/test_nov01_red_native_primary.py,dst=/ake-input-tools/test_nov01_red_native_primary.py,readonly" \
