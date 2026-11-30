@@ -98,7 +98,9 @@ def seed_public_exchange_markets(exchange, *, reload):
         maker=0.0002,taker=0.0005,precision={'amount':0.001,'price':0.001},
         limits={'amount':{'min':0.001,'max':100000},'price':{'min':0.001,'max':10000},
                 'cost':{'min':5,'max':None},'leverage':{'min':1,'max':20}},
-        info={'contractType':'PERPETUAL','status':'TRADING','onboardDate':SEED['origin_ms']}) for base,pair in (('STBL',PAIR),(unknown_base,UNKNOWN_PAIR))])
+        info={'contractType':'PERPETUAL','status':'TRADING','onboardDate':SEED['origin_ms'],
+              **({'symbol':base+'USDT','quoteAsset':'USDT','marginAsset':'USDT'} if typed_terminal_case else {})})
+        for base,pair in (('STBL',PAIR),(unknown_base,UNKNOWN_PAIR))])
     events.append('synthetic-public-metadata')
 
 from urllib.parse import urlsplit,parse_qs

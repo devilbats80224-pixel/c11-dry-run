@@ -298,6 +298,12 @@ if errors:
     depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
     typed=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_WORKER_COUNTS(?: [0-9]{1,5}){4}',row)]
     typed_stage=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_WORKER_STAGE(?: [0-9]{1,5}){4}',row)]
+    typed_prerequisites=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_SCHEDULER_PREREQUISITES(?: [0-9]{1,5}){6}',row)]
+    typed_gates=[row for row in rows if re.fullmatch(r'C11_TYPED_WARM_SCHEDULER_GATE(?: [A-Z0-9_]{1,65}){1,12}',row)]
+    if typed_prerequisites:
+        print('typed prerequisites (release attempts, accepted, warm scope, authenticated rank, provider E, first HOLD): '+typed_prerequisites[-1])
+    if typed_gates:
+        print(typed_gates[-1])
     if typed_stage:
         print('typed data (HTTP reads, durable bars, stages, ownership): '+typed_stage[-1])
     if typed:

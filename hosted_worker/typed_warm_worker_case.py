@@ -24,6 +24,8 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
     symbol='STBLUSDT'
     bars=policy.bars
     offers=[]
+    release=[]
+    history_gate=[]
     typed_requests=[]
     peers=[]
     receipts={row['timeframe']:row for row in receipts}
@@ -125,9 +127,18 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
     h.minute_admission=MinuteAdmissionLoop(h,wire.lane)
     h.primary_admission=NativePrimaryLane(h,wire.lane)
     run.isolated_history=h
+    try_release=run._release_unwired_terminal_history
+    def observe_release(task,scope,ticket):
+        accepted=try_release(task,scope,ticket)
+        if (scope.symbol,scope.end)==(symbol,end):
+            release.append(bool(accepted))
+        return accepted
+    run._release_unwired_terminal_history=observe_release
     def trace(event):
         if event.get('symbol')==symbol and (event.get('page_start_ms'),event.get('page_end_ms'))==(start,end):
             offers.append(event)
+        if event.get('symbol') in (None,symbol) and event.get('schema')=='c11-primary-schedule-v1':
+            history_gate.append(event.get('reason'))
     wire.trace=trace
 
     # Raise only the existing local counter under a credible, current public
@@ -170,10 +181,18 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
         time.sleep(.015)
         clock[0]+=500
     bars.inputs=existing_inputs
+    run._release_unwired_terminal_history=try_release
     wire.close()
     for thread in peers:thread.join(.25)
     assert not any(thread.is_alive() for thread in peers),'C11_TYPED_WARM_CHILD_NOT_JOINED'
     stage={x.get('stage') for x in offers}
+    print('C11_TYPED_WARM_SCHEDULER_PREREQUISITES',
+          len(release),sum(release),
+          int(any(s.symbol==symbol and s.end==end for s in run.warm.selected)),
+          int(any(s==symbol for s,_ in h.tap.caps)),
+          int(end in raw_frames),int(end in holds),flush=True)
+    if history_gate:
+        print('C11_TYPED_WARM_SCHEDULER_GATE',*sorted(set(history_gate)),flush=True)
     print('C11_TYPED_WARM_WORKER_STAGE',len(typed_requests),len(committed),len(stage),
           int((symbol,end) in getattr(run,'_terminal_data_admitted',())),flush=True)
     assert (len(typed_requests),len(committed))==(1,15) and {
