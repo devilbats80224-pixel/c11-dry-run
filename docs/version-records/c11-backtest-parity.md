@@ -36,3 +36,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 20da196 已通過 exact Actions 46357383906。新增對預設正式啟動入口的封裝測試，核對真正 installed_site_factory 呼叫 compiled factory、接同一 owner store/共享 budget/候選核實，且尊重尚未釋放的啟動風控。此提交只補回歸。
 
 首跑工廠基準 46359034496 因測試替身漏了既有 exchange._api，未執行到目標檢查；補替身與清理能力，原服務和待驗功能皆沒變。要等下一輪實際命中目標再提交程式修正。
+
+修前 d8036c7 的 hosted ARM64 46360591771 確認 C11_PUBLIC_OI_DEFAULT_INSTALLED_FACTORY_DID_NOT_BIND（原本建立 0 條）。已在正式 compiled factory 接共享的原計量、同 owner 的獨立 observer store、原候選核實與保護狀態；啟動失敗或結束時清掉新取數資源。未更改策略入口或 Mac 正跑版本。
