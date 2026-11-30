@@ -75,7 +75,20 @@ def continue_at_red(bot,store):
     store.record(SYMBOL,FIVE,raw)
     prev=sum(r.quote for r in raw[:3]); curr=sum(r.quote for r in raw[3:])
     assert isclose(prev,19913.566,abs_tol=.000001) and isclose(curr,59480.7007,abs_tol=.000001)
+    with patch('time.time_ns',return_value=(END-1)*1_000_000):
+        assert bot.policy.primary_slot_quote(SYMBOL,END) is None, 'C11_RED_FUTURE_QUOTE_ACCEPTED'
+    with patch('time.time_ns',return_value=(END+MINUTE)*1_000_000):
+        assert bot.policy.primary_slot_quote(SYMBOL,END) is None, 'C11_RED_EXPIRED_QUOTE_ACCEPTED'
     with patch('time.time_ns',return_value=(END+1000)*1_000_000):
+        assert bot.policy.primary_slot_quote('MISSINGUSDT',END) is None
+        wrong_symbol='LATERECEIPTUSDT'
+        # Exact same numbers, but the final row was not received as-of now.
+        late=ClosedBar(raw[-1].open_ms,END+2000,*raw[-1].payload())
+        store.record(wrong_symbol,FIVE,(*raw[:-1],late))
+        assert bot.policy.primary_slot_quote(wrong_symbol,END) is None
+        assert not bot.slots.allow(END,wrong_symbol,len(trades))
+        assert bot.slots.slots.audit[-1]['group']=='UNKNOWN_NO_REPLENISH'
+        assert bot.slots.slots.tags=={0:TAG}
         allowed=bot.slots.allow(END,SYMBOL,len(trades))
     audit=bot.slots.slots.audit[-1]
     assert allowed and (audit['slot'],audit['group'],audit['origin'])==(0,'TAGGED_QUOTE_EXPANSION',TAG), (

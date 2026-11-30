@@ -268,12 +268,12 @@ def execute_discovered_buy(store, offer, now):
     with TemporaryDirectory(prefix='c11-archive-empty-wallet-') as root:
         database=Path(root)/'trades.sqlite'
         init_db('sqlite:///'+str(database))
-        journal=CampaignJournal(str(Path(root)/'intents.sqlite'))
+        bot.policy=StandalonePolicy(Path(root))
+        bot.policy.bars.db.close()
+        journal=bot.policy.slots
         journal.ready=True
         journal.pending_sweep=offer
         bot.entry_journal=bot.slots=journal
-        bot.policy=object.__new__(StandalonePolicy)
-        bot.policy.slots=journal
         bot.policy.bars=store
         bot.policy.candles=NativeCandles(store)
         bot.policy.facts=N(entry_clock=lambda *_:EntryClock(PAIR,end,offer.close,end+MINUTE,True))
