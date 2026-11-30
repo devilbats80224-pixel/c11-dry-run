@@ -259,3 +259,43 @@ with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool:
     finally:
         writer.db.close()
 print('C11_ORIGINAL_OI_OWNER_RECEIPT_SPLIT_PASS')
+
+# More than one independent pending symbol can reach the wire, with no DB
+# writes in workers. One failed read neither poisons peers nor marks itself done.
+assert importlib.util.find_spec('public_oi_owner') is not None, 'C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING'
+from public_oi_owner import PublicOiOwner
+from public_oi_receipt import OiReceipt
+from threading import Barrier
+gate=Barrier(2, timeout=4)
+owner=get_ident()
+scopes=(OiRange(symbol,anchor,p),OiRange('BTCUSDT',anchor,p))
+attempts=[]
+published=[]
+
+def fetch_probe(scope):
+    assert get_ident()!=owner
+    attempts.append(scope)
+    gate.wait()
+    if scope.symbol=='BTCUSDT':
+        return None
+    return OiReceipt(scope,E+20,E+29,wire)
+
+def apply_probe(receipt):
+    assert get_ident()==owner and receipt.seen==E+29
+    published.append(receipt.scope)
+    return True
+
+with ThreadPoolExecutor(2) as executor:
+    lane=PublicOiOwner(executor=executor,fetch=fetch_probe,apply=apply_probe)
+    pending=lane.offer(scopes)
+    assert lane.offer(scopes)==() and len(pending)==2, 'C11_ORIGINAL_OI_DUPLICATE_OR_SERIAL_OFFER'
+    for work in pending:
+        try:
+            work.result(timeout=6)
+        except TimeoutError as err:
+            raise AssertionError('C11_ORIGINAL_OI_PEER_NOT_DISPATCHED_IN_PARALLEL') from err
+    assert set(attempts)==set(scopes) and published==[], 'C11_ORIGINAL_OI_WORKER_PUBLISHED'
+    assert lane.drain()==(scopes[0],) and published==[scopes[0]]
+    assert lane.drain()==() and lane.pending_count==0
+    lane.close()
+print('C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_PASS')
