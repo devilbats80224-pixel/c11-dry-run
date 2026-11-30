@@ -55,7 +55,7 @@ if [ "$2" = build ]; then
             exit 2
         fi
     done
-    for day in 23 24 25 26 27 28 29 30; do
+    for day in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
         file=AKEUSDT-1m-2026-10-$day.zip
         if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
             echo "C11_HISTORICAL_WARM_DOWNLOAD_FAILED: expected pinned Binance warmup minutes; failed archive $file." >&2
