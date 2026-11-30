@@ -27,7 +27,7 @@ class PublicWire:
         if urlsplit(str(response.url)).netloc!='fapi.binance.com':return
         value=next((v for k,v in headers.items() if k.casefold()=='x-mbx-used-weight-1m'),None)
         if type(value) is not str or not value.isascii() or not value.isdigit():return
-        self.budget.note_authoritative_ip_header(self.wall(),int(value),self.limit())
+        self.budget.note_authoritative_ip_header(self.wall(),int(value),self.limit(),own_receipt=True)
         return True
 
     def optional_after(self,prepared,response,kwargs):
@@ -54,8 +54,12 @@ class PublicWire:
                 refresh.finish(self,classifier,response,kwargs)
                 return response
             # On physical transport, never use CCXT's mutable last-response slot.
-            if not (kwargs.get('verify') is True and not response.history and
-                    response.url==prepared.url and ((dose.policy=='IGNORE_1M_HEADER' and getattr(response,'status_code',getattr(response,'status',0))==200) or (dose.policy!='IGNORE_1M_HEADER' and self.after(response)))):
+            authenticated=(kwargs.get('verify') is True and not response.history and response.url==prepared.url)
+            status=getattr(response,'status_code',getattr(response,'status',0))
+            if authenticated and status in (418,429):
+                self.budget.optional_wire_fault(status,retry_ms(response.headers,self.wall()) or 0)
+            if not (authenticated and ((dose.policy=='IGNORE_1M_HEADER' and status==200)
+                                       or (dose.policy!='IGNORE_1M_HEADER' and self.after(response)))):
                 self.budget.mark_unaccounted()
             return response
         return send
@@ -70,8 +74,12 @@ class PublicWire:
                 self.budget.mark_unaccounted()
                 raise
             tls=kwargs.get('ssl',default_ssl)
-            verified=(verified_ssl(tls) and not response.history and
-                    str(response.url)==str(url) and ((dose.policy=='IGNORE_1M_HEADER' and getattr(response,'status_code',getattr(response,'status',0))==200) or (dose.policy!='IGNORE_1M_HEADER' and self.after(response))))
+            authenticated=verified_ssl(tls) and not response.history and str(response.url)==str(url)
+            status=getattr(response,'status_code',getattr(response,'status',0))
+            if authenticated and status in (418,429):
+                self.budget.optional_wire_fault(status,retry_ms(response.headers,self.wall()) or 0)
+            verified=(authenticated and ((dose.policy=='IGNORE_1M_HEADER' and status==200)
+                                         or (dose.policy!='IGNORE_1M_HEADER' and self.after(response))))
             if not verified:
                 self.budget.mark_unaccounted()
             else:
