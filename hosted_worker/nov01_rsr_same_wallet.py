@@ -120,3 +120,6 @@ def enter_rsr(bot,store):
     assert Order.session.query(Order).count()==4
     assert bot.slots.active.get(SYMBOL)==(2,END), ('C11_RSR_NATIVE_SLOT_DIVERGENCE',bot.slots.active)
     print('C11_RSR_SAME_NATIVE_WALLET_PRIMARY_FILLED_PERSISTED',END,actual,flush=True)
+
+    from nov01_q_prepowr_stop import continue_q_before_powr
+    continue_q_before_powr(bot,store,current['Q/USDT:USDT'])
