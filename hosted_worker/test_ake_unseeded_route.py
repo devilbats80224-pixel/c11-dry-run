@@ -106,8 +106,8 @@ def explain_sweep(ev, bot, pair, wall):
     return basis,output
 
 
-def recover_owned_gaps(store, oi, minutes, now, gaps):
-    """Real owner plans, authorizes, persists and replans over two missing pages."""
+def recover_owned_gaps(store, oi, minutes, now, gaps, expected):
+    """Real owner plans, authorizes, persists, then stops at covered history."""
     from native_primary_lane import NativePrimaryLane
     from closed_minute_basis import project_closed_minutes
     published = N(symbol=SYMBOL,pair=PAIR,generation=11,boundary=EXPECTED,origin=LISTING)
@@ -153,21 +153,28 @@ def recover_owned_gaps(store, oi, minutes, now, gaps):
         for _ in range(3):
             lane.tick_sweep_history((published,),lambda:True)
             lane.pending.drain(lane.complete)
-        assert wire==[(g,g+QUARTER) for g in gaps], ('C11_AKE_AUTOFILL_FIRST_DIVERGENCE',
-            'expected disjoint gaps newest then oldest, no redundant history',gaps,'actual requests',wire)
+        assert wire==expected, ('C11_AKE_AUTOFILL_FIRST_DIVERGENCE',
+            'expected exactly missing intervals, contiguous minutes share a page',expected,'actual requests',wire)
         assert all(project_closed_minutes(store,SYMBOL,QUARTER,g,g+QUARTER,now[0]) for g in gaps)
         active[0]=False
         lane.tick_sweep_history((published,),lambda:True)
-        assert len(wire)==2
+        assert wire==expected
         print('C11_AKE_AUTOMATIC_WARM_GAPS_PERSISTED_AND_STOPPED', 'requests',len(wire),flush=True)
     finally:
         lane.close()
 
 
-def discovery(*, recover=False):
+def discovery(*, recover=False, contiguous=False):
     assert TAIPEI_FIRST_NOV < CROSS < BOUNDARY < EXPECTED
     minutes = market_minutes()
-    gaps=(EXPECTED-900*QUARTER,EXPECTED-950*QUARTER) if recover else ()
+    newest, older = EXPECTED-900*QUARTER, EXPECTED-950*QUARTER
+    gaps=(newest,older) if recover else ()
+    expected=[(g,g+QUARTER) for g in gaps]
+    if contiguous:
+        # The previous stable quarter bounds this requested page. The older
+        # independent hole must not cause repeated reads of valid history.
+        gaps=(*gaps, newest-QUARTER, newest-2*QUARTER)
+        expected=[(newest-2*QUARTER,newest+QUARTER),(older,older+QUARTER)]
     raw = {}
     for day,pin in METRICS.items():
         f=ROOT/f'{SYMBOL}-metrics-{day}.zip'
@@ -227,7 +234,7 @@ def discovery(*, recover=False):
             with patch('live_signal_evidence.now_ms',return_value=now[0]):
                 if recover and e==EXPECTED:
                     assert ev.sweep(bot,PAIR,now[0]) is None, 'C11_AKE_AUTOFILL_NEGATIVE_NOT_REPRODUCED'
-                    recover_owned_gaps(store,oi,minutes,now,gaps)
+                    recover_owned_gaps(store,oi,minutes,now,gaps,expected)
                 basis,information=explain_sweep(ev,bot,PAIR,now[0])
                 proposal=sweep_offer(basis)
             offers.append((e,proposal))
@@ -248,3 +255,4 @@ def discovery(*, recover=False):
 if __name__=='__main__':
     discovery()
     discovery(recover=True)
+    discovery(recover=True, contiguous=True)
