@@ -111,3 +111,18 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         reader.db.close()
 print('C11_USD_OI_OBSERVER_SERIES_PASS')
+
+# Official USD-M OI has zero 1m weight but uses its own 1,000/5m IP pool.
+# Missing candles or malformed query parameters cannot widen the wire scope.
+from weight_catalog import classify_official
+OI='https://fapi.binance.com/futures/data/openInterestHist'
+query = f'symbol={symbol}&period=5m&startTime={anchor}&endTime={p}&limit=289'
+dose=classify_official(OI+'?'+query)
+assert (dose.weight_1m, getattr(dose,'oi_requests_5m',None), dose.funding_requests_5m)==(0,1,0), (
+    'C11_PUBLIC_OI_DISTINCT_IP_POOL_MISSING')
+for q in [query+'&symbol=BTCUSDT', query+'&timestamp=42', query.replace('5m','15m'),
+          query.replace('limit=289','limit=501'), query.replace(f'endTime={p}',f'endTime={p+1}'),
+          query.replace(f'startTime={anchor}',f'startTime={p+FIVE}'),
+          query.replace('limit=289','limit=288')]:
+    assert classify_official(OI+'?'+q).weight_1m is None, ('C11_OI_WIRE_SCOPE',q)
+print('C11_PUBLIC_OI_DISTINCT_IP_POOL_PASS')
