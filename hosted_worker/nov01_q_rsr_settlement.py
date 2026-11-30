@@ -154,6 +154,8 @@ def settle_q_after_rsr(bot,store,trade):
         'C11_Q_PREPOWR_REALIZED_WALLET_DIVERGENCE',total,free)
     print('C11_Q_RSR_NATIVE_STOP_SETTLED_PREPOWR',STOP_END,actual,closed.close_profit_abs,
           total,free,'historical_threshold_proxy',flush=True)
+    from nov01_powr_same_wallet import continue_powr
+    continue_powr(bot,store)
 
 def replay_minute(bot,store,trade,runtime,minute,hours):
     e=minute.received_ms

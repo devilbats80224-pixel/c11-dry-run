@@ -54,6 +54,8 @@ def main():
         pending += [workers.submit(download, root, 'REDUSDT', day, '1m') for day in GWEI_WARM]
         pending += [workers.submit(download, root, 'REDUSDT', day, channel) for day in DAYS[1:]
                     for channel in ('5m','15m','1h')]
+        pending += [workers.submit(download, root, 'POWRUSDT', day, '1m') for day in ('2026-10-28','2026-10-29')]
+        pending += [workers.submit(download, root, 'POWRUSDT', '2026-11-01', channel) for channel in ('5m','1h')]
         for f in pending:
             f.result()
 
