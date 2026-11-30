@@ -29,7 +29,7 @@ from live_signal_evidence import RuntimeRouteEvidence
 from nw5_entry import Nw5Evidence, Nw5Offer
 from native_position_observer import NativePositionObserver
 from freqtrade.persistence import PairLocks, Trade
-from standalone_policy import INPUT_ERRORS
+from standalone_policy import INPUT_ERRORS, log_evidence_error
 from causal_bars import MINUTE
 from paper_context import current
 from standalone_policy import build_policy
@@ -307,6 +307,12 @@ class PaperBot(C11PaperRecoveryRunner):
                 or not self.observed_ranked(candidate)):
             return None,None
         self._entry_generation = (pair,candidate.generation)
+        try:
+            self.policy.candles.update_entry_hour(self,offer.symbol,offer.end)
+        except INPUT_ERRORS+(sqlite3.Error,) as error:
+            # Refresh failure does not invalidate original already closed
+            # sizing evidence. entry_facts independently proves availability.
+            log_evidence_error('C11_SWEEP_ENTRY_HOUR_CONTEXT_ERROR',pair,offer.end,error)
         features = {'scope': Scope(offer.symbol,offer.end),'valid_until_ms':offer.end+MINUTE}
         facts = self.policy.entry_facts(self,pair,features)
         clock = self._entry_open_clock
