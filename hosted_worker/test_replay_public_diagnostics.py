@@ -191,5 +191,12 @@ class PublicDiagnosticsTest(unittest.TestCase):
                     self.assertIn("ORIGINAL_STRATEGY_VERDICT_NOT_PROVEN", result.stderr)
 
 
+class ReleaseTransportProtocol(unittest.TestCase):
+    def test_expired_redirect_and_pin_retention(self):
+        cmd=[sys.executable,"-I","-B",str(Path(__file__).with_name("test_release_fixture_transport.py"))]
+        reply=subprocess.run(cmd,capture_output=True,text=True,check=False)
+        self.assertEqual(reply.returncode,0,reply.stdout+reply.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
