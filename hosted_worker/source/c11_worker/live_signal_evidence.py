@@ -10,6 +10,7 @@ from archived_routes import SweepBasis
 from causal_exit_basis import NativeHoldingEvidence
 from bridge_protocol import Refused
 from causal_bars import FIVE,MINUTE,QUARTER
+from closed_minute_basis import project_closed_minutes
 from nw_signals import calculate as nw
 from archive_ewo import State
 from archive_zero import calculate as zero
@@ -29,7 +30,30 @@ def prices(rows):
 def read_seeded(store,symbol,origin,width,end,as_of):
     if origin%width or (end-origin)//width<260:
         return ()
-    return store.listing_range(symbol,width,origin,end,as_of)
+    native=store.listing_range(symbol,width,origin,end,as_of)
+    if native or width!=FIVE or not 0<origin<end<=as_of or end%FIVE:
+        return native
+    # A native retained bootstrap intentionally installs the recurrent seed
+    # and its closed quarter proof, not duplicate 5m market rows.
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='retained_bootstrap_contract'").fetchone():
+        return ()
+    binding=store.db.execute('SELECT listing_ms FROM retained_bootstrap_contract '
+                             'WHERE symbol=? AND start_ms=? AND proven_ms<=?',
+                             (symbol,origin,as_of)).fetchone()
+    if binding is None or type(binding[0]) is not int or not 0<binding[0]<origin:
+        return ()
+    proof=store.contract_segment(symbol,binding[0],as_of)
+    if proof is None or proof.open_ms!=origin:
+        return ()
+    output=[]
+    for start in range(origin,end,260*QUARTER):
+        stop=min(end,start+260*QUARTER)
+        rows=project_closed_minutes(store,symbol,FIVE,start,stop,as_of)
+        if rows is None:
+            return ()
+        output.extend(rows)
+    return tuple(output)
 
 
 def nw_flags(rows,width):
@@ -113,9 +137,10 @@ class RuntimeRouteEvidence:
         # All prices and their receipts must already be in the native store.
         # Matching slices may not be downloaded now to backfill absence at E.
         store=bot.policy.bars
-        origin=store.segment(symbol)
+        listing=market['info'].get('onboardDate')
+        origin=store.contract_segment(symbol,listing,as_of) if type(listing) is int else None
         last15=end//QUARTER*QUARTER
-        if origin is None or origin.proven_at_ms>end or origin.open_ms!=market['info'].get('onboardDate'):
+        if origin is None:
             return None
         r5=read_seeded(store,symbol,origin.open_ms,FIVE,end,as_of)
         r15=read_seeded(store,symbol,origin.open_ms,QUARTER,last15,as_of)

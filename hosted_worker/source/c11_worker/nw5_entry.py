@@ -111,8 +111,9 @@ class Nw5Evidence:
         if start is None or bot.entry_journal.nw5_seen(symbol,start):
             return None
         store=bot.policy.bars
-        proof=store.segment(symbol)
-        if proof is None or proof.proven_at_ms>now or proof.open_ms!=bot.exchange.markets[pair]['info'].get('onboardDate'):
+        listing=bot.exchange.markets[pair]['info'].get('onboardDate')
+        proof=store.contract_segment(symbol,listing,now) if type(listing) is int else None
+        if proof is None:
             return None
         bot.policy.candles.update_rpd(bot,pair,symbol,end)
         now=wall_ms()
