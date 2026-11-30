@@ -26,3 +26,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 逐候選 OI 接線基準 46349632620 已在實際封裝紅 C11_ORIGINAL_OI_OWNER_CYCLE_NOT_CONNECTED。加入 owner-only 資料更新循環，分頁讀既有已知資料，不拿頁邊界當陰性；按幣計算最新值及 24h 歷史錨點缺口，僅有效且仍獲核實的候選可發新取數。可獨立收回既有行情證據，不回填舊交易判斷。實際產品 owner 綁定及策略讀取未更動。
 
 逐幣 exact range 補缺 d937d7b 通過 46351061476。下一組封裝回歸直接呼叫真原生 scheduler 的 after_protection/stop 路徑：策略資料暖機未就緒仍可收官方 OI、原同行程背景任務仍執行、主服務退出則收件佇列一併關閉。本提交僅測試。
+
+經 46352588215 實際封裝重現 C11_PUBLIC_OI_NOT_BOUND_TO_NATIVE_OWNER_CYCLE：原行情及歷史回呼有走，未呼叫 OI 回呼。修正 UnifiedScheduler 在保護流程後送現有已驗榜單給 OI，摘要與其他歷史工作保持原有流程；原服務停止時，同步關閉 OI 回呼，不留 detached work。正式 factory 設定和實際策略消費仍未完成或部署。

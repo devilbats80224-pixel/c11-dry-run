@@ -341,7 +341,6 @@ print('C11_ORIGINAL_OI_RANKED_LEASE_CYCLE_PASS')
 # Candle warmup can hold the ordinary entry plan without suppressing OI
 # acquisition, and a sibling history lane still runs before shutdown.
 from unified_owner import UnifiedScheduler
-from public_oi_cycle import PublicOiAcquisition
 scheduler=object.__new__(UnifiedScheduler)
 phase=[]
 roster=tuple(current.values())

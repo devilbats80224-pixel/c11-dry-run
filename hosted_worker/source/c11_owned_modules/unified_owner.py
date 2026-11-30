@@ -35,6 +35,7 @@ class UnifiedScheduler:
         self.pending_roster=PendingRoster()
         self.closed=False
         self.isolated_history=None
+        self.public_oi=None
         self.reconfirm=reconfirm
         self.nw_without_rpd=MissingCheckpointNWObservation(wall,self.plan.mono)
         self.nw_observation_last_status=None
@@ -157,6 +158,11 @@ class UnifiedScheduler:
 
     def offer_after_protection(self,bot):
         result=self._offer_after_protection(bot)
+        lane=getattr(self,'public_oi',None)
+        if lane is not None:
+            # Current verified publication, not the entry plan's warmup or
+            # active-position state; the acquisition rechecks each lease.
+            lane.cycle(getattr(bot.feed,'latest_owner_observation',()))
         if self.isolated_history is not None:self.isolated_history.after_protection(bot)
         return result
 
@@ -612,4 +618,8 @@ class UnifiedScheduler:
         if self.reconfirm is not None:self.reconfirm.release()
         try:self.queue.stop_and_join()
         finally:
-            if self.isolated_history is not None:self.isolated_history.close()
+            try:
+                lane=getattr(self,'public_oi',None)
+                if lane is not None:lane.close()
+            finally:
+                if self.isolated_history is not None:self.isolated_history.close()
