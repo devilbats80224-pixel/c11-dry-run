@@ -38,3 +38,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 首跑工廠基準 46359034496 因測試替身漏了既有 exchange._api，未執行到目標檢查；補替身與清理能力，原服務和待驗功能皆沒變。要等下一輪實際命中目標再提交程式修正。
 
 修前 d8036c7 的 hosted ARM64 46360591771 確認 C11_PUBLIC_OI_DEFAULT_INSTALLED_FACTORY_DID_NOT_BIND（原本建立 0 條）。已在正式 compiled factory 接共享的原計量、同 owner 的獨立 observer store、原候選核實與保護狀態；啟動失敗或結束時清掉新取數資源。未更改策略入口或 Mac 正跑版本。
+
+正式工廠修正版 46362264845：小範圍工廠驗收通過，但 30 項原生案例在既有執行環境失敗，第一確認原因為 C11_PUBLIC_OI_ORIGINAL_OBSERVER_STORE_REQUIRED。現役 worker 與 host 讀取端實際從不同模組匯入同名 ObserverStore；修正兩個實作共用同一附加 USD OI schema 與方法，保留各自原有來源和帳本，更新來源封存 SHA。回歸使用真 NativePositionObserver 與臨時帳本，驗可收／查回 OI 且不寫 trade ledger，不放寬既有測試。

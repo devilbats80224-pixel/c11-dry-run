@@ -11,12 +11,11 @@ import sqlite3
 import time
 
 from bridge_protocol import need
+from usd_oi_store import UsdOiStore
 from oi20_rank_slots import bridge_slots
-from closed_oi_value import OiFact, decode_binance_oi_value
 
 SOURCE = 'paper-market-openmarket-oi20-v1'
 QUERY = 'ef5fea69e4bea1b579e2857dcf8dcc65f7516edecad0e0310a7b3a2ff377b815'
-USD_OI_SOURCE = 'binance-usdm-openInterestHist-5m-sumOpenInterestValue'
 BINANCE_SOURCE = 'binance-usdm-openInterestHist-5m-sumOpenInterest'
 SYMBOL = re.compile(fr'{ID_CHAR}{{2,40}}')
 HEX = re.compile(r'[a-f0-9]{64}')
@@ -50,7 +49,7 @@ def decimal_value(text):
     return val
 
 
-class ObserverStore:
+class ObserverStore(UsdOiStore):
     def __init__(self, path):
         self.db = sqlite3.connect(path, timeout=5)
         self.db.execute('PRAGMA synchronous=FULL')
@@ -74,18 +73,6 @@ class ObserverStore:
                 quantity TEXT NOT NULL, digest TEXT NOT NULL, raw TEXT NOT NULL,
                 PRIMARY KEY(source,symbol,period_end_ms)
             );
-            CREATE TABLE IF NOT EXISTS usd_oi_page (
-                digest TEXT PRIMARY KEY, symbol TEXT NOT NULL, from_ms INTEGER NOT NULL,
-                through_ms INTEGER NOT NULL, requested_ms INTEGER NOT NULL,
-                seen_ms INTEGER NOT NULL, body BLOB NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS usd_oi_observation (
-                page_digest TEXT NOT NULL, symbol TEXT NOT NULL, period_end_ms INTEGER NOT NULL,
-                seen_ms INTEGER NOT NULL, usd_value TEXT NOT NULL,
-                PRIMARY KEY(page_digest,period_end_ms)
-            );
-            CREATE INDEX IF NOT EXISTS usd_oi_asof_idx
-                ON usd_oi_observation(symbol,period_end_ms,seen_ms);
             CREATE TABLE IF NOT EXISTS gaps (
                 source TEXT NOT NULL, scope TEXT NOT NULL, observed_ms INTEGER NOT NULL,
                 reason TEXT NOT NULL, UNIQUE(source,scope,observed_ms,reason)
@@ -95,6 +82,7 @@ class ObserverStore:
                 PRIMARY KEY(ledger,seen_ms)
             );
         """)
+        self._install_usd_oi()
 
     @classmethod
     def read_only(cls,path):
@@ -115,34 +103,6 @@ class ObserverStore:
         self.db.execute('INSERT OR IGNORE INTO source_bucket VALUES (?,?)',(source,binding))
         stored, = self.db.execute('SELECT binding FROM source_bucket WHERE source=?',(source,)).fetchone()
         need(stored == binding,'C11_OBSERVER_SOURCE_IDENTITY_CHANGED')
-
-    def record_usd_oi(self,symbol,start,end,requested,seen,body):
-        """Persist the original response and actual receipt time, never a rank lease."""
-        if (type(requested) is not int or type(seen) is not int or not 0 < requested <= seen
-                or type(symbol) is not str or not SYMBOL.fullmatch(symbol)):
-            raise ValueError('C11_USD_OI_REQUEST_CLOCK_OR_SYMBOL')
-        facts=decode_binance_oi_value(symbol,start,end,seen,body)
-        key=digest((USD_OI_SOURCE,symbol,start,end,requested,seen,sha256(body).hexdigest()))
-        with self.transaction():
-            self.bind(USD_OI_SOURCE,{'host':'fapi.binance.com','path':'/futures/data/openInterestHist',
-                                     'period':'5m','field':'sumOpenInterestValue'})
-            added=self.db.execute('INSERT OR IGNORE INTO usd_oi_page VALUES (?,?,?,?,?,?,?)',
-                                  (key,symbol,start,end,requested,seen,body)).rowcount
-            if not added:
-                return False
-            self.db.executemany('INSERT INTO usd_oi_observation VALUES (?,?,?,?,?)',
-                [(key,x.symbol,x.period_end,x.seen_at,x.value) for x in facts])
-        return True
-
-    def usd_oi_as_of(self,symbol,start,end,as_of):
-        if (type(symbol) is not str or not SYMBOL.fullmatch(symbol) or not symbol.endswith('USDT')
-                or any(type(x) is not int for x in (start,end,as_of))
-                or not 0 < start <= end or start%FIVE or end%FIVE or end-start >= 500*FIVE):
-            raise ValueError('C11_USD_OI_READER_SCOPE')
-        rows=self.db.execute('SELECT symbol,period_end_ms,seen_ms,usd_value FROM usd_oi_observation '
-            'WHERE symbol=? AND period_end_ms BETWEEN ? AND ? AND seen_ms<=? '
-            'ORDER BY period_end_ms,seen_ms,page_digest',(symbol,start,end,as_of))
-        return tuple(OiFact(*r) for r in rows)
 
     def gap(self, source, scope, seen, reason):
         with self.db:

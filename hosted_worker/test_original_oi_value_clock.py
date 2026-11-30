@@ -460,3 +460,23 @@ with patch.object(installed,'installed_build_inputs',return_value=inputs), \
     assert actual['protection_due']()  # the original startup fence remains held
     bindings.scheduler.stop_and_join()
 print('C11_ORIGINAL_OI_DEFAULT_INSTALLED_FACTORY_PASS')
+
+# The full installed worker imports a different ObserverStore module than
+# the host reader. Verify its real ownership/schema instead of a test double.
+from native_position_observer import NativePositionObserver
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    ledger=root/'trades.c11.paper.sqlite'
+    ledger.touch(mode=0o600)
+    paper=NativePositionObserver(root,ledger)
+    try:
+        assert paper.store.record_usd_oi(symbol,anchor,p,E+20,E+29,wire)
+        assert len(paper.store.usd_oi_as_of(symbol,anchor,p,E+29))==2
+        assert paper.store.db.execute(
+            'SELECT binding FROM source_bucket WHERE source=?', ('native-freqtrade-paper',)
+        ).fetchone() is not None
+        assert ledger.stat().st_size==0, 'C11_PUBLIC_OI_NATIVE_OBSERVER_TOUCHED_TRADE_LEDGER'
+    finally:
+        paper.store.db.close()
+print('C11_ORIGINAL_OI_ACTUAL_NATIVE_OBSERVER_PASS')
