@@ -885,7 +885,24 @@ def main(outer):
         def observe_old_custody_ingress():
             sc=learner.scheduler
             original=sc._preserve_verified_warm_minutes
+            offer=sc._offer_after_protection
+            counts=[0,0]
+            def observed_offer(bot):
+                counts[0]+=1
+                now=sc.wall()
+                boundary,rows=sc.plan.entries()
+                status=offer(bot)
+                known={'HOLD_UNPROVEN_ORIGINAL_PLAN','HOLD_ORIGINAL_BOUNDARY_AUTHORITY',
+                       'HOLD_STALE_PHYSICAL_DRAIN','HOLD_BOUNDARY_CAPTURE_NOT_ROTATED',
+                       'HOLD_CAPTURE_REBIND_CONTENDED','HOLD_QUEUE_CONTENDED','OWNER_PUBLIC_PLAN_DRAINED'}
+                print('C11_CUSTODY_OLD_OFFER',status if status in known else 'UNRECOGNIZED_OFFER',
+                    int(bot._owned_revisit_reconciled is True),int(bot._owned_revisit_protection_completed is True),
+                    int(any(at==now and t==peer.id for at,t in peer_checks)),int(boundary==E),
+                    len(rows),int(any(r.pair==PAIR and bot.observed_ranked(r) for r in rows)),
+                    counts[1],flush=True)
+                return status
             def witnessed():
+                counts[1]+=1
                 bot=w.freqtrade
                 now=sc.wall()
                 anchor=tuple((key,scope) for key,scope in sc.covers.items()
@@ -903,8 +920,10 @@ def main(outer):
                       sum(sc.plan.current(scope,now) for _,scope in local),
                       int(sc.commit_and_decide.remaining()>sc.adapter.ready.latency_budget),
                       int(exists),flush=True)
-            with patch.object(sc,'_preserve_verified_warm_minutes',side_effect=witnessed):
+            with patch.object(sc,'_preserve_verified_warm_minutes',side_effect=witnessed), \
+                    patch.object(sc,'_offer_after_protection',side_effect=observed_offer):
                 yield
+            print('C11_CUSTODY_OLD_HOOK_COUNTS',*counts,flush=True)
 
         @contextmanager
         def deny_unprotected_fresh_probe():
