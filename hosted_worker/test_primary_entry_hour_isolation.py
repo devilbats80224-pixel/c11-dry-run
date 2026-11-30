@@ -136,3 +136,42 @@ assert fresh is not None and fresh.quantity>0 and cached==fresh and fresh_reason
 assert sized_using_real_closed_hour(have_hour=False,failed_refresh=True)==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE'), (
     'C11_MISSING_PRIOR_HOUR_MUST_NOT_FABRICATE_SIZE')
 print('C11_PACKAGED_HOUR_ERROR_PRESERVES_ORIGINAL_CACHED_SIZE_AND_REJECTS_UNKNOWN_SIZE')
+
+
+def probe_sweep_hour(*,already_closed=False,error=None):
+    # The original sweep signal is already authenticated. The same last
+    # closed hour used by primary/NW5 must be made available for its sizing.
+    from native_worker import PaperBot
+    from archived_routes import Sweep
+    calls=[]
+    hour=[already_closed]
+    locked=E+1000
+    offer=Sweep(SYMBOL,E-900000,E-600000,E,2.0,None)
+    candidate=N(symbol=SYMBOL,generation=17,expires_ns=9999999)
+    bot=N(_sweep_offer=offer,feed=N(candidate=lambda p:candidate if p==PAIR else None),
+          observed_ranked=lambda c:c is candidate)
+    expected=N(incumbent=(),pair=PAIR)
+    def fetch(owner,symbol,end):
+        assert owner is bot
+        calls.append((symbol,end))
+        if error is not None:raise error
+        hour[0]=True
+    def facts(owner,p,features):
+        assert owner is bot and p==PAIR and features['scope'].end_ms==E
+        if hour[0]:
+            bot._entry_open_clock=N(signal_close=2.0)
+            return expected
+        return None
+    bot.policy=N(candles=N(update_entry_hour=fetch),entry_facts=facts)
+    with patch('time.time_ns',return_value=locked*1000000), patch('time.monotonic_ns',return_value=1):
+        out,features=PaperBot.supplement_inputs(bot,PAIR)
+    return (out is expected,bool(features),calls)
+
+
+assert probe_sweep_hour()==(True,True,[(SYMBOL,E)]), (
+    'C11_SWEEP_POSITIVE_NEVER_REQUESTED_REQUIRED_CLOSED_HOUR expected=original_sizing actual=unavailable')
+assert probe_sweep_hour(already_closed=True,error=Refused('C11_PUBLIC_KLINE_RESPONSE'))==(
+    True,True,[(SYMBOL,E)])
+assert probe_sweep_hour(error=Refused('C11_PUBLIC_KLINE_RESPONSE'))==(
+    False,False,[(SYMBOL,E)])
+print('C11_PACKAGED_SWEEP_USES_ORIGINAL_CLOSED_HOUR_FOR_SIZING')
