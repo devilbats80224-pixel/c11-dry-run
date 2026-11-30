@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-typed-terminal|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
@@ -29,7 +29,7 @@ find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
-for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py typed_warm_worker_case.py; do
+for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
     cp "$d/$helper" "$out/warm/$helper"
     chmod 0444 "$out/warm/$helper"
 done
@@ -233,7 +233,6 @@ warm() {
     if [ "$2" = warm-renewed-custody ]; then custody=yes; fi
     ready_basis=no
     terminal_gap=no
-    typed_terminal=no
     divergent_fallback=no
     mixed_history_pressure=no
     lifecycle=no
@@ -243,7 +242,6 @@ warm() {
     if [ "$2" = warm-mixed-history-pressure ]; then mixed_history_pressure=yes; fi
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
     if [ "$2" = warm-terminal-gap ]; then terminal_gap=yes; fi
-    if [ "$2" = warm-typed-terminal ]; then typed_terminal=yes; fi
     if [ "$2" = warm-unicode ]; then unicode=yes; fi
     renewal_budget=no
     if [ "$2" = warm-missing-analysis ]; then missing=yes; renewal_budget=yes; fi
@@ -254,7 +252,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_RENEWED_CUSTODY="$custody" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_TYPED_TERMINAL_CASE="$typed_terminal" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_RENEWED_CUSTODY="$custody" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$custody" = yes ]; then
@@ -295,7 +293,7 @@ warm() {
 from pathlib import Path
 import re,sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape|typed_warm_worker_case)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
+frame=re.compile(r'^  File "/proof/(?:warm_acceptance|paper_lifecycle_replay|paper_lifecycle_receipts|paper_lifecycle_tape)\.py", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 fault=re.compile(r'^(AssertionError|StopIteration|ValueError|TypeError|KeyError|UnboundLocalError|AttributeError|OperationalError|RuntimeError)(?::|$)')
 code=re.compile(r'\b(?:C11_[A-Z0-9_]{4,85}|NO_PAPER_ORDER_TEST_BOUNDARY)\b')
 sites=[m[1] for row in rows if (m:=frame.fullmatch(row))]
@@ -310,10 +308,6 @@ if errors:
     if flows:
         print(flows[-1])
     depth=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_DEPTH_COUNTS(?: [0-9]{1,5}){3}',row)]
-    typed_rows=[row for row in rows if re.fullmatch(
-        r'C11_TYPED_WARM_(?:WORKER_COUNTS|WORKER_STAGE|SCHEDULER_PREREQUISITES|PUBLIC_STAGES|REPLY_REASONS|PEER_ERRORS|SCHEDULER_GATE)(?: [A-Za-z0-9_]{1,65}){1,14}',row)]
-    for row in typed_rows[-7:]:
-        print(row)
     if depth:
         print(depth[-1])
     managed=[row for row in rows if re.fullmatch(r'C11_LIFECYCLE_MANAGED_COUNTS(?: [0-9]{1,4}){8}',row)]
@@ -371,11 +365,6 @@ PYFAIL
     fi
     if [ "$renewal_race" = yes ]; then
         grep -Fx C11_PACKAGED_WARM_RENEWAL_RACE_ONE_READ_NO_NEW_WIRE_OR_INTENT "$out/warm-runtime.log"
-        return
-    fi
-    if [ "$typed_terminal" = yes ]; then
-        grep -E '^C11_TYPED_WARM_ORIGINAL_REASON [A-Z0-9_]+$' "$out/warm-runtime.log" &&
-        grep -Fx C11_PACKAGED_TYPED_TERMINAL_ORIGINAL_WARM_CALLBACK_ONCE "$out/warm-runtime.log"
         return
     fi
     if [ "$terminal_gap" = yes ]; then
@@ -593,5 +582,4 @@ case "$2" in package-entry)
         warm "$@"
         sh "$0" "$1-renewed-custody" warm-renewed-custody "$3"
         ;;
-    warm-mixed-history-pressure) warm "$@" && warm "$1" warm-typed-terminal "$3";;
-    warm|warm-clean-restart|warm-renewed-custody|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-typed-terminal|warm-divergent-fallback) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+    warm|warm-clean-restart|warm-renewed-custody|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac

@@ -308,10 +308,6 @@ class UnifiedScheduler:
             q=query_for(task)
             key=(scope.symbol,{'1m':60000,'5m':300000,'15m':900000}[task.tf],
                  int(q['startTime']),scope.end,int(q['limit']))
-            if (task.tf=='1m' and scope in self.warm.selected and
-                    self.typed_warm_terminal_owned(scope)):
-                self._transition(scope,'WARM_TYPED_EXISTING_TERMINAL_OWNER')
-                continue
             if key in self.covers or reqid in self.retired:
                 self.pending_roster.retire(reqid)
                 continue
@@ -387,17 +383,6 @@ class UnifiedScheduler:
             offered+=1
         return offered
 
-    def _typed_lane(self):
-        return getattr(getattr(self,'isolated_history',None),'primary_admission',None)
-
-    def typed_warm_terminal_owned(self,scope):
-        owns=getattr(self._typed_lane(),'owns_typed_terminal',None)
-        return callable(owns) and owns(scope)
-
-    def typed_warm_terminal(self,scope,now):
-        load=getattr(self._typed_lane(),'typed_terminal_receipt',None)
-        return load(scope,now) if callable(load) else None
-
     def has_visible_warm_minute(self,pair,end):
         # Freqtrade's same-close cache is no evidence that the native warm
         # path used our validated reply. Only an exact current owner receipt
@@ -428,8 +413,7 @@ class UnifiedScheduler:
                     and (getattr(bot,'_owned_revisit_no_positions',False) is True or
                          getattr(bot,'_owned_revisit_protection_completed',False) is True)
                     and self.commit_and_decide.remaining()>self.adapter.ready.latency_budget)
-        return (still() and (self.typed_warm_terminal(fresh,self.wall()) is not None
-               or load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None))
+        return (still() and load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None)
 
     def requires_staged_revisit_frame(self,proof):
         # The warm route installs exact reconstructed input. Ordinary and
@@ -464,7 +448,6 @@ class UnifiedScheduler:
         self.warm.clear_late()
         self.warm.prepared=None
         self.warm.data_scope=None
-        self.warm.data_typed_proof=None
         self._owned_prepared_analysis=None
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -509,11 +492,6 @@ class UnifiedScheduler:
             return False
         warm=self.warm.revisit(first,pair,end)
         if warm is not None:return warm
-        fresh=self.plan.provisional_scope(pair,end)
-        if (fresh is not None and self.typed_warm_terminal(fresh,now) is not None
-                and self.warm.prepare_typed(first,fresh)):
-            self._transition(fresh,'WARM_TYPED_EXACT_RECEIPT_AVAILABLE')
-            return True
         # Match first original proof and the already-owned triad. A later
         # source epoch or extension may not turn an earlier HOLD into entry.
         s=next((r for r in self.covers.values() if r.pair==pair and r.end==end),None)

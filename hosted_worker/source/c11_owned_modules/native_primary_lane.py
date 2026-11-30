@@ -30,10 +30,6 @@ class NativePrimaryLane:
         self.last=None
         self.sweep_marker=None
         self.sweep_hints={}
-        self._typed_boundary=None
-        self._typed_jobs={}
-        self._typed_evidence={}
-        self._typed_spent=set()
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -61,41 +57,7 @@ class NativePrimaryLane:
     def phase(self):
         return self.phase_hold() is None
 
-    def _rotate_typed(self,end):
-        if self._typed_boundary!=end:
-            self._typed_boundary=end
-            self._typed_jobs.clear()
-            self._typed_evidence.clear()
-            self._typed_spent.clear()
-
-    def owns_typed_terminal(self,scope):
-        if get_ident()!=self.thread or scope.end!=self._typed_boundary:return False
-        job=self._typed_jobs.get(scope.symbol)
-        if job is None:return scope.symbol in self._typed_spent
-        # A granted or uncertain receipt can never cause a second physical
-        # owner. An explicit unsent cancellation releases it to the original.
-        if self.pending.busy(job.symbol):return True
-        meter=self.owner.run.queue.limiter
-        charged=getattr(meter,'charged_for_diagnostic',lambda _:None)(job.ticket)
-        if charged is True:
-            self._typed_spent.add(job.symbol)
-        if charged is not False:
-            return True
-        del self._typed_jobs[job.symbol]
-        return False
-
-    def typed_terminal_receipt(self,scope,now):
-        if get_ident()!=self.thread or scope.end!=self._typed_boundary:return None
-        proof=self._typed_evidence.get(scope.symbol)
-        if proof is not None and proof.matches(self._typed_jobs.get(scope.symbol),scope,now):
-            return proof
-        # The prior payload may remain stored as data, never as a callback
-        # witness under a new/expired authorization.
-        if proof is not None and (now>=proof.job.expires or scope.generation>proof.job.generation):
-            self._typed_evidence.pop(scope.symbol,None)
-        return None
-
-    def current(self,f,s,now,*,existing_job=None):
+    def current(self,f,s,now):
         o=self.owner
         # A data-only page shares actual native quota with original wire.
         # Another symbol's outstanding request is not a protection signal.
@@ -104,15 +66,14 @@ class NativePrimaryLane:
                 and not any((job.symbol,job.end)==(s.symbol,s.end)
                             for job,_,_ in o.run.queue.inflight.values())
                 and o.tap.current(f) and o.run.plan.current(s,now)
-                and ((s.generation,s.end,s.pair) not in o.run.plan.last
-                     or (existing_job is not None and self._typed_jobs.get(s.symbol) is existing_job)))
+                and (s.generation,s.end,s.pair) not in o.run.plan.last)
 
     def authority(self,j,witness):
         if type(j) is SweepMinuteJob:
             return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
-                and self.current(f,s,self.owner.run.wall(),existing_job=j))
+                and self.current(f,s,self.owner.run.wall()))
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
@@ -125,7 +86,6 @@ class NativePrimaryLane:
         if hold is not None:
             self.gate(hold)
             return
-        self._rotate_typed(end)
         if end!=self.marker:
             self.marker=end
             self.recorded.clear()
@@ -180,8 +140,6 @@ class NativePrimaryLane:
                     missing={t for t in missing if t>=end-QUARTER}
                 for start,stop in (*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol)):
                     missing.difference_update(range(start,stop,QUARTER))
-                if self.owns_typed_terminal(s):
-                    missing.discard(end-QUARTER)
                 if not missing:continue
                 pages=iter(all_missing_pages(end,missing))
                 # A settled no-signal is not proof of stored 1m coverage.
@@ -211,18 +169,8 @@ class NativePrimaryLane:
             s=f.scope
             j=PrimaryMinuteJob(f.symbol,f.fact.generation,end,s.expires,*req,token_hex(16))
             self.audit(j,'PAGE_PLANNED')
-            from typed_terminal_receipt import terminal
-            tracked=terminal(j)
-            # Only this existing no-original-plan data lane elects a source.
-            # If the historical checkpoint completes before READY, keep this
-            # same queue-owned job instead of racing it with a new original wire.
-            if tracked:
-                if self.owns_typed_terminal(s):continue
-                self._typed_jobs[j.symbol]=j
             if self.pending.offer(j,f):
                 self.last=f.symbol
-            elif tracked:
-                self._typed_jobs.pop(j.symbol,None)
             # A held page stays missing. Its siblings still get this round;
             # next owner tick replans only missing quarters not already in flight.
             queued.append((f,pages))
@@ -435,12 +383,6 @@ class NativePrimaryLane:
         if not due():
             self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
-        from typed_terminal_receipt import TypedTerminalReceipt
-        typed=(type(data) is TypedTerminalReceipt and
-               data.matches(self._typed_jobs.get(j.symbol),s,o.run.wall()))
-        def retain_after_write():
-            if typed and due():
-                self._typed_evidence[j.symbol]=data
         sent,received,raw=data
         if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
@@ -453,13 +395,11 @@ class NativePrimaryLane:
                 # bars or revise the already recorded original verdict.
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
-                retain_after_write()
                 return
             if getattr(witness,'rpd_refill',False):
                 five=tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5))
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
-                retain_after_write()
                 return
             hist=[];terminal=[]
             for i in range(0,len(ar),15):
@@ -485,7 +425,6 @@ class NativePrimaryLane:
                 self.audit(j,'PERSIST_REJECTED','SQLITE_BUSY',response_ms=received)
             raise
         self.audit(j,'PERSISTED',response_ms=received)
-        retain_after_write()
         try:
             if due() and terminal:
                 raw=ar[-30:]

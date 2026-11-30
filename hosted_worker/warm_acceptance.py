@@ -40,7 +40,6 @@ import entry_feed
 ROOT=Path('/c11-paper')
 PAIR='STBL/USDT:USDT'
 unicode_case=os.environ.get('C11_WARM_UNICODE_CASE')=='yes'
-typed_terminal_case=os.environ.get('C11_WARM_TYPED_TERMINAL_CASE')=='yes'
 terminal_gap_case=os.environ.get('C11_WARM_TERMINAL_GAP_CASE')=='yes'
 ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE')=='yes'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
@@ -102,9 +101,7 @@ def seed_public_exchange_markets(exchange, *, reload):
         maker=0.0002,taker=0.0005,precision={'amount':0.001,'price':0.001},
         limits={'amount':{'min':0.001,'max':100000},'price':{'min':0.001,'max':10000},
                 'cost':{'min':5,'max':None},'leverage':{'min':1,'max':20}},
-        info={'contractType':'PERPETUAL','status':'TRADING','onboardDate':SEED['origin_ms'],
-              **({'symbol':base+'USDT','quoteAsset':'USDT','marginAsset':'USDT'} if typed_terminal_case else {})})
-        for base,pair in (('STBL',PAIR),(unknown_base,UNKNOWN_PAIR))])
+        info={'contractType':'PERPETUAL','status':'TRADING','onboardDate':SEED['origin_ms']}) for base,pair in (('STBL',PAIR),(unknown_base,UNKNOWN_PAIR))])
     events.append('synthetic-public-metadata')
 
 from urllib.parse import urlsplit,parse_qs
@@ -188,10 +185,6 @@ def send(self,request,**kwargs):
         r._content_consumed=True
         return r
     rows=valid(request.url)
-    if typed_terminal_case and parsed.path=='/fapi/v1/klines':
-        params=parse_qs(parsed.query)
-        if params.get('symbol')==['STBLUSDT']:
-            rows=[r for r in rows if r[0]<E-900_000]
     r=requests.Response(); r.status_code=200; r.headers['Content-Type']='application/json';r.headers['x-mbx-used-weight-1m']='12';r._content=json.dumps(rows).encode();r.url=request.url;r.request=request
     r.history=[]; return r
 class AsyncResponse:
@@ -210,11 +203,7 @@ class AsyncResponse:
  def release(self):pass
 async def async_send(self,method,url,*,ssl=True,**kwargs):
     assert method=='GET'
-    rows=valid(url)
-    fields=parse_qs(urlsplit(str(url)).query)
-    if typed_terminal_case and fields.get('symbol')==['STBLUSDT'] and fields.get('interval')!=['15m']:
-        rows=[r for r in rows if r[0]<E-900_000]
-    return AsyncResponse(url,rows)
+    return AsyncResponse(url,valid(url))
 class ReplayPublication:
     def response(self,nonce):
         raw=W['actual_page']
@@ -727,13 +716,6 @@ def main(outer):
                 finally:atomic_injected[0]=False
             return original_commit(symbol,batches,authority)
           policy.bars.record_owner_primary_batch=fixture_atomic
-        if typed_terminal_case:
-            from typed_warm_worker_case import run_case
-            def reset_process_cycle():
-                in_post_dispatch[0]=False
-            run_case(w,policy,learner.scheduler,outer,W['actual_public_receipts'],
-                     clock,E,PAIR,advice,exact_requests,reset_process_cycle)
-            return
         if ready_basis_case:
             # Synthetic closed candles establish a complete admitted basis.
             # This is a routing test, not a performance or signal replay.

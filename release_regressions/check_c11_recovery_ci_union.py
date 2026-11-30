@@ -20,7 +20,7 @@ STARTUP_REGRESSIONS={
     'test_archive_fallback_wire_evidence.py',
     'test_kava_venue_history_alignment.py',
 }
-WORKER_REPLAYS={'warm-missing-analysis','warm-mixed-history-pressure','mixed-blank','mixed-unusable','mixed-retained-blank','mixed-advanced','mixed-retained-thin-classifier','mixed-advanced-direct-conflict',
+WORKER_REPLAYS={'warm-missing-analysis','mixed-blank','mixed-unusable','mixed-retained-blank','mixed-advanced','mixed-retained-thin-classifier','mixed-advanced-direct-conflict',
                 'early-roster-return','unseeded-on-demand','archive-source-outage'}
 
 
@@ -33,10 +33,6 @@ def main():
     matrix={x.strip() for x in cases[0].split(',')} if len(cases)==1 else set()
     absent=sorted((STARTUP_REGRESSIONS-executed)|(WORKER_REPLAYS-matrix))
     absent.extend(sorted(t for t in STARTUP_REGRESSIONS if not (ROOT/'hosted_worker'/t).is_file()))
-    if ('warm-mixed-history-pressure) warm "$@" && warm "$1" warm-typed-terminal "$3";;' not in shell
-            or 'C11_PACKAGED_TYPED_TERMINAL_ORIGINAL_WARM_CALLBACK_ONCE' not in shell
-            or not (ROOT/'hosted_worker/typed_warm_worker_case.py').is_file()):
-        absent.append('typed terminal original native Worker check')
     portable=(ROOT/'release_regressions/test_one_minute_ci_portable.py').read_text()
     gate=(ROOT/'hosted_worker/check_packaged_release_facts.sh').read_text()
     first_current={
