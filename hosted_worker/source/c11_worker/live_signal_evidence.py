@@ -116,6 +116,47 @@ def owned_priority(bot,trade):
     return 'NATIVE_HARD_CHECK_ONLY'
 
 
+def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
+    """Extend a verified retained view until the unchanged port can decide."""
+    if (type(listing) is not int or not 0<listing<proof.open_ms<=end<=as_of
+            or end%QUARTER or store.contract_segment(symbol,listing,as_of)!=proof
+            or not required or any(type(E) is not int or E%QUARTER or not listing<E<=end
+                                   for E in required)):
+        return (),None
+    floor=((listing+QUARTER-1)//QUARTER)*QUARTER
+    cursor=end
+    known=()
+    # 260 is the existing storage projection page size, not a strategy
+    # horizon. On each earlier page recheck the same archived convergence.
+    while cursor>floor:
+        start=max(floor,cursor-260*QUARTER)
+        chunk=store.strategy_quarters(symbol,start,cursor,as_of)
+        if not chunk:
+            chunk=project_closed_minutes(store,symbol,QUARTER,start,cursor,as_of)
+        stop_at_gap=False
+        if not chunk:
+            suffix=[]
+            for right in range(cursor,start,-QUARTER):
+                selected=store.strategy_quarters(symbol,right-QUARTER,right,as_of)
+                if not selected:
+                    selected=project_closed_minutes(store,symbol,QUARTER,right-QUARTER,right,as_of)
+                if not selected:
+                    stop_at_gap=True
+                    break
+                suffix.append(selected[0])
+            chunk=tuple(reversed(suffix))
+        if not chunk:
+            break
+        known=(*chunk,*known)
+        alternate=alternate_events(known,required)
+        if alternate is not None:
+            return known,alternate
+        if stop_at_gap:
+            break
+        cursor=start
+    return known,None
+
+
 class RuntimeRouteEvidence:
     def __init__(self,observer):
         self.observer=observer
@@ -143,22 +184,24 @@ class RuntimeRouteEvidence:
         if origin is None:
             return None
         r5=read_seeded(store,symbol,origin.open_ms,FIVE,end,as_of)
-        r15=read_seeded(store,symbol,origin.open_ms,QUARTER,last15,as_of)
         r1=store.range(symbol,MINUTE,start-10*MINUTE,end,as_of)
-        if not r5 or not r15 or not r1:
+        if not r5 or not r1:
+            return None
+        eligible=tuple(range(start,end+FIVE,FIVE))
+        expected15=tuple(k for k in eligible if k%QUARTER==0)
+        if origin.open_ms!=listing and expected15:
+            r15,alternate=read_sweep_quarter_seed(store,symbol,listing,origin,last15,as_of,expected15)
+        else:
+            r15=read_seeded(store,symbol,origin.open_ms,QUARTER,last15,as_of)
+            alternate=alternate_events(r15,expected15)
+        if not r15 or alternate is None or alternate:
             return None
         e5,k5,raw5=nw_flags(r5,FIVE)
         e15,k15,long15=nw_flags(r15,QUARTER)
-        eligible=tuple(range(start,end+FIVE,FIVE))
-        expected15=tuple(k for k in eligible if k%QUARTER==0)
         if (not k5[(e5>=start)&(e5<=end)].all()
                 or not k15[(e15>=start)&(e15<=end)].all()):
             return None
         if any(t in raw5 or t in long15 for t in eligible):
-            return None
-        # The archive also excludes EWO and Zero Lag events at eligible 15m clocks.
-        alternate=alternate_events(r15,expected15)
-        if alternate is None or alternate:
             return None
         windows=dict(eligible=eligible,origin={t:start for t in eligible},r5=raw5,l15=long15,
                      t5=e5,t15=e15,k5=k5,k15=k15,t=array_clock(r1,MINUTE),p=np.asarray(prices(r1)))
