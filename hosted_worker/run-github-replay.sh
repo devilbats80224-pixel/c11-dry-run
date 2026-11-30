@@ -6,18 +6,23 @@ out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
-fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
+if [ "$2" = build ]; then
+    fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+    warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
+    python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
+else
+    effective_merge=$(git -C "$d" rev-parse HEAD)
+    python3 -I -B "$d/replay_artifact_envelope.py" "$artifact" "$effective_merge" "$fixture_sha" "$warm_sha" "$out"
+fi
 mkdir -m 700 "$out/fixture"
 tar -xzf "$out/input.tgz" --directory "$out/fixture" --no-same-owner --no-same-permissions
 # Only make the reviewed fixture mounts readable to UID 1000, not the run log folder.
 find "$out/fixture" -type d -exec chmod 0755 '{}' +
 find "$out/fixture" -type f -exec chmod 0444 '{}' +
-warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
-warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
-python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
 mkdir -m 755 "$out/warm"
 tar -xzf "$out/warm-input.tgz" --directory "$out/warm" --no-same-owner --no-same-permissions
 find "$out/warm" -type d -exec chmod 0755 '{}' +
@@ -94,10 +99,12 @@ if [ "$2" = build ]; then
     docker save -o "$out/image.tar" "$image"
     gzip -1c "$out/image.tar" >"$artifact/image.tar.gz"
     rm "$out/image.tar"
-    (cd "$artifact" && sha256sum image.tar.gz image.iid runtime.sha source.sha >SHA256SUMS)
+    cp "$out/input.tgz" "$artifact/input.tgz"
+    cp "$out/warm-input.tgz" "$artifact/warm-input.tgz"
+    (cd "$artifact" &&
+        printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
+        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
 else
-    (cd "$artifact" && test "$(wc -l <SHA256SUMS)" = 4 && sha256sum -c SHA256SUMS)
-    test "$(git -C "$d" rev-parse HEAD)" = "$(cat "$artifact/source.sha")"
     docker load -i "$artifact/image.tar.gz"
     image=$(cat "$artifact/image.iid")
 fi
