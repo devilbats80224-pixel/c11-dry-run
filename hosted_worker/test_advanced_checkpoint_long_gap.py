@@ -93,3 +93,90 @@ def main(*, peer_held=False):
 if __name__=='__main__':
     main()
     main(peer_held=True)
+
+
+def bless_retained_data_crosses_original_publication_rotation():
+    """BLESS-shaped old checkpoint and peer holding, with two signed-fact epochs.
+
+    Values are synthetic; lifetimes, target/peer pairing, and warm-up geometry
+    are derived from the observed ingress failure. No order decision is made.
+    """
+    from dataclasses import replace
+    from freqtrade.persistence import Trade
+    from prepared_owner_history import BoundOwnerHistory
+    from cold_archive_binding import ColdSourceAdmission
+
+    end=1796062500000
+    cutoff=end-QUARTER
+    start=cutoff-REQUIRED_QUARTERS*QUARTER
+    listing=1758619800000
+    old_observed=1795579286270
+    symbol='BLESSUSDT'
+    pair='BLESS/USDT:USDT'
+    old=N(symbol=symbol,pair=pair,origin=listing,boundary=end,generation=9850,expires=end+25_263)
+    fresh=N(symbol=symbol,pair=pair,origin=listing,boundary=end,generation=9851,expires=end+60_000)
+    peer_symbol='COAIUSDT'
+    peer=N(pair='COAI/USDT:USDT')
+    clock=[end+21_427]
+    current=[old]
+    store=CausalBars(':memory:')
+    AtrErCheckpoint(store)
+    advanced=SegmentStart(symbol,listing,old_observed)
+    store.set_segment(advanced)
+    checkpoint=RpdState.start(SegmentStart(symbol,listing,listing))
+    for i in range(499):
+        t=listing+i*FIVE
+        checkpoint.advance(ClosedBar(t,t+FIVE,100,101,99,100,10,1000),t+FIVE)
+    checkpoint=replace(checkpoint,observed=old_observed)
+    assert checkpoint.next_open==1758769500000
+    with store.db:
+        store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,checkpoint.pack()))
+    raw=tuple(ClosedBar(t,end+11_593 if t>=cutoff else end+11_754,100,101,99,100,10,1000)
+              for t in range(start,end,MINUTE))
+    store.record(symbol,MINUTE,raw)
+    def active(f):
+        return f is current[0] and clock[0]<f.expires
+    bot=N(_owned_revisit_no_positions=False,_owned_revisit_reconciled=True,
+          _owned_revisit_protection_completed=True,config={'dry_run':True},
+          entry_journal=N(ready=True,active={peer_symbol:(0,1)},slots=N(pending=None)))
+    owner=N(store=store,check_store=lambda:None,tap=N(current=active),
+            cold_delivery_window=lambda:True,cold_delivery_allows=active,worker=N(freqtrade=bot))
+    owner.advanced_bootstrap_allowed=lambda f:BoundOwnerHistory.advanced_bootstrap_allowed(owner,f)
+    admission=ColdSourceAdmission({},lambda:clock[0])
+    def unexpected_network(*_):
+        raise AssertionError('C11_BLESS_READY_CANDIDATE_UNEXPECTED_PUBLIC_REFETCH')
+    lane=admission.public
+    lane.prepare=unexpected_network
+    try:
+        decision=admission.offer_existing(owner,old)
+        assert decision=='AUTO_RETAINED_MINUTES_QUEUED', 'C11_BLESS_RETAINED_DATA_NOT_QUEUED'
+        admission.tick(owner,prepare_only=True)
+        assert lane.active is not None
+        _,prefix=lane.active[2].result(timeout=25)
+        assert prefix.rpd.next_open==cutoff
+        clock[0]=end+26_247
+        with patch.object(Trade,'get_open_trades',return_value=[peer]):
+            assert admission.tick(owner,ready_only=True) is False, 'C11_BLESS_EXPIRED_GENERATION_INSTALLED'
+            assert store.segment(symbol)==advanced
+            current[0]=fresh
+            admission.refresh_delivery_facts(owner,(fresh,))
+            assert lane.pending[symbol].fact is fresh
+            assert admission.tick(owner,ready_only=True) is True, (
+                'C11_BLESS_OLD_RPD_PEER_WINDOW_NO_INSTALL expected=fresh_generation_install')
+        proof=store.contract_segment(symbol,listing,clock[0])
+        assert proof is not None and proof.open_ms==start, (
+            'C11_BLESS_OLD_RPD_PEER_WINDOW_NO_INSTALL actual=no_retained_contract')
+        assert store.db.execute('SELECT count(*) FROM atr_er_checkpoint WHERE symbol=?',(symbol,)).fetchone()==(2,)
+        assert store.db.execute(
+            'SELECT first_missing_5m FROM retained_bootstrap_advanced_prior WHERE symbol=?',(symbol,)
+        ).fetchone()==(checkpoint.next_open,)
+        assert store.range(symbol,MINUTE,cutoff,end,clock[0])==raw[-15:]
+        assert bot.entry_journal.active=={peer_symbol:(0,1)} and bot.entry_journal.slots.pending is None
+    finally:
+        admission.close()
+        store.db.close()
+    print('C11_BLESS_STALE_RPD_PEER_ROTATION_RETAINED_INSTALL_PASS')
+
+
+if __name__=='__main__':
+    bless_retained_data_crosses_original_publication_rotation()
