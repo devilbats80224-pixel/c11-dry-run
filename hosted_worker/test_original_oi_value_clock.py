@@ -299,3 +299,40 @@ with ThreadPoolExecutor(2) as executor:
     assert lane.drain()==() and lane.pending_count==0
     lane.close()
 print('C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_PASS')
+
+# The acquisition adapter reads the exact ranked lease, independently of
+# holding status and candle readiness. Each candidate gets its own deficit.
+assert importlib.util.find_spec('public_oi_cycle') is not None, 'C11_ORIGINAL_OI_OWNER_CYCLE_NOT_CONNECTED'
+from public_oi_cycle import PublicOiAcquisition
+from types import SimpleNamespace
+
+point=E-FIVE
+older=point-DAY
+at=[E+95]
+current={
+    symbol: SimpleNamespace(symbol=symbol,pair=symbol[:-4]+'/USDT:USDT',expires_ns=5_000_000),
+    'BTCUSDT': SimpleNamespace(symbol='BTCUSDT',pair='BTC/USDT:USDT',expires_ns=5_000_000),
+}
+stale=SimpleNamespace(symbol='ETHUSDT',pair='ETH/USDT:USDT',expires_ns=800)
+unproven=SimpleNamespace(symbol='SOLUSDT',pair='SOL/USDT:USDT',expires_ns=5_000_000)
+offered=[]
+steps=[]
+def evidence(sym,start,end,as_of):
+    assert 0<=end-start<500*FIVE and as_of==at[0]
+    if sym==symbol and start<=older<=end:
+        return (OiFact(sym,older,E,'100'),)
+    if sym=='BTCUSDT' and start<=point<=end:
+        return (OiFact(sym,point,E,'99'),)
+    return ()
+
+lane=SimpleNamespace(drain=lambda:steps.append('drain'),offer=lambda jobs:offered.extend(jobs),
+                     close=lambda:steps.append('close'))
+acquisition=PublicOiAcquisition(store=SimpleNamespace(usd_oi_as_of=evidence),lane=lane,
+        wall=lambda:at[0],monotonic=lambda:1000,authorized=lambda row:current.get(row.symbol) is row)
+acquisition.cycle((*current.values(),stale,unproven))
+assert offered==[OiRange(symbol,point,point),OiRange('BTCUSDT',older,older)], (
+    'C11_ORIGINAL_OI_OWNER_WRONG_EXACT_SYMBOL_DEFICIT', 'actual', offered)
+acquisition.cycle(())
+acquisition.close()
+assert steps==['drain','drain','close'], 'C11_ORIGINAL_OI_RECEIPT_DRAIN_REQUIRES_LIVE_ROSTER'
+print('C11_ORIGINAL_OI_RANKED_LEASE_CYCLE_PASS')
