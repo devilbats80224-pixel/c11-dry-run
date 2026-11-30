@@ -26,8 +26,8 @@ jobs:
           python-version: '3.12'
       - name: Install the pinned VectorBT engine
         run: |
-          if ! python3 -m pip install 'vectorbt==1.2.0' 'numpy==2.4.2'; then
-            printf '%s\n' '### VectorBT engine installation failed' "- Case: $FILL_CASE" '- Expected: VectorBT 1.2.0 and NumPy 2.4.2 install on Python 3.12.' '- Actual: pip exited nonzero; first dependency error is in the install log.' >> "$GITHUB_STEP_SUMMARY"
+          if ! python3 -m pip install 'vectorbt==1.2.0' 'numpy==2.5.4' 'pandas==3.1.0' 'numba==0.68.0'; then
+            printf '%s\n' '### VectorBT engine installation failed' "- Case: $FILL_CASE" '- Expected: VectorBT 1.2.0 and compatible exact dependencies install on Python 3.12.' '- Actual: pip exited nonzero; first dependency error is in the install log.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
       - name: Run exact transactions and missing-exit negative control
