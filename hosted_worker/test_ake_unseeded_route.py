@@ -165,6 +165,142 @@ def recover_owned_gaps(store, oi, minutes, now, gaps, expected):
         lane.close()
 
 
+def execute_discovered_buy(store, offer, now):
+    """Use the actual engine entry and real paper journals from a zero-trade DB."""
+    from datetime import datetime, timezone
+    from tempfile import TemporaryDirectory
+    from math import isclose
+    from ccxt import TICK_SIZE
+    from freqtrade.enums import MarginMode, TradingMode
+    from freqtrade.exchange import Exchange
+    from freqtrade.persistence import init_db, Trade, Order
+    from freqtrade.wallets import Wallets
+    from campaign_journal import CampaignJournal
+    from c11_native_rules import archived_buffered_liquidation
+    from c11_paper_exchange import C11PaperExchange
+    from C11NativePaperCandidate import C11NativePaperCandidate
+    from native_candles import NativeCandles
+    from native_worker import PaperBot
+    from runtime_facts import EntryClock
+    from standalone_policy import StandalonePolicy
+
+    end=offer.end
+    quarter=end//QUARTER*QUARTER
+    five=market_window('5m',quarter-9*FIVE,end,now)
+    fifteen=market_window('15m',quarter-3*QUARTER,quarter,now)
+    hour=end//3_600_000*3_600_000
+    hours=market_window('1h',hour-2*3_600_000,hour,now)
+    # Independent official widths are the prior tested sizing inputs. Do
+    # not inject an order, position, or a synthetic rule decision.
+    for width, rows in ((FIVE,five),(QUARTER,fifteen),(3_600_000,hours)):
+        existing=store.range(SYMBOL,width,rows[0][0],rows[-1][0]+width,now)
+        if not existing:
+            store.record(SYMBOL,width,tuple(ClosedBar(t,t+width,*x) for t,*x in rows))
+    cfg={'dry_run':True,'dry_run_wallet':1000.,'stake_currency':'USDT',
+         'stake_amount':'unlimited','tradable_balance_ratio':1.0,
+         'timeframe':'15m','max_open_trades':3,'exchange':{'name':'binance'},
+         'trading_mode':TradingMode.FUTURES,'margin_mode':MarginMode.ISOLATED}
+    market=dict(id=SYMBOL,symbol=PAIR,active=True,linear=True,swap=True,
+        settle='USDT',quote='USDT',base='AKE',contractSize=1.,
+        precision={'amount':1.,'price':.000001},limits={'cost':{'max':None}},
+        info={'onboardDate':LISTING,'filters':[
+           dict(filterType='LOT_SIZE',stepSize='1',minQty='1',maxQty='90000000'),
+           dict(filterType='MARKET_LOT_SIZE',stepSize='1',minQty='1',maxQty='40000000'),
+           dict(filterType='PRICE_FILTER',tickSize='0.000001'),
+           dict(filterType='MIN_NOTIONAL',notional='5')]})
+    tiers=[dict(minNotional=a,maxNotional=b,maxLeverage=c,
+                maintenanceMarginRate=d,maintAmt=e) for a,b,c,d,e in
+        ((0,10000,10,.05,0),(10000,50000,5,.1,500),(50000,100000,4,.125,1750),
+         (100000,250000,3,.1667,5920),(250000,2500000,2,.25,26745),
+         (2500000,5000000,1,.5,651745))]
+    book_calls=[]
+    def orderbook(_ex,pair,limit):
+        assert pair==PAIR and limit==20
+        book_calls.append((pair,limit))
+        # Explicit simulated orderbook fixture, not historical L2 evidence.
+        return {'symbol':pair,'timestamp':now,'asks':[[offer.close,1_000_000.]],'bids':[[offer.close-.000001,100.]]}
+    def hour_query(p):
+        assert (p['symbol'],p['interval'],p['endTime'])==(SYMBOL,'1h',hour-1)
+        return [[t,str(o),str(h),str(l),str(c),str(v),t+3_600_000-1,str(q)]
+                for t,o,h,l,c,v,q in hours]
+    ex=object.__new__(C11PaperExchange)
+    ex._config=cfg
+    ex._dry_run_open_orders={}
+    ex._markets={PAIR:market}
+    ex._leverage_tiers={PAIR:tiers}
+    ex._api=N(id='binance',name='Binance',precisionMode=TICK_SIZE,fapiPublicGetKlines=hour_query)
+    ex.get_proxy_coin=lambda:'USDT'
+    ex.exchange_has=lambda _:True
+    ex.get_option=lambda _k,default=None:default
+    ex.price_to_precision=lambda _p,v:round(v,6)
+    ex.amount_to_contract_precision=lambda _p,v:round(v)
+    ex.amount_to_precision=lambda _p,v:round(v)
+    ex._amount_to_contracts=lambda _p,v:v
+    ex._contracts_to_amount=lambda _p,v:v
+    ex.get_fee=lambda *_a,**_k:.0005
+    ex.get_pair_base_currency=lambda _p:'AKE'
+    ex.get_pair_quote_currency=lambda _p:'USDT'
+    ex.get_max_leverage=lambda *_:10.
+    ex.get_min_pair_stake_amount=lambda *_:1.
+    ex.get_max_pair_stake_amount=lambda *_:1000.
+    ex.get_liquidation_price=lambda **_:.0099
+    ex.add_dry_order_fee=lambda _p,o,_m:{**o,'fee':dict(cost=o['cost']*.0005,currency='USDT',rate=.0005)}
+    candidate=N(symbol=SYMBOL,generation=17,expires_ns=99)
+    bot=object.__new__(PaperBot)
+    bot.config=cfg
+    bot.exchange=ex
+    bot.trading_mode=TradingMode.FUTURES
+    bot.margin_mode=MarginMode.ISOLATED
+    bot.strategy=object.__new__(C11NativePaperCandidate)
+    bot.strategy.entry_plan=None
+    bot.strategy.config=cfg
+    bot.buffered_liquidation=archived_buffered_liquidation
+    bot._notify_enter=lambda *_a,**_k:None
+    bot._sweep_offer=offer
+    bot.feed=N(candidate=lambda pair:candidate if pair==PAIR else None)
+    bot.observed_ranked=lambda f:f is candidate
+    clock=datetime.fromtimestamp(now/1000,timezone.utc)
+    with TemporaryDirectory(prefix='c11-archive-empty-wallet-') as root:
+        database=Path(root)/'trades.sqlite'
+        init_db('sqlite:///'+str(database))
+        journal=CampaignJournal(str(Path(root)/'intents.sqlite'))
+        journal.ready=True
+        journal.pending_sweep=offer
+        bot.entry_journal=bot.slots=journal
+        bot.policy=object.__new__(StandalonePolicy)
+        bot.policy.slots=journal
+        bot.policy.bars=store
+        bot.policy.candles=NativeCandles(store)
+        bot.policy.facts=N(entry_clock=lambda *_:EntryClock(PAIR,end,offer.close,end+MINUTE,True))
+        bot.wallets=Wallets(cfg,ex)
+        assert Trade.get_trades().count()==0 and Order.session.query(Order).count()==0
+        assert bot.wallets.get_available_stake_amount()==1000.
+        try:
+            with patch('time.time_ns',return_value=now*1_000_000), \
+                 patch('time.monotonic_ns',return_value=1), \
+                 patch('freqtrade.freqtradebot.datetime',wraps=datetime) as ft_clock, \
+                 patch('freqtrade.exchange.exchange.dt_now',return_value=clock), \
+                 patch('freqtrade.persistence.trade_model.dt_ts',return_value=now), \
+                 patch.object(Exchange,'fetch_l2_order_book',orderbook):
+                ft_clock.now.return_value=clock
+                called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),
+                                         enter_tag='c11_supplement')
+            assert called, 'C11_AKE_REAL_NATIVE_EMPTY_WALLET_ENTRY_BLOCKED'
+            opened=Trade.get_open_trades()
+            assert len(opened)==1 and len(opened[0].orders)==1
+            t=opened[0]; order=t.orders[0]
+            seen=journal.paper_buy_receipt(PAIR,end,order.order_id)
+            actual=(t.amount,t.stake_amount,t.open_rate,t.stop_loss,t.leverage)
+            assert (actual[0],*actual[2:])==(64981.,.01163,.010933,5.) and isclose(actual[1],151.145806), (
+                'C11_AKE_REAL_NATIVE_TRADE_DIVERGENCE','expected',(64981.,151.145806,.01163,.010933,5.),'actual',actual)
+            assert order.safe_filled==64981 and order.status=='closed' and journal.owns(t) and seen is not None
+            assert len(book_calls)==1 and bot.wallets.get_available_stake_amount()<1000
+            print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_FILL_PERSISTED',actual,flush=True)
+        finally:
+            Trade.session.remove()
+            journal.db.close()
+
+
 def discovery(*, recover=False, contiguous_quarters=1):
     assert TAIPEI_FIRST_NOV < CROSS < BOUNDARY < EXPECTED
     minutes = market_minutes()
@@ -253,6 +389,8 @@ def discovery(*, recover=False, contiguous_quarters=1):
             'actual offers',[(t,o.symbol) for t,o in found])
         assert (found[0][1].symbol,found[0][1].episode_start)==(SYMBOL,CROSS)
         print('C11_HOSTED_AKE_ORIGINAL_UNSEEDED_OFFER',EXPECTED,flush=True)
+        if recover and contiguous_quarters==40:
+            execute_discovered_buy(store,found[0][1],now[0])
     finally:
         lane.close()
         oi.db.close()
