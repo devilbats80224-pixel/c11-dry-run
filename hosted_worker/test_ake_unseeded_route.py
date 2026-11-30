@@ -225,6 +225,8 @@ def execute_discovered_buy(store, offer, now):
                 for t,o,h,l,c,v,q in hours]
     ex=object.__new__(C11PaperExchange)
     ex._config=cfg
+    ex._exchange_ws=None
+    ex._api_async=None
     ex._dry_run_open_orders={}
     ex._markets={PAIR:market}
     ex._leverage_tiers={PAIR:tiers}
@@ -243,7 +245,7 @@ def execute_discovered_buy(store, offer, now):
     ex.get_max_leverage=lambda *_:10.
     ex.get_min_pair_stake_amount=lambda *_:1.
     ex.get_max_pair_stake_amount=lambda *_:1000.
-    ex.get_liquidation_price=lambda **_:.0099
+    ex.get_liquidation_price=lambda *_a,**_k:.0099
     ex.add_dry_order_fee=lambda _p,o,_m:{**o,'fee':dict(cost=o['cost']*.0005,currency='USDT',rate=.0005)}
     candidate=N(symbol=SYMBOL,generation=17,expires_ns=99)
     bot=object.__new__(PaperBot)
@@ -273,8 +275,9 @@ def execute_discovered_buy(store, offer, now):
         bot.policy.candles=NativeCandles(store)
         bot.policy.facts=N(entry_clock=lambda *_:EntryClock(PAIR,end,offer.close,end+MINUTE,True))
         bot.wallets=Wallets(cfg,ex)
-        assert Trade.get_trades().count()==0 and Order.session.query(Order).count()==0
+        assert Trade.get_trades().all()==[] and Order.session.query(Order).count()==0
         assert bot.wallets.get_available_stake_amount()==1000.
+        print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_READY',flush=True)
         try:
             with patch('time.time_ns',return_value=now*1_000_000), \
                  patch('time.monotonic_ns',return_value=1), \
