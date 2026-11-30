@@ -297,6 +297,32 @@ def main(outer):
         policy=w.freqtrade.policy
         native_inputs=policy.bars.inputs
         original_proof=sc.warm.readable[(PAIR,fresh.symbol,E)]
+        budget_case=(offset==31_462 and os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes')
+        if budget_case:
+            from shared_native_budget import SharedNativeBudget
+            from dedicated_queue import Job
+            # A fully exhausted external IP snapshot prevents a renewed
+            # native fetch. No authority or quota is increased for delivery.
+            meter=SharedNativeBudget(sc.wall)
+            meter.set_scope(fresh.generation,E)
+            meter.note_authoritative_ip_header(clock[0],2400,2400)
+            offer=Job('fixture-budget-check',fresh.symbol,fresh.generation,E,
+                      max(E+59_999,clock[0]+250),'1m',1,None,'fixture-budget-check')
+            assert meter.try_reserve(offer) is None and meter.last_reserve_status=='submit_rate', (
+                'C11_WARM_BUDGET_FRESH_WIRE_WAS_NOT_DENIED')
+            assert not meter.sent and not meter.pending and meter.costs==(0,0)
+            # Readable provenance must remain bound to the original pair/close.
+            assert not sc.warm.arm_late(first_hold,UNKNOWN_PAIR,E)
+            assert not sc.warm.arm_late(first_hold,PAIR,E+QUARTER)
+            key=(PAIR,fresh.symbol,E)
+            lost=sc.warm.readable.pop(key)
+            try:
+                assert not sc.warm.arm_late(first_hold,PAIR,E), 'C11_WARM_BUDGET_ABSENT_DATA_DELIVERED'
+            finally:
+                sc.warm.readable[key]=lost
+            with patch.object(w.freqtrade,'_owned_revisit_reconciled',False):
+                assert not sc.warm.arm_late(first_hold,PAIR,E), 'C11_WARM_BUDGET_UNREADY_PROTECTION_DELIVERED'
+            assert sc.warm.late is None
         from c11_primary_decision_seam_v1.exact_rpd5_join import join
         from contextlib import ExitStack
         from primary_coverage_gate import NativePrimaryHandoff
@@ -330,6 +356,15 @@ def main(outer):
             ):
                 witnesses.enter_context(patch.object(owner,name,wrapper(label,getattr(owner,name))))
             witnesses.enter_context(patch.object(policy.bars,'inputs',side_effect=observe_native_inputs))
+            if budget_case:
+                active_meter=sc.queue.limiter
+                real_header=active_meter.note_authoritative_ip_header
+                # All observations in this isolated renewed round stay at
+                # the venue ceiling, including any new public-header inputs.
+                witnesses.enter_context(patch.object(active_meter,'meta',None))
+                witnesses.enter_context(patch.object(active_meter,'note_authoritative_ip_header',
+                    side_effect=lambda at,_used,limit:real_header(at,limit,limit)))
+                real_header(clock[0],2400,2400)
             w.freqtrade.process()
             strategy.analyze_pair(PAIR)
         print('C11_LATE_DELIVERY_FLOW',*flow[:42],flush=True)
@@ -355,6 +390,8 @@ def main(outer):
         print('C11_FRESH_READY_OFFSET_MS',offset,flush=True)
         assert wire_scope()==baseline_wire and not Trade.get_trades().all()
         print('C11_LATE_ORIGINAL_WORKER_ONE_CALLBACK_VALID_INPUT_NO_WIRE',flush=True)
+        if budget_case:
+            print('C11_WARM_BUDGET_FRESH_SCOPE_ONE_CALLBACK_WITHOUT_EXTRA_WIRE',flush=True)
 
     def trace(pair,status):
         advice.append((clock[0]-E,pair,status))
@@ -1018,6 +1055,8 @@ def main(outer):
             early=clock[0]-E+1
             assert E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,early)
+            if os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes':
+                verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,31_462)
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,62_000)
         print('NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK',flush=True)
         print('PACKAGED_WARM_ROUTE_ORIGINAL_CALLBACK',json.dumps(exact_requests),flush=True)
