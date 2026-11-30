@@ -122,6 +122,45 @@ class UnifiedScheduler:
                     self.first_gate.note(owner_scope.generation,owner_scope.symbol,'normalization_refusal',status,self.wall())
         return len(self.queue.inflight)<before
 
+    def _preserve_verified_warm_minutes(self):
+        """After protection, keep data only; old proof may never authorize orders."""
+        warm=getattr(self,'warm',None)
+        bot=self.worker.freqtrade
+        if (warm is None or getattr(bot,'config',{}).get('dry_run') is not True
+                or getattr(bot,'_owned_revisit_reconciled',False) is not True
+                or not (getattr(bot,'_owned_revisit_no_positions',False) is True
+                     or getattr(bot,'_owned_revisit_protection_completed',False) is True)):
+            return
+        from bridge_protocol import Refused
+        from native_minute_custody import retain
+        done=getattr(self,'_owned_terminal_custody',None)
+        if done is None:
+            done=self._owned_terminal_custody=set()
+        marker=self.marker
+        done.intersection_update({k for k in done if k[1]==marker[1]})
+        for key in self.verified:
+            scope=self.covers.get(key)
+            if scope is None or key[1]!=60_000 or scope not in warm.selected:
+                continue
+            identity=(scope.symbol,scope.end)
+            if identity in done:
+                continue
+            request_id=self.tickets.get(key)
+            proof=self.adapter.verified_owned_minute(scope,request_id)
+            if proof is None:
+                continue
+            def current():
+                now=self.wall()
+                return (self.marker==marker==(scope.generation,scope.end)
+                        and min(scope.expires-now,self.commit_and_decide.remaining())>
+                            self.adapter.ready.latency_budget
+                        and self.adapter.ready.authority(scope,now))
+            try:
+                if retain(self.adapter.ready.store,proof,scope,current,self.wall):
+                    done.add(identity)
+            except Refused:
+                continue
+
     def _submit_with_ready_reclaim(self, job):
         if self.queue.submit(job):
             return True
@@ -226,6 +265,7 @@ class UnifiedScheduler:
                 if self.queue.limiter.charged_for_diagnostic(t) is True:
                     self.first_gate.note(ss.generation,ss.symbol,'wire',{60000:'1m',300000:'5m',900000:'15m'}[k[1]])
         self._drain_owner_public_queue()
+        self._preserve_verified_warm_minutes()
         # No failed/cancelled receipt may hold the original path hostage.
         # Capture retains immutable outcome records even for unsent tickets.
         # Retire every attempted ticket here; never delete proof, reuse its
