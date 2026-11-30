@@ -882,6 +882,31 @@ def main(outer):
                 yield
 
         @contextmanager
+        def observe_old_custody_ingress():
+            sc=learner.scheduler
+            original=sc._preserve_verified_warm_minutes
+            def witnessed():
+                bot=w.freqtrade
+                now=sc.wall()
+                anchor=tuple((key,scope) for key,scope in sc.covers.items()
+                             if scope.pair==PAIR and scope.end==E and key[1]==60_000)
+                local=tuple((key,scope) for key,scope in anchor if key in sc.verified)
+                original()
+                exists=bool(policy.bars.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_closed_minute_custody'"
+                    ).fetchone())
+                print('C11_CUSTODY_OLD_INGRESS_COUNTS',
+                      int(bot._owned_revisit_reconciled is True),
+                      int(bot._owned_revisit_protection_completed is True),
+                      int(any(at==now and t==peer.id for at,t in peer_checks)),
+                      len(anchor),len(local),sum(scope in sc.warm.selected for _,scope in local),
+                      sum(sc.plan.current(scope,now) for _,scope in local),
+                      int(sc.commit_and_decide.remaining()>sc.adapter.ready.latency_budget),
+                      int(exists),flush=True)
+            with patch.object(sc,'_preserve_verified_warm_minutes',side_effect=witnessed):
+                yield
+
+        @contextmanager
         def deny_unprotected_fresh_probe():
             sc=learner.scheduler
             real_advise=sc.advise_managed_after_protection
@@ -1070,9 +1095,15 @@ def main(outer):
                 test_probes.enter_context(patch.object(WarmReleaseBinding,'frame',old_frame_not_released))
                 if custody_held:
                     test_probes.enter_context(observe_held_peer())
+                    test_probes.enter_context(observe_old_custody_ingress())
                 w.freqtrade.process()
             custody_stage('OLD_PROTECTED_CUSTODY_CHECK')
-            assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice)
+            assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice), (
+                'C11_CUSTODY_OLD_UNEXPECTED_NATIVE_CALLBACK')
+            table=policy.bars.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_closed_minute_custody'"
+                ).fetchone()
+            assert table is not None, 'C11_CUSTODY_OLD_VALIDATED_CAPTURE_NOT_PRESERVED'
             row=policy.bars.db.execute('SELECT observed FROM native_closed_minute_custody WHERE symbol=? AND boundary=?',
                                       ('STBLUSDT',E)).fetchone()
             assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'

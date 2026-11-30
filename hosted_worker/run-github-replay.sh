@@ -265,6 +265,8 @@ warm() {
                 printf 'Actual: verified original callback receipt absent.
 '
                 grep -E '^C11_CUSTODY_(STAGE [A-Z_]{4,50}|FAILURE [A-Za-z]{4,30} [0-9]{1,5}( C11_[A-Z0-9_]{4,85}){0,4})$' "$out/warm-runtime.log" | tail -4 || :
+                { grep -E '^C11_CUSTODY_OLD_INGRESS_COUNTS( [0-9]{1,3}){9}$' "$out/warm-runtime.log" | tail -4; } || :
+                printf '%s\n' 'Old ingress fields: reconciled, protected, peer handler completed, covered, verified, selected, current, time reserve available, custody created.'
                 printf 'Last completed setup: verified artifact, then the stages listed above.
 '
             } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
