@@ -14,6 +14,7 @@ from rpd_checkpoint import RpdState,WARM
 from c11_primary_decision_seam_v1.exact_rpd5_join import Scope, join
 from minute_rollup import roll
 from parallel_history_pages import PendingHistoryPages
+from native_cold_minute_page import PAGE
 from primary_only_route import (all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM,
                                 SweepMinuteJob,sweep_missing_minute_ranges)
 
@@ -180,7 +181,7 @@ class NativePrimaryLane:
         now=o.run.wall()
         return (j.valid(now) and (j.symbol,j.generation,j.end,j.listing,j.origin)
                 ==(f.symbol,f.generation,f.boundary,f.origin,proof.open_ms)
-                and (j.gap,j.gap+QUARTER)==witness.deficit
+                and j.span==witness.deficit
                 and self.phase() and o.tap.current(f)
                 and o.store.contract_segment(j.symbol,j.listing,now)==proof
                 and not any(job.symbol==j.symbol and job.end==j.end
@@ -235,6 +236,19 @@ class NativePrimaryLane:
                     # Reevaluate later if foreground adds it.
                     if gap is not None:self.sweep_hints.pop(key,None)
                     continue
+                # The strategy has proven the newest missing quarter is
+                # needed. Extend only across adjacent uncovered quarters,
+                # without re-reading a valid quarter or crossing the existing
+                # request-size limit. The next tick reevaluates convergence.
+                left,right=gap
+                floor=max(((f.origin+QUARTER-1)//QUARTER)*QUARTER,right-PAGE)
+                while left>floor:
+                    earlier=left-QUARTER
+                    if (o.store.strategy_quarters(f.symbol,earlier,left,now)
+                            or project_closed_minutes(o.store,f.symbol,QUARTER,earlier,left,now)):
+                        break
+                    left=earlier
+                gap=(left,right)
                 stored=tuple(row[0] for row in o.store.db.execute(
                     'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
                     'AND open_ms<? AND received_ms<=?',(f.symbol,MINUTE,*gap,now)))
@@ -243,7 +257,7 @@ class NativePrimaryLane:
                 for left,right in sweep_missing_minute_ranges(*gap,stored,busy):
                     if not self.phase():return
                     j=SweepMinuteJob(f.symbol,f.generation,end,f.origin,proof.open_ms,
-                                     gap[0],left,right,token_hex(16))
+                                     gap[0],left,right,token_hex(16),gap_stop=gap[1])
                     self.audit(j,'SWEEP_PAGE_PLANNED')
                     self.pending.offer(j,witness)
             except (Refused,ValueError):

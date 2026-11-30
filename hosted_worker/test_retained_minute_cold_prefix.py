@@ -211,6 +211,11 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert not replace(j,start=gap-MINUTE).valid(WALL)
             assert not replace(j,stop=gap+QUARTER+MINUTE).valid(WALL)
             assert not replace(j,listing=gap+MINUTE).valid(WALL)
+            span=replace(j,stop=gap+120*MINUTE,gap_stop=gap+120*MINUTE)
+            assert span.valid(WALL) and span.weight==2
+            assert not replace(span,gap_stop=gap+119*MINUTE).valid(WALL)
+            assert not replace(span,gap_stop=gap+510*MINUTE).valid(WALL)
+            assert not replace(span,gap_stop=END).valid(WALL)
             assert j.child()==dict(symbol=SYMBOL,start=gap+MINUTE,stop=gap+2*MINUTE,
                                    count=1,width=MINUTE,bootstrap=True)
             from shared_history_child import decode_page
