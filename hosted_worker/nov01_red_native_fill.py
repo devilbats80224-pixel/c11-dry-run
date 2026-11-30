@@ -29,7 +29,9 @@ def enter_red(bot,store,ready):
     primary,state,ratio=ready
     store.record(SYMBOL,FIVE,rows('5m',RECENT,lower=END-45*MINUTE))
     store.record(SYMBOL,QUARTER,rows('15m',RECENT,lower=END-45*MINUTE))
-    hours=rows('1h',RECENT,lower=END-2*HOUR)
+    hour_end=END//HOUR*HOUR
+    hours=rows('1h',RECENT,lower=hour_end-2*HOUR,end=hour_end)
+    assert tuple(r.received_ms for r in hours)==(hour_end-HOUR,hour_end)
     store.record(SYMBOL,HOUR,hours)
     ex=bot.exchange
     ex._markets[PAIR]=dict(id=SYMBOL,symbol=PAIR,active=True,linear=True,swap=True,
@@ -38,7 +40,7 @@ def enter_red(bot,store,ready):
         info={'onboardDate':LISTING,'filters':[
             dict(filterType=k,stepSize='1',minQty='1',maxQty='6000000')
             for k in ('LOT_SIZE','MARKET_LOT_SIZE')]+[
-            dict(filterType='PRICE_FILTER',tickSize='00.0001'),
+            dict(filterType='PRICE_FILTER',tickSize='0.0001'),
             dict(filterType='MIN_NOTIONAL',notional='5')]})
     ex._leverage_tiers[PAIR]=[
         dict(minNotional=a,maxNotional=b,maxLeverage=c,maintenanceMarginRate=d,maintAmt=e)
@@ -56,7 +58,7 @@ def enter_red(bot,store,ready):
     bot.strategy.capture_primary_clock=bot.capture_primary_clock
 
     def hour(params):
-        assert (params['symbol'],params['interval'],params['endTime'])==(SYMBOL,'1h',END-1)
+        assert (params['symbol'],params['interval'],params['endTime'])==(SYMBOL,'1h',hour_end-1)
         return [[r.open_ms,str(r.op),str(r.high),str(r.low),str(r.close),
                  str(r.volume),r.received_ms-1,str(r.quote)] for r in hours]
 
