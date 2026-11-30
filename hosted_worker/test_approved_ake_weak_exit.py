@@ -362,7 +362,10 @@ def exercise(*, mode, native=None, continued=None):
     if continued:
         from runtime_facts import NativeEvidence
         bot, trade = continued
-        bid = terminal_open - .000001
+        # Use the fixture's declared Binance tick precision before comparison
+        # with the persisted native price; this is exact, not a tolerance.
+        bid = round(terminal_open - .000001, 6)
+        assert bid == .011241
         assert journal is bot.slots
         (buy,) = trade.orders
         ref = buy.order_id
