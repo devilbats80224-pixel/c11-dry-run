@@ -3,6 +3,8 @@ from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 import json
+import linecache
+import sys
 from pathlib import Path
 from struct import pack
 from types import SimpleNamespace as N
@@ -55,6 +57,32 @@ def market_minutes():
             'C11_AKE_HISTORICAL_WARM_INPUT_MISMATCH',key,len(rows),check.hexdigest())
     assert all(a.open_ms+MINUTE==b.open_ms for a,b in zip(bars,bars[1:])), 'C11_AKE_WARM_GRID_GAP'
     return bars
+
+
+def explain_sweep(ev, bot, pair, wall):
+    """Do not replace the decision: capture the actual branch at its return."""
+    route = ev.sweep.__func__.__code__
+    output = {}
+    def trace(frame,event,value):
+        if event=='call':
+            return trace if frame.f_code is route else None
+        if event=='return' and value is None:
+            v=frame.f_locals
+            output.update(line=frame.f_lineno, statement=linecache.getline(route.co_filename,frame.f_lineno-1).strip(),
+                          onset=v.get('start'), missing_oi=len(v.get('missing',())),
+                          minute_bars=len(v.get('r1',())), native_fives=len(v.get('r5',())),
+                          quarter_bars=len(v.get('r15',())), alternatives=v.get('alternate'),
+                          raw_nw5_in_episode=sum(x in v.get('raw5',()) for x in v.get('eligible',())),
+                          nw15_in_episode=sum(x in v.get('long15',()) for x in v.get('eligible',())),
+                          pulse_count=len(v.get('found',())))
+        return trace
+    previous=sys.gettrace()
+    sys.settrace(trace)
+    try:
+        basis=ev.sweep(bot,pair,wall)
+    finally:
+        sys.settrace(previous)
+    return basis,output
 
 
 def discovery():
@@ -116,11 +144,11 @@ def discovery():
             fives=market_window('5m',e-6*FIVE,e,now[0])
             store.record(SYMBOL,FIVE,tuple(ClosedBar(t,t+FIVE,*x) for t,*x in fives))
             with patch('live_signal_evidence.now_ms',return_value=now[0]):
-                basis=ev.sweep(bot,PAIR,now[0])
+                basis,information=explain_sweep(ev,bot,PAIR,now[0])
                 proposal=sweep_offer(basis)
             offers.append((e,proposal))
             print('C11_AKE_HISTORICAL_DISCOVERY',e,'OFFER' if proposal else 'NO_OFFER',
-                  'BASIS' if basis else 'NO_BASIS',flush=True)
+                  'BASIS' if basis else 'NO_BASIS',json.dumps(information),flush=True)
         found=[(t,o) for t,o in offers if o is not None]
         assert len(found)==1 and found[0][0]==EXPECTED, (
             'C11_AKE_HISTORICAL_FIRST_DIVERGENCE', 'expected one original unseeded offer',EXPECTED,
