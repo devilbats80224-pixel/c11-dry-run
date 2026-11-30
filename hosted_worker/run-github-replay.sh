@@ -459,7 +459,12 @@ assert e['callback_count']==e['read_count']==1
 assert e['original_status'] in ('NO_SIGNAL','NW15_PRIMARY_SIGNAL') and e['rpd'] in ('PASS','VETO')
 print('C11_FINAL_MIXED_PACKAGED_PASS',e['variant'],e['original_status'],e['rpd'])
 PY_MIXED
-        then return 0; fi
+        then
+            if [ "$1" = mixed-retained-blank ]; then
+                grep -Ex 'C11_JCT_TYPED_SOURCE_PRECEDENCE( [0-9]{1,9}){9}' "$out/mixed.log" || return 1
+            fi
+            return 0
+        fi
     fi
     printf '%s\n' "C11_FINAL_MIXED_PACKAGED_FAIL $1"
     # Never expose fixture rows, user data, URLs, or database values. Print
