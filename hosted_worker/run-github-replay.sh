@@ -6,20 +6,23 @@ out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
-fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-curl -fsSL --retry 2 --max-time 180 -o "$out/input.tgz" "$fixture_url"
-printf '%s  %s\n' "$fixture_sha" "$out/input.tgz" | sha256sum -c -
+if [ "$2" = build ]; then
+    fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+    warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
+    python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
+else
+    effective_merge=$(git -C "$d" rev-parse HEAD)
+    python3 -I -B "$d/replay_artifact_envelope.py" "$artifact" "$effective_merge" "$fixture_sha" "$warm_sha" "$out"
+fi
 mkdir -m 700 "$out/fixture"
 tar -xzf "$out/input.tgz" --directory "$out/fixture" --no-same-owner --no-same-permissions
 # Only make the reviewed fixture mounts readable to UID 1000, not the run log folder.
 find "$out/fixture" -type d -exec chmod 0755 '{}' +
 find "$out/fixture" -type f -exec chmod 0444 '{}' +
-warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
-warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
-curl -fsSL --retry 2 --max-time 180 -o "$out/warm-input.tgz" "$warm_url"
-printf '%s  %s\n' "$warm_sha" "$out/warm-input.tgz" | sha256sum -c -
 mkdir -m 755 "$out/warm"
 tar -xzf "$out/warm-input.tgz" --directory "$out/warm" --no-same-owner --no-same-permissions
 find "$out/warm" -type d -exec chmod 0755 '{}' +
@@ -96,10 +99,12 @@ if [ "$2" = build ]; then
     docker save -o "$out/image.tar" "$image"
     gzip -1c "$out/image.tar" >"$artifact/image.tar.gz"
     rm "$out/image.tar"
-    (cd "$artifact" && sha256sum image.tar.gz image.iid runtime.sha source.sha >SHA256SUMS)
+    cp "$out/input.tgz" "$artifact/input.tgz"
+    cp "$out/warm-input.tgz" "$artifact/warm-input.tgz"
+    (cd "$artifact" &&
+        printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
+        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
 else
-    (cd "$artifact" && test "$(wc -l <SHA256SUMS)" = 4 && sha256sum -c SHA256SUMS)
-    test "$(git -C "$d" rev-parse HEAD)" = "$(cat "$artifact/source.sha")"
     docker load -i "$artifact/image.tar.gz"
     image=$(cat "$artifact/image.iid")
 fi
@@ -236,7 +241,8 @@ warm() {
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
     if [ "$2" = warm-terminal-gap ]; then terminal_gap=yes; fi
     if [ "$2" = warm-unicode ]; then unicode=yes; fi
-    if [ "$2" = warm-missing-analysis ]; then missing=yes; fi
+    renewal_budget=no
+    if [ "$2" = warm-missing-analysis ]; then missing=yes; renewal_budget=yes; fi
     if [ "$2" = warm-primary-renewal-race ]; then renewal_race=yes; fi
     docker run --rm --pull never --network none --read-only --user 1000:2000 \
       --cpus 1 --memory 768m --pids-limit 64 --cap-drop ALL --security-opt=no-new-privileges \
@@ -244,7 +250,7 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
         if [ "$terminal_gap" = yes ]; then
@@ -356,11 +362,14 @@ PYFAIL
       grep -Fx NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK "$out/warm-runtime.log" &&
       grep -E '^C11_UNREADY_PEER_DOES_NOT_DELAY_ORIGINAL_CALLBACK [0-9]+$' "$out/warm-runtime.log" ||
       { echo C11_HOSTED_WORKER_CASE_FAILED warm-original-callback; return 1; }
+    if [ "$renewal_budget" = yes ]; then
+      test "$(grep -Fxc C11_WARM_BUDGET_FRESH_SCOPE_ONE_CALLBACK_WITHOUT_EXTRA_WIRE "$out/warm-runtime.log")" = 1
+    fi
     if [ "$missing" = yes ]; then
       count="$(grep -E -c '^C11_LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)$' "$out/warm-runtime.log" || :)"
-      if [ "$count" != 2 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
+      if [ "$count" != 3 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
           ! awk '/^C11_FRESH_READY_OFFSET_MS / && $2>0 && $2<60000 { ok=1 } END { exit !ok }' "$out/warm-runtime.log"; then
-          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: two known original results, one before the previous nominal expiry and one at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: known original results before previous nominal expiry, under exhausted shared budget at +31462ms and at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           return 1
       fi
       grep -E '^C11_(LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)|FRESH_READY_OFFSET_MS [0-9]+)$' "$out/warm-runtime.log"
