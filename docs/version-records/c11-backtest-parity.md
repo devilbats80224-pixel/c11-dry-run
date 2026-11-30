@@ -32,3 +32,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 原生 scheduler 回呼 9ca95c3 已通過封裝 46354325636。新增正式組成所需的 transport 及 owner store 測試：同一個 budget，風控當下不得新增行情請求，解除後可收行情，SQLite 只在原 owner 落庫，不觸發策略。
 
 共享額度組成回歸 46355812136 已明確紅 C11_PUBLIC_OI_COMPILED_TRANSPORT_BINDING_MISSING。新增構造原生 owner 資料 lane 的組件：共享同一交易所計量，在實際送公用 GET 前檢查幣種租約與風控狀態，保留原收件時間，只由 owner SQL 落庫，關閉時不留工作。仍未透過 installed_site_factory 預設啟用、不改策略或執行服務。
+
+20da196 已通過 exact Actions 46357383906。新增對預設正式啟動入口的封裝測試，核對真正 installed_site_factory 呼叫 compiled factory、接同一 owner store/共享 budget/候選核實，且尊重尚未釋放的啟動風控。此提交只補回歸。

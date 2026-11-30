@@ -411,3 +411,51 @@ with tempfile.TemporaryDirectory() as tmp:
         bound.close()
         writer.db.close()
 print('C11_ORIGINAL_OI_COMPILED_TRANSPORT_BINDING_PASS')
+
+# Drive installed_site_factory -> production compiled_factory with isolated
+# exchange/scheduler dependencies. The actual default startup path must
+# attach the OI service, not merely offer a builder that nothing invokes.
+from unittest.mock import patch
+import compiled_candidate_factory as factory
+import installed_build_inputs as installed
+
+built={}
+def install_meter(worker,meter):
+    built['meter']=meter
+    def detach():pass
+    detach.attest_current_sessions=lambda:True
+    return detach
+
+seeded_store=SimpleNamespace(usd_oi_as_of=lambda *args:(),record_usd_oi=lambda *args:True)
+signed=SimpleNamespace(symbol=symbol,pair='LYN/USDT:USDT',expires_ns=10000,
+                       generation=8,ratio=Decimal('.21'))
+native_bot=SimpleNamespace(config={'dry_run':True},native_paper_exchange=lambda:True,
+                 observed_ranked=lambda row:row is signed,
+                 feed=SimpleNamespace(latest_owner_observation=(signed,)),
+                 policy=SimpleNamespace(bars=object()),position_observer=SimpleNamespace(store=seeded_store))
+worker=SimpleNamespace(freqtrade=native_bot)
+fake=lambda *_a,**_k:None
+inputs=factory.BuildInputs(lambda:E+20,lambda:1000,fake,fake,fake,install_meter,fake,
+                          fake,lambda:False,lambda:1000,fake)
+run_fixture=SimpleNamespace(warm=SimpleNamespace(),isolated_history=None,stop_and_join=fake,public_oi=None)
+captured=[]
+def receive_builder(**kw):
+    captured.append(kw)
+    return SimpleNamespace(close=fake)
+
+with patch.object(installed,'installed_build_inputs',return_value=inputs), \
+        patch.multiple(factory, ExclusiveUnsignedTransport=lambda **kw:SimpleNamespace(capture=None),
+                       WorkerOwnedPublicQueue=fake,Ready=fake,StrictInitialReadyAdapter=fake,
+                       NativePublisher=fake,OriginalReconfirm=fake,ReconfirmDispatch=fake,
+                       OriginalCommitSite=fake,UnifiedScheduler=lambda **kw:run_fixture), \
+        patch('historical_version.installed_catalog',return_value=None), \
+        patch('public_oi_cycle.make_public_oi_acquisition',side_effect=receive_builder):
+    bindings,_=installed.installed_site_factory('a'*64,fake)(worker)
+    assert len(captured)==1 and bindings.scheduler.public_oi is not None, (
+        'C11_PUBLIC_OI_DEFAULT_INSTALLED_FACTORY_DID_NOT_BIND',len(captured))
+    actual=captured[0]
+    assert actual['store'] is seeded_store and actual['authorized'](signed)
+    assert actual['budget'] is built['meter'].budget
+    assert actual['protection_due']()  # the original startup fence remains held
+    bindings.scheduler.stop_and_join()
+print('C11_ORIGINAL_OI_DEFAULT_INSTALLED_FACTORY_PASS')
