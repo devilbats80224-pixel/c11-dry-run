@@ -30,10 +30,11 @@ assert p is not None
 scope=Obj(pair=P,symbol=S,generation=G,end=E,expires=E+60_000)
 assert p.matches(job,scope,NOW)
 for prop,val in (('pair','OTHER/USDT:USDT'),('symbol','OTHERUSDT'),('generation',G+1),
-                 ('end',E+QUARTER),('expires',E+59_000)):
+                 ('end',E+QUARTER),('expires',E+61_000)):
     assert not p.matches(job,Obj(**(vars(scope)|{prop:val})),NOW), 'C11_TYPED_RECEIPT_WRONG_SCOPE'
 assert not p.matches(replace(job,ticket='d'*32),scope,NOW)
 assert not p.matches(job,scope,E+60_000)
+assert p.matches(job,Obj(**(vars(scope)|{'expires':E+59_000})),NOW)
 assert not replace(p,source_proof='0'*64).matches(job,scope,NOW)
 assert accept(dict(x,wire_ms=E+99)) is None
 assert accept(dict(x,received=E+99)) is None

@@ -196,9 +196,11 @@ class SharedHistoryForwarder:
         elif count!=job.n: reason='ROW_COUNT'
         else:
             self.audit(job,'REPLY_ACCEPTED',**evidence)
-            from typed_terminal_receipt import received_terminal
-            witness=received_terminal(job,token,x,sent,self.wall(),
-                                      getattr(self.budget,'already_sent',lambda _:False))
+            from primary_only_route import PrimaryMinuteJob
+            witness=None
+            if type(job) is PrimaryMinuteJob:
+                from typed_terminal_receipt import received_terminal
+                witness=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
             self.finish(tag,witness if witness is not None else (sent,received,x['rows']))
             return
         # A rejected result with a witnessed request may use independently

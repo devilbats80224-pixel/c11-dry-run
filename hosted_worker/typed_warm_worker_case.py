@@ -16,7 +16,7 @@ from multidict import CIMultiDict
 from freqtrade.persistence import Trade
 
 from causal_bars import ClosedBar, FIVE, MINUTE, QUARTER
-from entry_verdict_receipt import ACTIVE, PRIMARY_REASONS
+from entry_verdict_receipt import ACTIVE
 from native_entry_owner import exact_frame_end
 import shared_history_child
 
@@ -234,7 +234,9 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
     assert len(actual)==1 and (pair,end) in run.warm.claimed, 'C11_TYPED_WARM_ROWS_DO_NOT_REACH_NATIVE_CALLBACK'
     assert len(strategy_reads)==1 and strategy_reads[0][1][-15:]==tuple(range(start,end,MINUTE)) and (
         strategy_reads[0][2]==float(raw[-1][4])), 'C11_TYPED_WARM_ACTUAL_STRATEGY_READ_NOT_EXACT_MINUTES'
-    assert len(verdicts)==1 and verdicts[0] in PRIMARY_REASONS, 'C11_TYPED_WARM_VERDICT_NOT_RETAINED'
+    assert len(verdicts)==1 and verdicts[0] in {
+        'NO_PRIMARY_SIGNAL','NW15_NO_PRIMARY','RPD5_NOT_LONG_NONNEGATIVE',
+        'CLOSED5_REJECTED_BREAK','PRIMARY_SIGNAL_ONLY'}, 'C11_TYPED_WARM_VERDICT_NOT_RETAINED'
     print('C11_TYPED_WARM_ORIGINAL_REASON',verdicts[0],flush=True)
     assert not Trade.get_trades().all(), 'C11_TYPED_WARM_UNEXPECTED_ORDER'
     print('C11_PACKAGED_TYPED_TERMINAL_ORIGINAL_WARM_CALLBACK_ONCE',flush=True)

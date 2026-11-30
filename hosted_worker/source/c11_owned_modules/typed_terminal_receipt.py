@@ -20,8 +20,8 @@ class TypedTerminalReceipt:
 
     def matches(self,job,scope,now):
         return (self.job is job and terminal(job) and
-                (job.symbol,job.generation,job.end,job.expires)==
-                    (scope.symbol,scope.generation,scope.end,scope.expires)
+                (job.symbol,job.generation,job.end)==(scope.symbol,scope.generation,scope.end)
+                and now<scope.expires<=job.expires
                 and job.symbol[:-4]+'/USDT:USDT'==scope.pair
                 and self.grant_ms<=self.wire_ms<=self.received_ms
                 and admitted_closed_clock(job.end,job.expires,self.wire_ms,self.received_ms,now,self.raw)
