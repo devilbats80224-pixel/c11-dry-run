@@ -10,6 +10,7 @@ from datetime import date, timedelta
 SYMBOLS = ('AKEUSDT', 'GWEIUSDT', 'LAUSDT', 'POWRUSDT', 'QUSDT', 'REDUSDT', 'RSRUSDT')
 DAYS = ('2026-10-30', '2026-10-31', '2026-11-01')
 GWEI_WARM = tuple((date(2026, 10, 2) + timedelta(days=i)).isoformat() for i in range(28))
+LA_EXTRA_WARM = ('2026-10-28', '2026-10-29')
 GWEI_OI = tuple(date(2026, 10, i).isoformat() for i in range(25, 30))
 SOURCE = 'https://data.binance.vision/data/futures/um/daily'
 
@@ -48,6 +49,8 @@ def main():
         pending += [workers.submit(download, root, 'QUSDT', day, '1m') for day in GWEI_WARM]
         pending += [workers.submit(download, root, 'QUSDT', day, channel)
                     for day in DAYS[1:] for channel in ('5m', '15m', '1h')]
+        pending += [workers.submit(download, root, 'LAUSDT', day, '1m') for day in LA_EXTRA_WARM]
+        pending += [workers.submit(download, root, 'LAUSDT', '2026-11-01', '5m')]
         for f in pending:
             f.result()
 
