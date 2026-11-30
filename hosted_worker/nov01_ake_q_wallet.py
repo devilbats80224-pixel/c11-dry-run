@@ -35,6 +35,7 @@ def bind_closed(store, label, width, start, stop):
 
 
 def after_ake_exit(bot, store, ake_trade_id):
+    from freqtrade.exchange import Exchange
     from freqtrade.persistence import Order, Trade
 
     old = Trade.session.get(Trade, ake_trade_id)
@@ -93,14 +94,18 @@ def after_ake_exit(bot, store, ake_trade_id):
         return [[r.open_ms,str(r.op),str(r.high),str(r.low),str(r.close),
                  str(r.volume),r.received_ms-1,str(r.quote)] for r in hours]
 
-    def book(pair, limit):
+    def book(_exchange, pair, limit):
         assert pair == PAIR and limit == 20
         # Explicit simulated book proxy at the independently discovered close.
         return {'symbol':pair,'timestamp':now,'asks':[[incoming.close,1000000.]],
                 'bids':[[incoming.close-.00001,100.]]}
 
     ex._api.fapiPublicGetKlines = hour_query
-    ex.fetch_l2_order_book = book
+    # The AKE sell fixture overrides the method on this instance. Remove it;
+    # the Q buy must go through the native C11 wrapper to capture observed ask.
+    # Supply the isolated market feed only at the upstream transport boundary.
+    assert 'fetch_l2_order_book' in vars(ex)
+    del ex.fetch_l2_order_book
     clock = datetime.fromtimestamp(now/1000,timezone.utc)
     trace = {'pair':PAIR,'end':EXPECTED,'reason':None,'attempted':False}
     token = ADMISSION.set(trace)
@@ -109,7 +114,8 @@ def after_ake_exit(bot, store, ake_trade_id):
              patch('time.monotonic_ns',return_value=1), \
              patch('freqtrade.freqtradebot.datetime',wraps=datetime) as ft_clock, \
              patch('freqtrade.exchange.exchange.dt_now',return_value=clock), \
-             patch('freqtrade.persistence.trade_model.dt_ts',return_value=now):
+             patch('freqtrade.persistence.trade_model.dt_ts',return_value=now), \
+             patch.object(Exchange,'fetch_l2_order_book',book):
             ft_clock.now.return_value = clock
             called = bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag='c11_supplement')
     finally:
@@ -120,7 +126,9 @@ def after_ake_exit(bot, store, ake_trade_id):
     assert opened.pair == PAIR and order.status == 'closed'
     actual = (opened.amount, opened.stake_amount, opened.open_rate, opened.leverage)
     assert actual == (48968.,309.183952,.03157,5.), ('C11_AKE_Q_NATIVE_Q_SIZING_DIVERGENCE',actual)
-    assert bot.entry_journal.paper_buy_receipt(PAIR,EXPECTED,order.order_id) is not None
+    receipt = bot.entry_journal.paper_buy_receipt(PAIR,EXPECTED,order.order_id)
+    assert receipt is not None, 'C11_AKE_Q_NATIVE_Q_PRECOMMIT_RECEIPT_MISSING'
+    assert receipt[:3] == (.03157,.03157,.03157), ('C11_AKE_Q_NATIVE_Q_PRICE_RECEIPT_DIVERGENCE',receipt)
     assert Order.session.query(Order).count() == 3
     assert bot.slots.active.get(SYM) == (1,EXPECTED), 'C11_AKE_Q_NATIVE_SLOT_DIVERGENCE'
     print('C11_AKE_Q_SAME_NATIVE_WALLET_Q_FILLED_PERSISTED', EXPECTED, actual, flush=True)
