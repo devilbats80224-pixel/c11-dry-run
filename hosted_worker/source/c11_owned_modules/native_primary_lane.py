@@ -57,6 +57,10 @@ class NativePrimaryLane:
     def phase(self):
         return self.phase_hold() is None
 
+    def terminal_history_handoff(self,f,s,now):
+        allowed=getattr(self.owner.run,'unwired_terminal_history_current',None)
+        return callable(allowed) and allowed(f,s,now)
+
     def current(self,f,s,now):
         o=self.owner
         # A data-only page shares actual native quota with original wire.
@@ -66,14 +70,21 @@ class NativePrimaryLane:
                 and not any((job.symbol,job.end)==(s.symbol,s.end)
                             for job,_,_ in o.run.queue.inflight.values())
                 and o.tap.current(f) and o.run.plan.current(s,now)
-                and (s.generation,s.end,s.pair) not in o.run.plan.last)
+                and ((s.generation,s.end,s.pair) not in o.run.plan.last
+                     or self.terminal_history_handoff(f,s,now)))
 
     def authority(self,j,witness):
         if type(j) is SweepMinuteJob:
             return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
-        return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
-                and self.current(f,s,self.owner.run.wall()))
+        at=self.owner.run.wall()
+        borrowed=(s.generation,s.end,s.pair) in self.owner.run.plan.last
+        return (j.valid(at) and j.symbol==f.symbol and f.generation==j.generation
+                and (not borrowed or (getattr(witness,'terminal_handoff',False) is True
+                                      and (j.symbol,j.generation,j.end,j.expires)==
+                                          (s.symbol,s.generation,s.end,s.expires)
+                                      and (j.start,j.stop)==(s.end-QUARTER,s.end)))
+                and self.current(f,s,at))
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
@@ -140,13 +151,19 @@ class NativePrimaryLane:
                     missing={t for t in missing if t>=end-QUARTER}
                 for start,stop in (*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol)):
                     missing.difference_update(range(start,stop,QUARTER))
+                terminal_handoff=(s.generation,s.end,s.pair) in o.run.plan.last
+                if terminal_handoff:
+                    if o.run.unwired_terminal_history_admitted(s):
+                        continue
+                    missing.intersection_update((end-QUARTER,))
                 if not missing:continue
                 pages=iter(all_missing_pages(end,missing))
                 # A settled no-signal is not proof of stored 1m coverage.
                 # Restore missing raw minutes without reopening that verdict.
                 # Give decision-bearing candidates the whole tick first.
                 queue=continuity if known=='PRIMARY_NO_SIGNAL' else queued
-                queue.append((SimpleNamespace(symbol=f.symbol,fact=f,scope=s,rpd_refill=rpd_refill,projection_only=projection_only),pages))
+                queue.append((SimpleNamespace(symbol=f.symbol,fact=f,scope=s,rpd_refill=rpd_refill,
+                                projection_only=projection_only,terminal_handoff=terminal_handoff),pages))
             except (Refused,ValueError):
                 self.gate('PREPARATION_REFUSED',f)
                 continue
@@ -171,6 +188,8 @@ class NativePrimaryLane:
             self.audit(j,'PAGE_PLANNED')
             if self.pending.offer(j,f):
                 self.last=f.symbol
+                if f.terminal_handoff:
+                    self.owner.run.note_unwired_terminal_history_admitted(s)
             # A held page stays missing. Its siblings still get this round;
             # next owner tick replans only missing quarters not already in flight.
             queued.append((f,pages))

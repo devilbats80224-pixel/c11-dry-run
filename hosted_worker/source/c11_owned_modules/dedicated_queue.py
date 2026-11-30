@@ -31,6 +31,7 @@ class WorkerOwnedPublicQueue:
         self._completion_boxes={}
         self.closed=False
         self.last_submit_status=None
+        self.last_direct_reason=None
 
     def _check(self):
         if get_ident()!=self.thread:raise RuntimeError('ORIGINAL_WORKER_OWNER_QUEUE')
@@ -67,6 +68,7 @@ class WorkerOwnedPublicQueue:
     def submit(self,j):
         self._check()
         self.last_submit_status='submit_shape'
+        self.last_direct_reason=None
         if self.closed or type(j) is not Job:return False
         if j.tf not in ('1m','5m','15m') or type(j.weight) is not int or j.weight not in (1,2):return False
         self.last_submit_status='submit_capacity'
@@ -80,6 +82,7 @@ class WorkerOwnedPublicQueue:
         token=self.limiter.try_reserve(j)
         if token is None:
             self.last_submit_status=getattr(self.limiter,'last_reserve_status',None) or 'submit_rate'
+            self.last_direct_reason=getattr(self.limiter,'last_direct_reason',None)
             return False
         def claim_before_wire():
             # All callbacks here are transport-thread-safe publications in an
