@@ -366,3 +366,48 @@ assert ('history',None) in phase
 scheduler.stop_and_join()
 assert ('oi-close',None) in phase, ('C11_PUBLIC_OI_NOT_CLOSED_WITH_NATIVE_OWNER',phase)
 print('C11_ORIGINAL_OI_NATIVE_OWNER_HOOK_PASS')
+
+# Verify the composition builder can construct the genuine wire/store lane
+# with the same metering object and with the incumbent protection fence.
+import public_oi_cycle
+builder=getattr(public_oi_cycle,'make_public_oi_acquisition',None)
+assert callable(builder), 'C11_PUBLIC_OI_COMPILED_TRANSPORT_BINDING_MISSING'
+protection=[True]
+sent=[]
+observed=[E+20]
+budget=SharedNativeBudget(lambda:observed[0])
+lease=SimpleNamespace(symbol=symbol,pair='LYN/USDT:USDT',expires_ns=600000)
+def bound_send(request,**kwargs):
+    assert not protection[0] and len(budget.oi_5m)==len(sent)+1
+    from urllib.parse import parse_qs,urlsplit
+    qs=parse_qs(urlsplit(request.url).query)
+    assert kwargs['verify'] and not request.headers.get('Authorization')
+    stamp=int(qs['endTime'][0])
+    sent.append(stamp)
+    reply=Response()
+    reply.status_code=200
+    reply.url=request.url
+    reply._content=json.dumps([dict(symbol=symbol,timestamp=stamp,sumOpenInterestValue='100')]).encode()
+    reply._content_consumed=True
+    return reply
+
+with tempfile.TemporaryDirectory() as tmp:
+    writer=store_type(Path(tmp)/'owner-wire.sqlite')
+    bound=builder(store=writer,wall=lambda:observed[0],monotonic=lambda:1000,budget=budget,
+                  authorized=lambda row:row is lease,protection_due=lambda:protection[0],send=bound_send)
+    try:
+        tasks=bound.cycle((lease,))
+        for task in tasks: task.result(timeout=4)
+        assert not sent and not budget.oi_5m, 'C11_PUBLIC_OI_WIRE_BYPASSED_NATIVE_PROTECTION'
+        bound.cycle(())
+        protection[0]=False
+        tasks=bound.cycle((lease,))
+        for task in tasks: task.result(timeout=4)
+        assert sorted(sent)==[anchor,p] and len(budget.oi_5m)==2
+        assert writer.usd_oi_as_of(symbol,anchor,p,observed[0])==()
+        bound.cycle(())
+        assert len(writer.usd_oi_as_of(symbol,anchor,p,observed[0]))==2, 'C11_PUBLIC_OI_OWNER_STORE_NOT_UPDATED'
+    finally:
+        bound.close()
+        writer.db.close()
+print('C11_ORIGINAL_OI_COMPILED_TRANSPORT_BINDING_PASS')
