@@ -222,8 +222,8 @@ def old_listing_with_blank_state_uses_recent_required_rows():
                                               gap,gap+QUARTER,'2'*32)
             assert not ordinary.valid(WALL)
             # Exercise stock owner dispatch and atomic completion on the
-            # same native SQLite image. Only public wire and OI inputs are
-            # simulated; the history policy and minute projection are real.
+            # same native SQLite image. The wire reply and original indicator
+            # result are fixtures; the two native stores are real.
             from native_primary_lane import NativePrimaryLane
             from closed_minute_basis import project_closed_minutes
             with reopened.db:
@@ -247,7 +247,16 @@ def old_listing_with_blank_state_uses_recent_required_rows():
                     r=[hole,'100','101','99','100','10',hole+MINUTE-1,'1000',1,'0','0','0']
                     return self.job,(WALL-1,WALL,[r])
                 def close(self):pass
-            fake_bot=N(config={'dry_run':True})
+            from observer_store import ObserverStore
+            from closed_oi_value import DAY
+            import json
+            oi=ObserverStore(':memory:')
+            points={END-FIVE:'121',END-FIVE-DAY:'100',
+                    END-2*FIVE:'110',END-2*FIVE-DAY:'100'}
+            blob=json.dumps([dict(symbol=SYMBOL,timestamp=t,sumOpenInterestValue=v)
+                             for t,v in points.items()]).encode()
+            assert oi.record_usd_oi(SYMBOL,min(points),max(points),WALL-2,WALL-1,blob)
+            fake_bot=N(config={'dry_run':True},position_observer=N(store=oi))
             q=N(protection_due=lambda:False,inflight={})
             w=N(store=reopened,run=N(wall=lambda:WALL,closed=False,queue=q),
                 worker=N(freqtrade=fake_bot),tap=N(current=lambda fact:fact is f and live[0]),
@@ -257,9 +266,7 @@ def old_listing_with_blank_state_uses_recent_required_rows():
                 def planner(*args):
                     assert args[1:6]==(SYMBOL,listing,proof,END,WALL)
                     return None if project_closed_minutes(reopened,SYMBOL,QUARTER,gap,gap+QUARTER,WALL) else (gap,gap+QUARTER)
-                fake_tape=N(episode=lambda at:at)
-                with patch('oi_deficit.read_owned_oi_tape',return_value=(fake_tape,())), patch.object(
-                        routes,'sweep_quarter_deficit',side_effect=planner):
+                with patch.object(routes,'sweep_quarter_deficit',side_effect=planner):
                     owner_lane.tick_sweep_history((f,),lambda:True)
                     assert not wire
                     live[0]=True
@@ -276,6 +283,7 @@ def old_listing_with_blank_state_uses_recent_required_rows():
                     assert len(wire)==1
             finally:
                 owner_lane.close()
+                oi.db.close()
             print('C11_SWEEP_NATIVE_DATA_ONLY_EXACT_MINUTE_PERSISTED_AND_REPROJECTED')
         finally:
             reopened.db.close()

@@ -192,7 +192,14 @@ class NativePrimaryLane:
         if not self.phase():return
         from live_signal_evidence import sweep_quarter_deficit
         from oi_deficit import read_owned_oi_tape
+        from observer_store import ObserverStore
         o=self.owner;now=o.run.wall();end=now//QUARTER*QUARTER
+        # OI and candles belong to different original native databases.
+        # An observer-less replay has no OI evidence and cannot grant data work.
+        observer=getattr(o.worker.freqtrade,'position_observer',None)
+        oi_store=getattr(observer,'store',None)
+        if type(oi_store) is not ObserverStore:
+            return
         if self.sweep_marker!=end:
             self.sweep_hints.clear()
             self.sweep_marker=end
@@ -216,7 +223,7 @@ class NativePrimaryLane:
                         cached=None
                 else:cached=None
                 if cached is None:
-                    tape,missing=read_owned_oi_tape(o.store,f.symbol,end,now)
+                    tape,missing=read_owned_oi_tape(oi_store,f.symbol,end,now)
                     onset=tape.episode(end) if not missing else None
                     if onset is None:continue
                     first=((onset+QUARTER-1)//QUARTER)*QUARTER
