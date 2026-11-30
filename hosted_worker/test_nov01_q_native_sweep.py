@@ -31,7 +31,8 @@ def load(channel, day):
     return f.read_bytes(), checksum
 
 
-def main():
+def derive(store=None):
+    own_store = store is None
     rows = []
     for day in DAYS:
         blob, pin = load('1m', day)
@@ -41,7 +42,8 @@ def main():
     assert all(a.open_ms + MINUTE == b.open_ms for a, b in zip(rows, rows[1:]))
     assert rows[-1].received_ms == EXPECTED
     values = {t: v for day in OI_DAYS for t, v in oi_day(*load('metrics', day), SYM, day)}
-    store, oi = CausalBars(':memory:'), ObserverStore(':memory:')
+    store = CausalBars(':memory:') if own_store else store
+    oi = ObserverStore(':memory:')
     AtrErCheckpoint(store)
     now = [CROSS]
     candidate = N(symbol=SYM)
@@ -59,6 +61,7 @@ def main():
     route = RuntimeRouteEvidence(None)
     try:
         cursor, sourced, found = 0, set(), []
+        incoming = None
         for end in range(CROSS-FIVE, EXPECTED+FIVE, FIVE):
             now[0] = end + 1000
             beginning = cursor
@@ -90,14 +93,17 @@ def main():
                 offer = sweep_offer(basis)
             if offer is not None:
                 found.append((end, offer.episode_start, offer.close))
+                incoming = offer
             print('C11_NOV01_Q_NATIVE_SWEEP_CLOCK', end, bool(basis), bool(offer), flush=True)
         assert found == [(EXPECTED, CROSS, .03157)], ('C11_NOV01_Q_NATIVE_SWEEP_DIVERGENCE', found)
         print('C11_NOV01_Q_NATIVE_SWEEP_OFFER_FROM_OFFICIAL_INPUTS', found[0], flush=True)
+        return incoming
     finally:
         lane.close()
         oi.db.close()
-        store.db.close()
+        if own_store:
+            store.db.close()
 
 
 if __name__ == '__main__':
-    main()
+    derive()
