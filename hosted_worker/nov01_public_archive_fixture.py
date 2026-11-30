@@ -5,10 +5,12 @@ from subprocess import run
 import sys
 
 from historical_public_inputs import DAY, FIVE, kline_day, oi_day
-from datetime import date
+from datetime import date, timedelta
 
 SYMBOLS = ('AKEUSDT', 'GWEIUSDT', 'LAUSDT', 'POWRUSDT', 'QUSDT', 'REDUSDT', 'RSRUSDT')
 DAYS = ('2026-10-30', '2026-10-31', '2026-11-01')
+GWEI_WARM = tuple((date(2026, 10, 2) + timedelta(days=i)).isoformat() for i in range(28))
+GWEI_OI = tuple(date(2026, 10, i).isoformat() for i in range(25, 30))
 SOURCE = 'https://data.binance.vision/data/futures/um/daily'
 
 
@@ -41,6 +43,8 @@ def main():
     with ThreadPoolExecutor(max_workers=8) as workers:
         pending = [workers.submit(download, root, symbol, day, channel)
                    for symbol in SYMBOLS for day in DAYS for channel in ('1m', 'metrics')]
+        pending += [workers.submit(download, root, 'GWEIUSDT', day, '1m') for day in GWEI_WARM]
+        pending += [workers.submit(download, root, 'GWEIUSDT', day, 'metrics') for day in GWEI_OI]
         for f in pending:
             f.result()
 

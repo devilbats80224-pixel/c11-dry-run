@@ -178,7 +178,9 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
             set -- --mount "type=bind,src=$out/c11-history-public,dst=/c11-history-public,readonly" \
                 --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/ake-input-tools/historical_public_inputs.py,readonly" \
                 --mount "type=bind,src=$d/ake_native_archive_tape.py,dst=/ake-input-tools/ake_native_archive_tape.py,readonly" \
-                --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly"
+                --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly" \
+                --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
+                --mount "type=bind,src=$d/nov01_gwei_warm_peer.py,dst=/ake-input-tools/nov01_gwei_warm_peer.py,readonly"
             ;;
           test_nov01_native_ingress.py|test_nov01_native_peer.py)
             set -- --mount "type=bind,src=$d/nov01_native_ingress.py,dst=/nov01-input-tools/nov01_native_ingress.py,readonly" \
