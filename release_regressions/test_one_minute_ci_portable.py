@@ -280,3 +280,11 @@ class HistoricalComparatorChecks(unittest.TestCase):
     def test_exact_candidate_pin_and_first_historical_difference(self):
         from test_historical_trace import exercise
         exercise()
+
+
+class HistoricalPaperReferenceChecks(unittest.TestCase):
+    def test_two_reference_windows_match_the_approved_pure_simulation_pins(self):
+        from check_archived_paper_fills import PINS, verify
+        for case in PINS:
+            with self.subTest(case=case):
+                self.assertGreater(verify(case),0)
