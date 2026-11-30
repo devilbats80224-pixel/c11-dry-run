@@ -1,0 +1,49 @@
+"""Prepare first-day and bounded prewarm official archives on the hosted runner."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from subprocess import run
+import sys
+
+from historical_public_inputs import DAY, FIVE, kline_day, oi_day
+from datetime import date
+
+SYMBOLS = ('AKEUSDT', 'GWEIUSDT', 'LAUSDT', 'POWRUSDT', 'QUSDT', 'REDUSDT', 'RSRUSDT')
+DAYS = ('2026-10-30', '2026-10-31', '2026-11-01')
+SOURCE = 'https://data.binance.vision/data/futures/um/daily'
+
+
+def download(root, symbol, day, channel):
+    name = f'{symbol}-{channel}-{day}.zip'
+    suffix = f'metrics/{symbol}' if channel == 'metrics' else f'klines/{symbol}/1m'
+    path = root / name
+    for ext in ('', '.CHECKSUM'):
+        run(['curl', '-fsSL', '--retry', '2', '--max-time', '30',
+             '-o', str(path) + ext, f'{SOURCE}/{suffix}/{name}{ext}'], check=True)
+    pin, announced = Path(str(path) + '.CHECKSUM').read_text().split()
+    if announced.lstrip('*') != name or len(pin) != 64:
+        raise ValueError(f'C11_NOV01_ARCHIVE_CHECKSUM_FORMAT {name}')
+    raw = path.read_bytes()
+    stamp = date.fromisoformat(day)
+    if channel == 'metrics':
+        ticks = list(oi_day(raw, pin, symbol, stamp))
+        expected = DAY // FIVE
+    else:
+        ticks = list(kline_day(raw, pin, symbol, '1m', stamp))
+        expected = DAY // 60_000
+    if len(ticks) != expected:
+        raise ValueError(f'C11_NOV01_ARCHIVE_INCOMPLETE {name} {len(ticks)} {expected}')
+    print(f'C11_NOV01_ARCHIVE_VERIFIED {name} {pin} rows={len(ticks)}', flush=True)
+
+
+def main():
+    root = Path(sys.argv[1])
+    root.mkdir(mode=0o755)
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        pending = [workers.submit(download, root, symbol, day, channel)
+                   for symbol in SYMBOLS for day in DAYS for channel in ('1m', 'metrics')]
+        for f in pending:
+            f.result()
+
+
+if __name__ == '__main__':
+    main()
