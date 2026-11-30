@@ -127,3 +127,5 @@ def enter_red(bot,store,ready):
     assert (audit['slot'],audit['group'],audit['origin'],audit['actual_quantity_accepted'])==(
         0,'TAGGED_QUOTE_EXPANSION',TAG,True), ('C11_RED_ORIGINAL_SLOT_POLICY_DRIFT',audit)
     assert not bot.slots.slots.tags
+    from nov01_rsr_native_exit import continue_rsr_exit
+    continue_rsr_exit(bot,store)
