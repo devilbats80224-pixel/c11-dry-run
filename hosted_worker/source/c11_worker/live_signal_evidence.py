@@ -15,6 +15,7 @@ from archive_ewo import State
 from archive_zero import calculate as zero
 from archive_weak import archived_weak
 from observer_rpc import now_ms
+from oi_deficit import read_owned_oi_tape
 
 
 def array_clock(rows,width):
@@ -102,8 +103,12 @@ class RuntimeRouteEvidence:
             return None
         market=bot.exchange.markets[pair]
         symbol=market['id']
-        start=self.observer.episode(symbol,end)
-        if start is None or self.observer.span(symbol,start,end) is None:
+        candidate=bot.feed.candidate(pair)
+        if candidate is None or candidate.symbol!=symbol or not bot.observed_ranked(candidate):
+            return None
+        tape,missing=read_owned_oi_tape(bot.position_observer.store,symbol,end,as_of)
+        start=tape.episode(end) if not missing else None
+        if start is None:
             return None
         # All prices and their receipts must already be in the native store.
         # Matching slices may not be downloaded now to backfill absence at E.
@@ -142,10 +147,10 @@ class RuntimeRouteEvidence:
         _,_,sweep,*_=found[0]
         points={}
         for t in (start,sweep,end):
-            point=self.observer.point(symbol,t)
-            if point is None or point[2]<Decimal('.20'):
+            ratio=tape.ratio(t)
+            if ratio is None or ratio<Decimal('.20'):
                 return None
-            points[t]=point[2]*100
+            points[t]=ratio*100
         ten=tuple((r.open_ms+MINUTE,r.high,r.low,r.close) for r in r1[-10:])
         needed=store.range(symbol,FIVE,last15-6*FIVE,last15,as_of)
         quote=None
