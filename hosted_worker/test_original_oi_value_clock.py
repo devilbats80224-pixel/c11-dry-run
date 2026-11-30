@@ -213,3 +213,18 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         writer.db.close()
 print('C11_ORIGINAL_OI_PUBLIC_RECEIPT_ACQUISITION_PASS')
+
+# Plan the missing USD OI timestamps per symbol; no fill-budget conditions
+# enter this pure planner and future observations do not satisfy past reads.
+assert importlib.util.find_spec('oi_deficit') is not None, 'C11_ORIGINAL_OI_DYNAMIC_DEFICIT_PLANNER_MISSING'
+from oi_deficit import missing_oi_at
+spot=E-FIVE
+base=spot-DAY
+assert missing_oi_at(symbol,E,E,[])==(base,spot)
+assert missing_oi_at(symbol,E,E,[OiFact(symbol,base,E,'100'),OiFact(symbol,spot,E+1,'120')])==(spot,)
+assert missing_oi_at(symbol,E,E,[OiFact(symbol,base,E,'100'),OiFact(symbol,spot,E,'119')])==()
+assert missing_oi_at(symbol,E,E,[OiFact(symbol,base,E,'100'),OiFact(symbol,spot,E,'120')])==(base-FIVE,spot-FIVE)
+prior=[OiFact(symbol,base-FIVE,E,'100'),OiFact(symbol,spot-FIVE,E,'80')]
+assert missing_oi_at(symbol,E,E,[OiFact(symbol,base,E,'100'),OiFact(symbol,spot,E,'120'),*prior])==()
+assert missing_oi_at('BTCUSDT',E,E,[OiFact(symbol,base,E,'100')])==(base,spot)
+print('C11_ORIGINAL_OI_DYNAMIC_DEFICIT_PLANNER_PASS')
