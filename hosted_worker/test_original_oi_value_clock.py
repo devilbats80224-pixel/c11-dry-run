@@ -336,3 +336,34 @@ acquisition.cycle(())
 acquisition.close()
 assert steps==['drain','drain','close'], 'C11_ORIGINAL_OI_RECEIPT_DRAIN_REQUIRES_LIVE_ROSTER'
 print('C11_ORIGINAL_OI_RANKED_LEASE_CYCLE_PASS')
+
+# Exercise the actual installed scheduler methods, not a fake cycle call.
+# Candle warmup can hold the ordinary entry plan without suppressing OI
+# acquisition, and a sibling history lane still runs before shutdown.
+from unified_owner import UnifiedScheduler
+from public_oi_cycle import PublicOiAcquisition
+scheduler=object.__new__(UnifiedScheduler)
+phase=[]
+roster=tuple(current.values())
+bot=SimpleNamespace(feed=SimpleNamespace(latest_owner_observation=roster))
+scheduler.worker=SimpleNamespace(freqtrade=bot)
+scheduler._offer_after_protection=lambda b:phase.append(('strategy-lane',b)) or 'HOLD'
+scheduler.isolated_history=SimpleNamespace(after_protection=lambda _:phase.append(('history',None)),
+                                           close=lambda:phase.append(('history-close',None)))
+scheduler.public_oi=SimpleNamespace(cycle=lambda rows:phase.append(('oi',tuple(rows))),
+                                     close=lambda:phase.append(('oi-close',None)))
+scheduler.queue=SimpleNamespace(stop_and_join=lambda:phase.append(('queue-close',None)))
+scheduler._owner=lambda:None
+scheduler.pending_roster={}
+scheduler.covers={}
+scheduler.tickets={}
+scheduler.verified=set()
+scheduler.retired=set()
+scheduler.reconfirm=None
+assert scheduler.offer_after_protection(bot)=='HOLD'
+assert ('oi',roster) in phase, ('C11_PUBLIC_OI_NOT_BOUND_TO_NATIVE_OWNER_CYCLE', phase)
+assert phase.index(('oi',roster))>phase.index(('strategy-lane',bot))
+assert ('history',None) in phase
+scheduler.stop_and_join()
+assert ('oi-close',None) in phase, ('C11_PUBLIC_OI_NOT_CLOSED_WITH_NATIVE_OWNER',phase)
+print('C11_ORIGINAL_OI_NATIVE_OWNER_HOOK_PASS')
