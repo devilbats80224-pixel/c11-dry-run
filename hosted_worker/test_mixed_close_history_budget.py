@@ -39,9 +39,7 @@ def assert_reason(reason, meter):
 
 
 def main():
-    assert_reason("HISTORY_BUDGET_REQUEST_COUNT", make_meter((96, 96)))
-    assert_reason("HISTORY_BUDGET_WEIGHT_COUNT", make_meter((73, 143)))
-    assert_reason("HISTORY_BUDGET_IP_RESERVE", make_meter((24, 24), used=1175))
+    assert_reason("HISTORY_BUDGET_IP_RESERVE", make_meter(used=2399))
     paused = make_meter()
     paused.optional_wire_fault(429, 60000)
     assert_reason("HISTORY_BUDGET_PAUSED", paused)
@@ -58,17 +56,17 @@ def main():
         else:
             assert meter.claim_history_send(token, job)
             counts["SENT"] += 1
-    assert counts == {"SENT": 37, "HISTORY_BUDGET_WEIGHT_COUNT": 19}, counts
-    assert meter.costs == (65, 144)
+    assert counts == {"SENT": 56}, counts
+    assert meter.costs == (84, 182)
     assert meter.last_reserve_status is None
 
-    meter = make_meter((70, 141))
+    meter = make_meter((70, 141),used=2397)
     ticket = page(57)
     token = meter.try_reserve_history(ticket)
     assert token is not None
     meter.account_incumbent_before_wire(2)
     assert not meter.claim_history_send(token, ticket)
-    assert meter.last_history_hold == "HISTORY_BUDGET_WEIGHT_COUNT"
+    assert meter.last_history_hold == "HISTORY_BUDGET_IP_RESERVE"
     assert meter.costs == (71, 143)
     # Seven fully cold candidates (eight exact pages each) sharing the
     # actual IP meter with native requests. Data-only preservation must not
@@ -148,3 +146,76 @@ def original_headroom_not_local_micro_budget():
 
 
 original_headroom_not_local_micro_budget()
+
+
+def wire_receipt_does_not_double_count_or_settle_another_send():
+    from contextvars import Context
+    meter=make_meter(used=2396)
+    a,b=page(9101),page(9102)
+    ta=meter.try_reserve_history(a)
+    tb=meter.try_reserve_history(b)
+    separate=Context()
+    assert separate.run(meter.claim_history_send,ta,a)
+    assert meter.claim_history_send(tb,b)
+    meter.note_authoritative_ip_header(clock,2398,2400,own_receipt=True)
+    assert meter.try_reserve_history(page(9103,1)) is None, 'C11_OTHER_PENDING_NOT_BILLED'
+    separate.run(lambda:meter.note_authoritative_ip_header(clock,2400,2400,own_receipt=True))
+    assert meter.try_reserve_history(page(9104,1)) is None
+    meter=make_meter(used=2396)
+    job=page(9105)
+    token=meter.try_reserve_history(job)
+    assert meter.claim_history_send(token,job)
+    meter.note_authoritative_ip_header(clock,2398,2400,own_receipt=True)
+    nxt=meter.try_reserve_history(page(9106))
+    assert nxt is not None, 'C11_RECEIPTED_SAME_MINUTE_WIRE_DOUBLE_COUNTED'
+    meter.release_if_never_sent(nxt)
+    assert meter.try_reserve_history(page(9106)) is not None
+    assert_reason('HISTORY_BUDGET_PAUSED',deny_418())
+
+
+def deny_418():
+    meter=make_meter()
+    meter.optional_wire_fault(418,0)
+    return meter
+
+
+wire_receipt_does_not_double_count_or_settle_another_send()
+
+
+def exact_original_transport_retains_more_than_96_approved_receipts():
+    from capture import Capture,query_for
+    from urllib.parse import urlencode
+    # Exercise the installed capture wrapper with actual request binding
+    # and a valid unknown-size roster. Only the network response is mocked.
+    authority=Capture(E,lambda:clock,archive_shape=False)
+    session=SimpleNamespace(send=lambda req,**_kw:SimpleNamespace(url=req.url,history=(),status_code=200))
+
+    def source(task,rid):
+        req=SimpleNamespace(method='GET',url='https://fapi.binance.com/fapi/v1/klines?'+urlencode(query_for(task)),
+                            headers={},body=None)
+        assert session.send(req,verify=True).status_code==200
+        rows=[[E-60_000,'1','2','1','2','3',E-1,'4',5,'1','2','0']]
+        return SimpleNamespace(task=task,request_id=rid,requested_ms=clock,received_ms=clock,http=200,rows=rows)
+    endpoint=SimpleNamespace(api=SimpleNamespace(session=session),fetch=source)
+    authority.install(endpoint,lambda:authority)
+    for i in range(1,101):
+        task=SimpleNamespace(tf='1m',symbol=f'SYNTH{i}USDT',end=E,request=clock,deadline=E+60_000,
+                             generation=GENERATION,ticket=i,minute_limit=1)
+        rid=f"{'a'*32}.{E}.{i}"
+        endpoint.fetch(task,rid)
+        assert authority.records[rid]['capture_grade']=='VALIDATED_ROWS'
+    try:
+        endpoint.fetch(task,rid)
+    except ValueError as error:
+        assert 'NON_UNIQUE' in str(error)
+    else:
+        raise AssertionError('C11_DUPLICATE_RECORDED_NATIVE_BODY')
+    assert len(authority.records)==100
+    # Existing signed archived export shape stays bounded and unchanged.
+    archive=Capture(E,lambda:clock)
+    payload=archive.payload([],clock,0)
+    assert payload['declared_call_cap']==96 and payload['declared_weight_cap']==144
+    print('C11_NATIVE_CAPTURE_ACCEPTS_100_UNIQUE_AUTHORIZED_RECEIPTS',flush=True)
+
+
+exact_original_transport_retains_more_than_96_approved_receipts()
