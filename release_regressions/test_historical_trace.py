@@ -73,6 +73,8 @@ def exercise():
     expect('C11_HISTORICAL_DUPLICATE_FINAL_DECISION',
            trace('approved-backtest',event_rows=replay),act(event_rows=replay))
     print('C11_HISTORICAL_COMPARATOR_SYNTHETIC_CONTROLS_PASS')
+    from test_historical_public_inputs import exercise as verify_public_inputs
+    verify_public_inputs()
 
 
 if __name__=='__main__':

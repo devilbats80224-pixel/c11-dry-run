@@ -33,6 +33,22 @@ done
 if [ "$2" = build ]; then
     # Public closed-minute input only; pin before any isolated processing.
     # No exchange access is permitted from the candidate container itself.
+    # First hosted transport proof for the historical inputs, never order outcomes.
+    mkdir -m 755 "$out/c11-history-public"
+    data_root=https://data.binance.vision/data/futures/um/daily
+    for day in 2026-10-31 2026-11-01; do
+        file=AKEUSDT-metrics-$day.zip
+        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/metrics/AKEUSDT/$file"; then
+            echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance metrics; failed archive $file." >&2
+            exit 2
+        fi
+    done
+    file=AKEUSDT-1m-2026-11-01.zip
+    if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
+        echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance closed minutes; failed archive $file." >&2
+        exit 2
+    fi
+    python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
     mkdir -m 755 "$out/lista-public"
     for day in 19 20 21 22 23; do
         file=LISTAUSDT-1m-2026-11-$day.zip
