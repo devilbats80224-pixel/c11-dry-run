@@ -255,7 +255,18 @@ warm() {
       -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_RENEWED_CUSTODY="$custody" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
-        if [ "$terminal_gap" = yes ]; then
+        if [ "$custody" = yes ]; then
+            echo C11_HOSTED_WORKER_CASE_FAILED warm-renewed-custody
+            {
+                echo '### Renewed protected staged-data Worker'
+                echo 'Expected: a genuine old HOLD, fenced raw custody and one native retained decision at the exact fresh close with no extra wire.'
+                printf 'Actual: verified original callback receipt absent.
+'
+                grep -E '^C11_CUSTODY_(STAGE [A-Z_]{4,50}|FAILURE [A-Za-z]{4,30} [0-9]{1,5}( C11_[A-Z0-9_]{4,85}){0,4})$' "$out/warm-runtime.log" | tail -4 || :
+                printf 'Last completed setup: verified artifact, then the stages listed above.
+'
+            } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+        elif [ "$terminal_gap" = yes ]; then
             echo C11_HOSTED_WORKER_CASE_FAILED warm-terminal-gap
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
                 printf '### C11 terminal-minute refresh

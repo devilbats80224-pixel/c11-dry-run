@@ -45,6 +45,9 @@ ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
 divergent_fallback=[]
 custody_case=os.environ.get('C11_WARM_RENEWED_CUSTODY')=='yes'
+def custody_stage(stage):
+    if custody_case:
+        print('C11_CUSTODY_STAGE',stage,flush=True)
 paper_lifecycle_case=os.environ.get('C11_WARM_PAPER_LIFECYCLE_CASE')=='yes'
 allow_native_simulation=[False]
 native_create_order=C11PaperExchange.create_order
@@ -223,6 +226,7 @@ class ReplayPublication:
                                for x in raw['rows']]}
         return {**raw,'nonce':nonce,'status':'FRESH','left_ms':W['expiry']-clock[0]}
 def main(outer):
+    custody_stage('ENTER_WORKER')
     manifest=Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()
     h=sha256(manifest).hexdigest()
     assert h==os.environ['C11_EXACT_FINAL_RUNTIME_SHA']
@@ -264,6 +268,7 @@ def main(outer):
     import startup_status
     o=DockerObserver(ROOT/'docker-observer.sqlite',B)
     f=None
+    custody_stage('VERIFIED_RUNTIME_MANIFEST')
     publication=ReplayPublication()
     b=CaptureBridge(publication,o,B,lambda:f.classification)
     b.send(dict(op='C11_PAPER_BRIDGE_V1',nonce='0'*32));b.receive(2)
@@ -273,6 +278,7 @@ def main(outer):
     got=tuple(x.symbol for x in f.read())
     assert got==(MISSING,'STBLUSDT'),got
     assert f.tracking_pairs()==(UNKNOWN_PAIR,PAIR),f.tracking_pairs()
+    custody_stage('INITIAL_NATIVE_ROSTER_VERIFIED')
     cfg=config_for(1000.0,[UNKNOWN_PAIR,PAIR])
     assert cfg['dry_run'] and not cfg['exchange'].get('key')
     seal=sha256(Path('/opt/c11_owned_modules/compiled_candidate_factory.py').read_bytes()).hexdigest()
@@ -463,6 +469,7 @@ def main(outer):
           pending.start()
       try:
           w=PaperWorker(cfg,policy,f,obs)
+          custody_stage('WORKER_CONSTRUCTED')
       finally:
           if pending is not None:pending.stop()
 
@@ -940,6 +947,7 @@ def main(outer):
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
           elif custody_case and i==2:
+            custody_stage('RENEWED_NATIVE_PROCESS_AND_REDACTOR')
             with production_verdict_pipe():
                 w.freqtrade.process()
                 w.freqtrade.strategy.analyze_pair(PAIR)
@@ -953,6 +961,7 @@ def main(outer):
                 return exact_frame(binding,first)
             with patch.object(WarmReleaseBinding,'frame',old_frame_not_released):
                 w.freqtrade.process()
+            custody_stage('OLD_PROTECTED_CUSTODY_CHECK')
             assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice)
             row=policy.bars.db.execute('SELECT observed FROM native_closed_minute_custody WHERE symbol=? AND boundary=?',
                                       ('STBLUSDT',E)).fetchone()
@@ -996,6 +1005,7 @@ def main(outer):
             if i==0 and custody_case:
                 lane=w.freqtrade.strategy._c11_native_entry_owner
                 first_hold=lane.holds.get(PAIR)
+                custody_stage('NATIVE_FIRST_HOLD_CHECK')
                 assert first_hold is not None and first_hold.end==E, 'C11_CUSTODY_NATIVE_FIRST_HOLD_MISSING'
             elif i==0:
                 # Isolate the later-first-analyzer scenario. The previous
@@ -1016,6 +1026,7 @@ def main(outer):
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
           if i<2: w._sleep(w._throttle_secs)
         if custody_case:
+            custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
             assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
                 'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
             assert sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)==baseline_wires, (
@@ -1442,6 +1453,13 @@ if __name__=='__main__':
           else:
               main(outer)
     except BaseException as e:
+      if custody_case:
+          sites=[x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename==__file__]
+          kinds={'SystemExit','OSError','RuntimeError','AssertionError','AttributeError','OperationalException',
+                 'ValueError','KeyError','TypeError','UnboundLocalError','IndexError','FileNotFoundError','ImportError'}
+          codes=sorted(set(re.findall(r'\bC11_[A-Z0-9_]{4,85}\b',str(e))))
+          print('C11_CUSTODY_FAILURE',type(e).__name__ if type(e).__name__ in kinds else 'OtherFailure',
+                sites[-1] if sites else 0,*codes[:4],flush=True)
       print('EXACT_HOLD',type(e).__name__,str(e)[:180],[(Path(x.filename).name,x.name,x.lineno) for x in traceback.extract_tb(e.__traceback__)][-12:],flush=True)
       raise
     finally:
