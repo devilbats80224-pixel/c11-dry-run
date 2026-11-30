@@ -519,6 +519,11 @@ if __name__=='__main__':
         exercise(mode=mode)
     print('C11_PACKAGED_AKE_APPROVED_FIRST_PROOF_TO_NATIVE_DISPATCH_RECEIPT')
     with TemporaryDirectory() as tmp:
+        # Match the frozen next-open clock/price only when simulated L2 uses
+        # that exact price. Preserve the separate deliberately inferior bid.
+        exercise(mode='complete',native=(tmp+'/ake-original-open.sqlite',.011242,QUANTITY*2))
         exercise(mode='complete',native=(tmp+'/ake-first.sqlite',.011241,QUANTITY*2))
+        print('C11_AKE_NATIVE_EXACT_OPEN_VS_ONE_TICK_BOOK_CONTROL', TERMINAL,
+              .011242, .011241, flush=True)
         exercise(mode='complete',native=(tmp+'/ake-thin.sqlite',.011210,1.))
     print('C11_PACKAGED_AKE_NATIVE_MARKET_SELL_CLOSE_PERSISTED_WITH_THIN_DEPTH_AND_SLIPPAGE')
