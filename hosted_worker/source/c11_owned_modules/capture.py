@@ -59,10 +59,11 @@ def digest(p):
     return hashlib.sha256(json.dumps(p,sort_keys=True,allow_nan=False,separators=(',',':')).encode()).hexdigest()
 
 class Capture:
-    def __init__(self,end,wall):
+    def __init__(self,end,wall,*,archive_shape=True):
         self.end=end; self.wall=wall; self._lock=threading.Lock(); self.records={}; self.authority=[]
+        self.archive_shape=archive_shape
     def snapshot(self,gen,members,at,ratios):
-        if len(self.authority)>=96:raise ValueError('SNAPSHOT_PROOF_LIMIT')
+        if self.archive_shape and len(self.authority)>=96:raise ValueError('SNAPSHOT_PROOF_LIMIT')
         entry=dict(generation=gen,observed_ms=at,members=[
             dict(symbol=m.symbol,rank=m.rank,first_seen_ms=m.available,lease_exclusive_ms=m.expires,
               source_oi_change_decimal=ratios[m.symbol]) for m in members])
@@ -99,7 +100,7 @@ class Capture:
                 r=orig_fetch(task,request_id)
                 record=target.record(r,state.trace)
                 with target._lock:
-                    if len(target.records)>=96 or request_id in target.records:
+                    if request_id in target.records or (target.archive_shape and len(target.records)>=96):
                         raise ValueError('NON_UNIQUE_OR_OVER_BUDGET')
                     target.records[request_id]=record
                 return r
@@ -127,6 +128,7 @@ class Capture:
           capture_grade=status)
         return dict(row,row_sha256=digest(row))
     def payload(self,gaps,first,metrics):
+        if not self.archive_shape:raise ValueError('FROZEN_ARCHIVE_EXPORT_REQUIRES_ARCHIVE_CAPTURE')
         result=dict(schema='c11-public-kline-capture-v1',mode='ACTUAL_ISOLATED_PUBLIC_TRANSPORT_NOT_TRADE',
           end_ms=self.end,deadline_exclusive_ms=self.end+M,declared_call_cap=96,declared_weight_cap=144,
           observed_roster_snapshots=self.authority,unknown_source_intervals=gaps,unobserved_before_first_read=first,

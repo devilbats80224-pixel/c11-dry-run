@@ -66,10 +66,10 @@ def attributed(a,i,ticket=None):
             row[6]==i.end_ms-1 and type(row[4]) is str and close.is_finite() and close>0 and close==a.close)
 
 def add_bound(lim,planned):
-    return (0<=lim.spent_calls+lim.other_reserved_calls+planned<=96 and
-            0<=lim.spent_weight+lim.other_reserved_weight+planned<=144 and
+    return (0<=lim.spent_calls and 0<=lim.other_reserved_calls and planned>=0 and
+            0<=lim.spent_weight and 0<=lim.other_reserved_weight and
             0<=lim.ip_hwm<=lim.ip_limit and
-            lim.ip_hwm+lim.spent_weight+lim.other_reserved_weight+planned+1200<=lim.ip_limit)
+            lim.ip_hwm+lim.spent_weight+lim.other_reserved_weight+planned<=lim.ip_limit)
 class Triad:
     def __init__(self,identity,initial):
         self.i=identity
