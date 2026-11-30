@@ -50,9 +50,10 @@ def rows(channel, days, *, lower=0):
     return tuple(out)
 
 
-def main():
+def derive(store=None,*,execute_isolated=False):
     now = END+1000
-    store = CausalBars(':memory:')
+    owned=store is None
+    store = CausalBars(':memory:') if owned else store
     AtrErCheckpoint(store)
     fact = N(symbol=SYMBOL,pair=PAIR,origin=LISTING,boundary=END)
     owner = N(store=store,check_store=lambda:None,tap=N(current=lambda x:x is fact),
@@ -121,12 +122,16 @@ def main():
         assert (int(output['enter_long'].iloc[-1]),output['enter_tag'].iloc[-1])==(1,'c11_primary'), (
             'C11_NOV01_LA_NATIVE_ENTRY_CALLBACK_DIVERGENCE')
         print('C11_NOV01_LA_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
-        from nov01_la_native_order import isolated_la
-        isolated_la(store,(primary,state.closed(),ratio))
+        result=(primary,state.closed(),ratio)
+        if execute_isolated:
+            from nov01_la_native_order import isolated_la
+            isolated_la(store,result)
+        return result
     finally:
         lane.close()
-        store.db.close()
+        if owned:
+            store.db.close()
 
 
 if __name__=='__main__':
-    main()
+    derive(execute_isolated=True)

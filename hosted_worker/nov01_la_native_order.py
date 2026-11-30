@@ -9,7 +9,7 @@ from causal_bars import ClosedBar,FIVE, HOUR, MINUTE, QUARTER
 from historical_public_inputs import kline_day
 from closed_minute_basis import project_closed_minutes
 from entry_verdict_receipt import ADMISSION
-from __main__ import END, LISTING, PAIR, SYMBOL, RECENT, load
+from test_nov01_la_native_primary import END, LISTING, PAIR, SYMBOL, RECENT, load
 
 # Original normalized metadata receipt d8a6bee4d078554da0aeac67ae608e22e5520adb7adc47a8c665ca9d38c25d1c.
 TIERS=((0,5000,25,.02,0),(5000,10000,20,.025,25),(10000,20000,10,.05,275),
@@ -82,6 +82,7 @@ def enter_la(bot,store,ready,*,isolated=True):
                 'bids':[[.05792,100.]]}
 
     ex._api.fapiPublicGetKlines=hour
+    assert 'fetch_l2_order_book' not in vars(ex), 'C11_LA_ACTIVE_HISTORICAL_EXIT_TRANSPORT_NOT_RELEASED'
     # NW15 returns a close-only projection; the analyzed frame requires
     # the full OHLCV selected under the identical retained-store authority.
     candles=primary[0]
