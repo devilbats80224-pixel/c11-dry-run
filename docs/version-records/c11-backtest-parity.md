@@ -40,3 +40,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 修前 d8036c7 的 hosted ARM64 46360591771 確認 C11_PUBLIC_OI_DEFAULT_INSTALLED_FACTORY_DID_NOT_BIND（原本建立 0 條）。已在正式 compiled factory 接共享的原計量、同 owner 的獨立 observer store、原候選核實與保護狀態；啟動失敗或結束時清掉新取數資源。未更改策略入口或 Mac 正跑版本。
 
 正式工廠修正版 46362264845：小範圍工廠驗收通過，但 30 項原生案例在既有執行環境失敗，第一確認原因為 C11_PUBLIC_OI_ORIGINAL_OBSERVER_STORE_REQUIRED。現役 worker 與 host 讀取端實際從不同模組匯入同名 ObserverStore；修正兩個實作共用同一附加 USD OI schema 與方法，保留各自原有來源和帳本，更新來源封存 SHA。回歸使用真 NativePositionObserver 與臨時帳本，驗可收／查回 OI 且不寫 trade ledger，不放寬既有測試。
+
+90b6666 / hosted 46364136060：資料庫模組缺方法的錯誤不再出現，但原生重啟封裝案例第一段未完成。追到 warm replay 原公開 transport fixture 只認 K 線／exchangeInfo，新增的 USD OI endpoint 沒有離線回應。新增專屬合成 OI 回應與嚴格 URL、範圍和時間斷言；原 K 線長度、請求數及重啟驗收仍照舊。待 hosted 全驗，無現役變更。
