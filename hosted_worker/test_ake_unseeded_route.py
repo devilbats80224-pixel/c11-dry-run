@@ -106,9 +106,68 @@ def explain_sweep(ev, bot, pair, wall):
     return basis,output
 
 
-def discovery():
+def recover_owned_gaps(store, oi, minutes, now, gaps):
+    """Real owner plans, authorizes, persists and replans over two missing pages."""
+    from native_primary_lane import NativePrimaryLane
+    from closed_minute_basis import project_closed_minutes
+    published = N(symbol=SYMBOL,pair=PAIR,generation=11,boundary=EXPECTED,origin=LISTING)
+    exchange = {r.open_ms:r for r in minutes}
+    wire=[]
+    active=[True]
+
+    class Wire:
+        def __init__(self,authorize):
+            self.authorize=authorize
+            self.job=None
+
+        def offer(self,job):
+            assert self.authorize(job), 'C11_AKE_OWNER_OFFER_NOT_AUTHORIZED'
+            assert self.job is None
+            self.job=job
+            wire.append((job.start,job.stop))
+            return True
+
+        def tick(self):
+            if self.job is None:
+                return None
+            j,self.job=self.job,None
+            reply=[]
+            for t in range(j.start,j.stop,MINUTE):
+                row=exchange[t]
+                assert row.received_ms<=now[0], 'C11_AKE_ARCHIVE_REQUEST_SAW_FUTURE'
+                reply.append([t,str(row.op),str(row.high),str(row.low),str(row.close),
+                              str(row.volume),t+MINUTE-1,str(row.quote),1,'0','0','0'])
+            return j,(now[0]-1,now[0],reply)
+
+        def close(self):
+            pass
+    runner=N(wall=lambda:now[0],closed=False,
+             queue=N(protection_due=lambda:False,inflight={}))
+    test_bot=N(config={'dry_run':True},position_observer=N(store=oi))
+    owner=N(store=store,run=runner,worker=N(freqtrade=test_bot),
+            tap=N(current=lambda f:f is published and active[0]),
+            minute_admission=N(cycle_headroom=lambda:True))
+    lane=NativePrimaryLane(owner,Wire)
+    try:
+        assert all(not project_closed_minutes(store,SYMBOL,g,g+QUARTER,now[0]) for g in gaps)
+        for _ in range(3):
+            lane.tick_sweep_history((published,),lambda:True)
+            lane.pending.drain(lane.complete)
+        assert wire==[(g,g+QUARTER) for g in gaps], ('C11_AKE_AUTOFILL_FIRST_DIVERGENCE',
+            'expected disjoint gaps newest then oldest, no redundant history',gaps,'actual requests',wire)
+        assert all(project_closed_minutes(store,SYMBOL,g,g+QUARTER,now[0]) for g in gaps)
+        active[0]=False
+        lane.tick_sweep_history((published,),lambda:True)
+        assert len(wire)==2
+        print('C11_AKE_AUTOMATIC_WARM_GAPS_PERSISTED_AND_STOPPED', 'requests',len(wire),flush=True)
+    finally:
+        lane.close()
+
+
+def discovery(*, recover=False):
     assert TAIPEI_FIRST_NOV < CROSS < BOUNDARY < EXPECTED
     minutes = market_minutes()
+    gaps=(EXPECTED-900*QUARTER,EXPECTED-950*QUARTER) if recover else ()
     raw = {}
     for day,pin in METRICS.items():
         f=ROOT/f'{SYMBOL}-metrics-{day}.zip'
@@ -139,7 +198,8 @@ def discovery():
             start=idx
             while idx<len(minutes) and minutes[idx].received_ms<=e:
                 idx+=1
-            store.record(SYMBOL,MINUTE,tuple(minutes[start:idx]))
+            store.record(SYMBOL,MINUTE,tuple(r for r in minutes[start:idx]
+                if not any(g<=r.open_ms<g+QUARTER for g in gaps)))
             assert not store.range(SYMBOL,MINUTE,e,e+MINUTE,now[0]), 'C11_AKE_FUTURE_MINUTE_VISIBLE'
             for t in (e-FIVE-DAY,e-FIVE):
                 if t not in known:
@@ -165,6 +225,9 @@ def discovery():
             fives=market_window('5m',e-6*FIVE,e,now[0])
             store.record(SYMBOL,FIVE,tuple(ClosedBar(t,t+FIVE,*x) for t,*x in fives))
             with patch('live_signal_evidence.now_ms',return_value=now[0]):
+                if recover and e==EXPECTED:
+                    assert ev.sweep(bot,PAIR,now[0]) is None, 'C11_AKE_AUTOFILL_NEGATIVE_NOT_REPRODUCED'
+                    recover_owned_gaps(store,oi,minutes,now,gaps)
                 basis,information=explain_sweep(ev,bot,PAIR,now[0])
                 proposal=sweep_offer(basis)
             offers.append((e,proposal))
@@ -184,3 +247,4 @@ def discovery():
 
 if __name__=='__main__':
     discovery()
+    discovery(recover=True)
