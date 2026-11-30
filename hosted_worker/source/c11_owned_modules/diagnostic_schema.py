@@ -80,3 +80,5 @@ def accepted_symbol_event(d):
         return (set(d)==DETAIL_FIELDS and identity(d)
                 and member(d['kind'],EXTRA) and bool(d['values']) and triplets(d['values'],EXTRA[d['kind']][0]))
     return False
+
+TRANSITIONS|=frozenset(('WARM_TYPED_EXISTING_TERMINAL_OWNER','WARM_TYPED_EXACT_RECEIPT_AVAILABLE'))

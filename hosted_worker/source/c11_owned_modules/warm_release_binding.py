@@ -55,6 +55,7 @@ class WarmReleaseBinding:
         self.readable={}
         self.late=None
         self.data_scope=None
+        self.data_typed_proof=None
 
     def readiness_at(self,candidate,end,now):
         if get_ident()!=self.owner or type(now) is not int or not end<=now<end+QUARTER:
@@ -240,6 +241,9 @@ class WarmReleaseBinding:
             return 'WARM_REVISIT_SOURCE_LEASE_LOST'
         if sc.adapter.ready.authority(s,now) is not True:
             return 'WARM_REVISIT_CURRENT_AUTHORITY_LOST'
+        data_typed=getattr(self,'data_typed_proof',None)
+        if data_typed is not None and self.data_scope is s and sc.typed_warm_terminal(s,now) is not data_typed:
+            return 'WARM_REVISIT_SOURCE_LEASE_LOST'
         if sc.commit_and_decide.remaining()<=sc.adapter.ready.latency_budget:
             return 'WARM_REVISIT_OWNER_HEADROOM'
         return None
@@ -293,6 +297,7 @@ class WarmReleaseBinding:
         if type(start) is not int or not self.eligible(s,start):
             return False
         self.data_scope=s
+        self.data_typed_proof=None
         self.prepared=None
         armed=False
         try:
@@ -318,6 +323,44 @@ class WarmReleaseBinding:
         finally:
             if not armed:
                 self.data_scope=None
+
+    def prepare_typed(self,first,s):
+        from native_minute_projection import project
+        from typed_terminal_receipt import TypedTerminalReceipt
+        sc=self.sc
+        now=sc.wall()
+        if ((first.pair,first.symbol,first.generation,first.end)!=
+                (s.pair,s.symbol,s.generation,s.end) or s.expires>first.expires
+                or (s.pair,s.end) in self.claimed or (s.pair,s.end) in self.renewal_only
+                or not sc.plan.current(first,now) or not sc.worker.freqtrade.native_paper_exchange()):
+            return False
+        row=sc.typed_warm_terminal(s,now)
+        if type(row) is not TypedTerminalReceipt:
+            return False
+        active=sc.plan.accepted_candidate(s)
+        start=sc.plan.checkpoint_cursor(sc.worker.freqtrade,active,s.end) if active is not None else None
+        if type(start) is not int or not self.eligible(s,start):
+            return False
+        self.data_scope=s
+        self.data_typed_proof=row
+        self.prepared=None
+        armed=False
+        try:
+            prefix=self.prefix[s]
+            # A typed current receipt cannot fill missing approved prior 5m inputs.
+            # Run the same native normalization and atomics as archived custody.
+            if type(prefix) is not tuple or not self._current(s):
+                return False
+            batches=project(s.end,row.raw,row.received_ms,sc.wall(),prefix[0],prefix[1])
+            if batches is None or not self._current(s):
+                return False
+            self.prepared=(first,s,row,batches,False)
+            armed=True
+            return True
+        finally:
+            if not armed:
+                self.data_scope=None
+                self.data_typed_proof=None
 
     def revisit(self,first,pair,end,*,fresh_source=None):
         sc=self.sc
@@ -495,7 +538,9 @@ class WarmReleaseBinding:
                     self._report_hold(s,'WARM_SELECTED_ATR_NOT_READY')
         # The archived incoming receipt and the already-durable old raw
         # rows are distinct. No retained old minute is a new 5m/15m input.
-        proof=('AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED',key,receipt.source_proof,batches,durable)
+        origin_provenance=('AUTHENTIC_TYPED_SHARED_CCXT_MINUTE_DERIVED'
+                           if receipt is self.data_typed_proof else 'AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED')
+        proof=(origin_provenance,key,receipt.source_proof,batches,durable)
         prior=tuple(r for r in self._retained_minutes if r.open_ms<s.end-QUARTER)
         if prior:
             proof=(*proof,('PREEXISTING_UNUSED_MINUTES',prior))

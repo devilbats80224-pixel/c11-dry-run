@@ -196,7 +196,11 @@ class SharedHistoryForwarder:
         elif count!=job.n: reason='ROW_COUNT'
         else:
             self.audit(job,'REPLY_ACCEPTED',**evidence)
-            self.finish(tag,(sent,received,x['rows']));return
+            from typed_terminal_receipt import received_terminal
+            witness=received_terminal(job,token,x,sent,self.wall(),
+                                      getattr(self.budget,'already_sent',lambda _:False))
+            self.finish(tag,witness if witness is not None else (sent,received,x['rows']))
+            return
         # A rejected result with a witnessed request may use independently
         # verified archived data. Budget refusal, stale scope, malformed IPC
         # and rate enforcement are not evidence that the endpoint is short.
