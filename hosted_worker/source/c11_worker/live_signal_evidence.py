@@ -116,16 +116,17 @@ def owned_priority(bot,trade):
     return 'NATIVE_HARD_CHECK_ONLY'
 
 
-def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
-    """Extend a verified retained view until the unchanged port can decide."""
-    if (type(listing) is not int or not 0<listing<proof.open_ms<=end<=as_of
+def _sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
+    """Read until the archived predicates converge or a real hole is encountered."""
+    if (proof is None or type(listing) is not int or not 0<listing<proof.open_ms<=end<=as_of
             or end%QUARTER or store.contract_segment(symbol,listing,as_of)!=proof
             or not required or any(type(E) is not int or E%QUARTER or not listing<E<=end
                                    for E in required)):
-        return (),None
+        return (),None,None
     floor=((listing+QUARTER-1)//QUARTER)*QUARTER
     cursor=end
     known=()
+    deficit=None
     # 260 is the existing storage projection page size, not a strategy
     # horizon. On each earlier page recheck the same archived convergence.
     while cursor>floor:
@@ -141,6 +142,7 @@ def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
                 if not selected:
                     selected=project_closed_minutes(store,symbol,QUARTER,right-QUARTER,right,as_of)
                 if not selected:
+                    deficit=(right-QUARTER,right)
                     stop_at_gap=True
                     break
                 suffix.append(selected[0])
@@ -150,11 +152,21 @@ def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
         known=(*chunk,*known)
         alternate=alternate_events(known,required)
         if alternate is not None:
-            return known,alternate
+            return known,alternate,None
         if stop_at_gap:
             break
         cursor=start
-    return known,None
+    return known,None,deficit
+
+
+def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
+    rows,events,_=_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required)
+    return rows,events
+
+
+def sweep_quarter_deficit(store,symbol,listing,proof,end,as_of,required):
+    """The next missing, closed quarter; not an order or a new warmup cap."""
+    return _sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required)[2]
 
 
 class RuntimeRouteEvidence:
