@@ -1,5 +1,6 @@
 """C11 native paper policy. The archived decisions remain the only order rules."""
 from decimal import Decimal
+import logging
 import math
 import sqlite3
 import time
@@ -10,7 +11,7 @@ from ccxt import BaseError
 from freqtrade.persistence import Trade
 
 from bridge_protocol import Refused, need
-from entry_verdict_receipt import ADMISSION, ORDER_FACT, mark_primary, unavailable_order_fact
+from entry_verdict_receipt import ADMISSION, ORDER_FACT, identity, mark_primary, unavailable_order_fact
 from campaign_journal import CampaignJournal
 from causal_bars import CausalBars, FIVE, HOUR, MINUTE, QUARTER
 from c11_native_rules import EntryFacts, PositionFacts
@@ -20,7 +21,31 @@ from primary_coverage_gate import NativePrimaryHandoff,native_primary_read
 from structure40 import use as structure40
 from runtime_facts import EntryClock, ExitClock, NativeEvidence
 
+_LOG = logging.getLogger(__name__)
+_KNOWN_EVIDENCE_CODES = frozenset((
+    'C11_CLOSED_CANDLE_CHANGED', 'C11_CANDLE_CAUSAL_ROW', 'C11_CANDLE_RANGE_CAP',
+    'C11_PUBLIC_KLINE_SCOPE', 'C11_PUBLIC_KLINE_RESPONSE', 'C11_PUBLIC_KLINE_CLOCK',
+    'C11_PUBLIC_KLINE_ORDER', 'C11_PRIMARY_OWNER_PUBLIC_PENDING',
+))
+
 INPUT_ERRORS = (Refused, BaseError, OSError, ArithmeticError, AssertionError, AttributeError, KeyError, TypeError, ValueError)
+
+
+def evidence_error_category(error):
+    if isinstance(error, sqlite3.Error):
+        return 'SQLITE'
+    if isinstance(error, Refused):
+        code = error.args[0] if len(error.args) == 1 else None
+        return code if type(code) is str and code in _KNOWN_EVIDENCE_CODES else 'VALIDATION'
+    if isinstance(error, (BaseError, OSError)):
+        return 'TRANSPORT'
+    return 'INPUT_SHAPE_OR_COMPUTATION'
+
+
+def log_evidence_error(stage, pair, end, error):
+    key = identity(pair, end, QUARTER)
+    _LOG.warning('%s symbol=%s end_ms=%d category=%s',
+                 stage, key[0] if key else 'UNKNOWN', end, evidence_error_category(error))
 
 
 def market_meta(exchange, pair):
@@ -87,11 +112,13 @@ class StandalonePolicy:
         if late and (type(handoff) is not NativePrimaryHandoff or bot.config.get('dry_run') is not True
                 or not bot.native_paper_exchange()):
             return None
+        stage = 'NATIVE_EVIDENCE_SCOPE_ERROR'
         try:
             expiry=handoff.validated_expiry(pair,candidate,end) if late else end+MINUTE
             if expiry is None:
                 mark_primary('NATIVE_READ_SCOPE_EXPIRED')
                 return None
+            stage = 'NATIVE_EVIDENCE_HANDOFF_ERROR'
             primary,state=native_primary_read(handoff,bot,self,pair,candidate,end,INPUT_ERRORS,readiness)
             if primary is None or state is None:
                 mark_primary('NATIVE_READY_HANDOFF_UNAVAILABLE')
@@ -100,10 +127,17 @@ class StandalonePolicy:
             if now>=expiry or not self.slots.ready:
                 mark_primary('NATIVE_READ_SCOPE_EXPIRED' if now>=expiry else 'NATIVE_JOURNAL_NOT_READY')
                 return None
+            stage = 'NATIVE_EVIDENCE_FEATURE_INPUT_ERROR'
             clock=dict(valid_until_ms=expiry) if late else {}
             features=self.bars.inputs(candidate.symbol,end,now,primary=primary,state=state,**clock)
             if features and not late:
-                self.candles.update_entry_hour(bot,candidate.symbol,end)
+                try:
+                    self.candles.update_entry_hour(bot,candidate.symbol,end)
+                except INPUT_ERRORS+(sqlite3.Error,) as error:
+                    # The prior closed hour is sizing evidence, not a primary
+                    # signal input. entry_facts independently checks it.
+                    log_evidence_error('C11_ENTRY_HOUR_CONTEXT_ERROR', pair, end, error)
+            stage = 'NATIVE_EVIDENCE_SCOPE_ERROR'
             if late and handoff.validated_expiry(pair,candidate,end)!=expiry:
                 mark_primary('NATIVE_READ_SCOPE_EXPIRED')
                 return None
@@ -111,8 +145,9 @@ class StandalonePolicy:
                 return features
             mark_primary('NATIVE_READ_SCOPE_EXPIRED')
             return None
-        except INPUT_ERRORS+(sqlite3.Error,):
-            mark_primary('NATIVE_EVIDENCE_ERROR')
+        except INPUT_ERRORS+(sqlite3.Error,) as error:
+            log_evidence_error(stage, pair, end, error)
+            mark_primary(stage)
             return None
 
     def entry_facts(self, bot, pair, features, *, entry_clock=None):
