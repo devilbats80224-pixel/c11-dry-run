@@ -342,10 +342,10 @@ def apply_native_engine(path, opening, rate, bid, visible_qty, market_reads, now
     return bot, trade, entry_raw['id']
 
 
-def exercise(*, mode, native=None):
+def exercise(*, mode, native=None, continued=None):
     bars = CausalBars(':memory:')
     observer = ObserverStore(':memory:')
-    journal = CampaignJournal(':memory:')
+    journal = continued[0].entry_journal if continued else CampaignJournal(':memory:')
     now = [TERMINAL + 2_000]
     market_reads = []
     called = []
@@ -359,7 +359,37 @@ def exercise(*, mode, native=None):
         market_reads.append(('rate', args, kwargs))
         return terminal_open - .000001
 
-    if native:
+    if continued:
+        from runtime_facts import NativeEvidence
+        bot, trade = continued
+        bid = terminal_open - .000001
+        assert journal is bot.slots
+        (buy,) = trade.orders
+        ref = buy.order_id
+        assert (trade.amount, trade.open_rate, trade.initial_stop_loss) == (QUANTITY,RATE,HARD)
+        Trade.session.remove()
+        # Read the buy back from the same SQLite Trade session before exit.
+        (trade,) = Trade.get_open_trades()
+        assert [order.order_id for order in trade.orders] == [ref] and journal.owns(trade)
+        facts = NativeEvidence(bot.policy, None)
+        assert facts.campaign_entry(trade) == (ENTRY,QUANTITY)
+        assert journal.supplement_episode(trade) == 1793472900000
+        bot.exchange._api.fapiPublicGetKlines = opening
+        bot.exchange.get_rate = rate
+        # Explicit simulated fill inputs only; the position itself is never seeded.
+        bot.exchange.get_funding_fees = lambda **_: 0.19373736851839998
+        def l2(pair,limit):
+            assert pair == PAIR and limit == 20
+            market_reads.append(('real_simulator_book',now[0]))
+            return {'symbol':pair,'timestamp':now[0], 'bids':[[bid,QUANTITY*2]],
+                    'asks':[[RATE,QUANTITY]]}
+        bot.exchange.fetch_l2_order_book = l2
+        bot._exit_reason_cache = {}
+        bot._notify_exit = lambda *_a,**_k:None
+        # Omit only global notification/protection manager side effects.
+        # Native fill, position close, journal and wallet are not stubbed.
+        bot.handle_protections = lambda *_:None
+    elif native:
         path,bid,visible_qty = native
         bot,trade,ref = apply_native_engine(path,opening,rate,bid,visible_qty,market_reads,now)
     else:
@@ -372,16 +402,20 @@ def exercise(*, mode, native=None):
         bot = N(exchange=N(markets={PAIR:{'id':SYMBOL}},
                           _api=N(fapiPublicGetKlines=opening),get_rate=rate))
 
-    journal.ready = True
-    journal.slots.pending = (SYMBOL, ENTRY, 0, None)
-    journal.pending_sweep = N(episode_start=1793472900000)
-    assert journal.reserve('entry', PAIR, ENTRY, QUANTITY)
-    journal.acknowledge('entry', PAIR, ENTRY, ref)
-    assert journal.owns(trade) and journal.supplement_episode(trade) == 1793472900000
-    bot.policy = N(bars=bars,facts=N(campaign_entry=lambda _:(ENTRY, QUANTITY)))
-    bot.entry_journal = journal
-    bot.native_paper_exchange = lambda:True
-    bot.campaign = lambda t:f'{t.id}:{t.pair}'
+    if not continued:
+        journal.ready = True
+        journal.slots.pending = (SYMBOL, ENTRY, 0, None)
+        journal.pending_sweep = N(episode_start=1793472900000)
+        assert journal.reserve('entry', PAIR, ENTRY, QUANTITY)
+        journal.acknowledge('entry', PAIR, ENTRY, ref)
+        assert journal.owns(trade) and journal.supplement_episode(trade) == 1793472900000
+        bot.policy = N(bars=bars,facts=N(campaign_entry=lambda _:(ENTRY, QUANTITY)))
+        bot.entry_journal = journal
+        bot.native_paper_exchange = lambda:True
+        bot.campaign = lambda t:f'{t.id}:{t.pair}'
+    else:
+        bot.policy.bars = bars
+        bot.policy.facts = facts
     bot.hard_guard = N(trim_can_resume=lambda _:True)
     try:
         bars.record(SYMBOL, MINUTE, tuple(
@@ -429,17 +463,20 @@ def exercise(*, mode, native=None):
 
         with ExitStack() as stack:
             stack.enter_context(patch('time.time_ns',side_effect=lambda:now[0]*1_000_000))
-            if native:
+            if native or continued:
                 clock = datetime.fromtimestamp(now[0]/1000,timezone.utc)
                 stack.enter_context(patch('freqtrade.exchange.exchange.dt_now',return_value=clock))
                 stack.enter_context(patch('freqtrade.persistence.trade_model.dt_ts',return_value=now[0]))
+                if continued:
+                    ft_clock=stack.enter_context(patch('freqtrade.freqtradebot.datetime',wraps=datetime))
+                    ft_clock.now.return_value=clock
             else:
                 stack.enter_context(patch.object(FreqtradeBot,'execute_trade_exit',side_effect=native_paper_boundary))
             sent = routes.after_native_protection(bot,trade)
             duplicate = routes.after_native_protection(bot,trade)
         want = mode=='complete'
         assert (sent,duplicate)==(want,False), ('C11_AKE_EXIT_DISPATCH',mode,(sent,duplicate))
-        if native:
+        if native or continued:
             trade_id = trade.id
             Trade.session.remove()
             reread = Trade.session.get(Trade,trade_id)
@@ -458,10 +495,18 @@ def exercise(*, mode, native=None):
             assert called == want_call, ('C11_AKE_NATIVE_EXIT_CALL','expected',want_call,'actual',called)
             assert len(market_reads)==(2 if want else 0), market_reads
             assert journal.settled_route(trade,trade.orders)==((TERMINAL+MINUTE,WHY) if want else None)
+            # Existing phase verifies native BUY then SELL in the same ledger and journal.
+        if continued:
+            assert [o.order_id for o in reread.orders if o.ft_order_side=='buy']==[ref]
+            assert Trade.get_open_trades()==[]
+            print('C11_AKE_SAME_NATIVE_WALLET_BUY_THEN_WEAK_EXIT_PERSISTED',
+                  (ENTRY,TERMINAL,QUANTITY,reread.open_rate,reread.close_rate,reread.exit_reason),
+                  flush=True)
     finally:
-        if native:
+        if native or continued:
             Trade.session.remove()
-        journal.db.close()
+        if not continued:
+            journal.db.close()
         observer.db.close()
         bars.db.close()
 

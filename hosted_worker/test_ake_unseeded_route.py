@@ -302,6 +302,9 @@ def execute_discovered_buy(store, offer, now):
             assert order.safe_filled==64981 and order.status=='closed' and journal.owns(t) and seen is not None
             assert len(book_calls)==1 and bot.wallets.get_available_stake_amount()<1000
             print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_FILL_PERSISTED',actual,flush=True)
+            from test_approved_ake_weak_exit import exercise
+            exercise(mode='complete',continued=(bot,t))
+
         finally:
             Trade.session.remove()
             journal.db.close()
