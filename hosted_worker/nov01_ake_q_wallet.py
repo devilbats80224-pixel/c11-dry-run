@@ -134,3 +134,5 @@ def after_ake_exit(bot, store, ake_trade_id):
     print('C11_AKE_Q_SAME_NATIVE_WALLET_Q_FILLED_PERSISTED', EXPECTED, actual, flush=True)
     from nov01_q_hold_for_rsr import continue_q
     continue_q(bot, store, opened)
+    from nov01_rsr_same_wallet import enter_rsr
+    enter_rsr(bot,store)
