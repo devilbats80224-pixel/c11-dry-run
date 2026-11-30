@@ -409,7 +409,7 @@ else:
                     and fields['startTime']==fields['endTime']), 'C11_OFFLINE_PUBLIC_OI_SCOPE'
             stamp=int(fields['endTime'][0])
             assert 0<stamp<=now and stamp%300_000==0, 'C11_OFFLINE_PUBLIC_OI_CLOCK'
-            r=prepareds.Response()
+            r=requests.Response()
             r.status_code=200
             r.url=prepared.url
             r._content=json.dumps([dict(symbol=fields['symbol'][0],timestamp=stamp,
