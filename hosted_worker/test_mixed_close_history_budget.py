@@ -130,3 +130,21 @@ def refill_uses_measured_ip_headroom_not_a_static_reserve():
 
 refill_uses_measured_ip_headroom_not_a_static_reserve()
 main()
+
+
+def original_headroom_not_local_micro_budget():
+    blocked=[]
+    for costs,used,label in (((96,96),20,'96_CALLS'),((73,143),20,'144_WEIGHT'),
+                             ((24,24),1175,'1200_FIXED_RESERVE')):
+        meter=make_meter(costs,used)
+        job=page(9001)
+        token=meter.try_reserve_history(job)
+        if token is None:
+            blocked.append((label,used,2400,meter.last_history_hold))
+        else:
+            assert meter.claim_history_send(token,job)
+    assert not blocked, ('C11_SAME_MINUTE_REAL_HEADROOM_BLOCKED_LOCALLY',blocked)
+    print('C11_SHARED_NATIVE_REAL_HEADROOM_NO_FIXED_CUTOFFS',flush=True)
+
+
+original_headroom_not_local_micro_budget()
