@@ -195,3 +195,7 @@ def continue_powr(bot,store):
         free,916.92393549,rel_tol=0,abs_tol=1e-8),('C11_POWR_WALLET_PRELA_BALANCE_DIVERGENCE',total,free)
     print('C11_POWR_SAME_NATIVE_WALLET_TRAIL_SETTLED_PRELA',POWR_EXIT_CLOSE,actual,
           closed.close_profit_abs,total,free,'historical_threshold_proxy',flush=True)
+    from pathlib import Path
+    from nov01_la_same_wallet_handoff import continue_into_la
+    evidence=Path('/ake-input-tools/REDUSDT-funding-before-la.json').read_bytes()
+    continue_into_la(bot,store,load_red=red_archive,funding_receipt=evidence)
