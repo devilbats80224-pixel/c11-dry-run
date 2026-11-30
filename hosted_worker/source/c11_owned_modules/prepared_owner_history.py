@@ -6,6 +6,7 @@ from threading import get_ident
 import os,signal,socket,subprocess,sys,time
 from sqlite3 import OperationalError,SQLITE_BUSY,SQLITE_LOCKED
 from no_sqlite_busy import no_sqlite_busy
+from freqtrade.persistence import Trade
 # Checked read-only code is already in the installed runtime manifest.
 if '/opt/c11_background_review' not in sys.path:sys.path.append('/opt/c11_background_review')
 from current_history import CurrentHistory
@@ -191,9 +192,25 @@ class BoundOwnerHistory:
 
     def advanced_bootstrap_allowed(self,f):
         bot=self.worker.freqtrade
-        return (self.cold_delivery_window() and self.tap.current(f)
-                and getattr(bot,'_owned_revisit_no_positions',False) is True
-                and getattr(bot,'_owned_revisit_reconciled',False) is True)
+        if (not self.cold_delivery_window() or not self.tap.current(f)
+                or getattr(bot,'_owned_revisit_reconciled',False) is not True):
+            return False
+        if getattr(bot,'_owned_revisit_no_positions',False) is True:
+            return True  # Existing proved flat fast path.
+        if getattr(bot,'_owned_revisit_protection_completed',False) is not True:
+            return False
+        # Repair changes only this symbol's derived market state. Another
+        # symbol's protected holding cannot decide this candidate's data.
+        journal=bot.entry_journal
+        active=journal.active
+        pending=journal.slots.pending
+        if (journal.ready is not True or type(active) is not dict or f.symbol in active
+                or (pending is not None and
+                    (type(pending) is not tuple or len(pending)!=4 or pending[0]==f.symbol))):
+            return False
+        trades=Trade.get_open_trades()
+        return (type(trades) is list and all(type(getattr(t,'pair',None)) is str and t.pair!=f.pair
+                                             for t in trades))
 
     def due_to_send(self,j):
         return (self.pending is not None and self.pending[0] is j and j.valid(self.run.wall())
