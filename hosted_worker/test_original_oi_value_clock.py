@@ -174,3 +174,42 @@ for url,method,headers,body in [
     raise AssertionError('C11_OI_GUARD_ACCEPTED_OUT_OF_SCOPE_REQUEST')
 check_request('https://fapi.binance.com/fapi/v1/time','GET',{},None)
 print('C11_ORIGINAL_OI_EXACT_PUBLIC_GUARD_PASS')
+
+# Exact public receipt acquisition must record a real observation timestamp at
+# the completion of the body and must never store wrong-path/non-200 receipts.
+import importlib.util
+assert importlib.util.find_spec('public_oi_receipt') is not None, 'C11_ORIGINAL_OI_PUBLIC_RECEIPT_ACQUISITION_MISSING'
+from public_oi_receipt import fetch_and_record, OiRange
+from requests import Response
+
+market_time=[E+20]
+market_budget=SharedNativeBudget(lambda:market_time[0])
+calls=[]
+def send_venue(prepared,**kwargs):
+    assert prepared.url==OI+'?'+query and prepared.method=='GET'
+    assert kwargs['verify'] is True and kwargs['allow_redirects'] is False
+    assert 'Authorization' not in prepared.headers and 'X-MBX-APIKEY' not in prepared.headers
+    assert len(market_budget.oi_5m)==len(calls)+1, 'C11_OI_SENT_BEFORE_OWNER_DEBIT'
+    calls.append(prepared.url)
+    response=Response()
+    response.status_code=200
+    response.url=prepared.url if len(calls)==1 else prepared.url+'&unexpected=1'
+    response._content=wire
+    response._content_consumed=True
+    market_time[0]+=9
+    return response
+
+with tempfile.TemporaryDirectory() as tmp:
+    db=Path(tmp)/'public-receipt.sqlite'
+    writer=store_type(db)
+    try:
+        s=OiRange(symbol,anchor,p)
+        assert fetch_and_record(s,wall=lambda:market_time[0],budget=market_budget,store=writer,send=send_venue) is True
+        assert writer.usd_oi_as_of(symbol,anchor,p,E+28)==(), 'C11_PHYSICAL_WIRE_DATA_AVAILABLE_BEFORE_ARRIVAL'
+        got=writer.usd_oi_as_of(symbol,anchor,p,E+29)
+        assert len(got)==2 and all(x.seen_at==E+29 for x in got)
+        assert fetch_and_record(s,wall=lambda:market_time[0],budget=market_budget,store=writer,send=send_venue) is False
+        assert len(writer.usd_oi_as_of(symbol,anchor,p,E+38))==2
+    finally:
+        writer.db.close()
+print('C11_ORIGINAL_OI_PUBLIC_RECEIPT_ACQUISITION_PASS')
