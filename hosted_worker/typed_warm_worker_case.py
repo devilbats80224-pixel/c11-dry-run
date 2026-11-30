@@ -52,7 +52,7 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
         async def iter_chunked(self,_):
             yield self.body
         async def text(self,errors='replace'):
-            return self.body.decode(errors)
+            return self.body.decode(errors=errors)
 
     class FixtureSession:
         closed=False
