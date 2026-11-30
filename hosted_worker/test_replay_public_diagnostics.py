@@ -197,6 +197,11 @@ class ReleaseTransportProtocol(unittest.TestCase):
         reply=subprocess.run(cmd,capture_output=True,text=True,check=False)
         self.assertEqual(reply.returncode,0,reply.stdout+reply.stderr)
 
+    def test_pinned_artifact_fixture_reuse(self):
+        cmd=[sys.executable,"-I","-B",str(Path(__file__).with_name("test_replay_artifact_envelope.py"))]
+        reply=subprocess.run(cmd,capture_output=True,text=True,check=False)
+        self.assertEqual(reply.returncode,0,reply.stdout+reply.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
