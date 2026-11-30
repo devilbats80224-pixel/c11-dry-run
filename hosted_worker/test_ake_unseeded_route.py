@@ -225,6 +225,7 @@ def execute_discovered_buy(store, offer, now):
                 for t,o,h,l,c,v,q in hours]
     ex=object.__new__(C11PaperExchange)
     ex._config=cfg
+    ex._is_demo_trading=cfg["exchange"].get("demo_trading", False)
     ex.trading_mode=TradingMode.FUTURES
     ex.margin_mode=MarginMode.ISOLATED
     ex._exchange_ws=None
