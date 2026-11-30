@@ -14,7 +14,8 @@ from rpd_checkpoint import RpdState,WARM
 from c11_primary_decision_seam_v1.exact_rpd5_join import Scope, join
 from minute_rollup import roll
 from parallel_history_pages import PendingHistoryPages
-from primary_only_route import all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM
+from primary_only_route import (all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM,
+                                SweepMinuteJob,sweep_missing_minute_ranges)
 
 class NativePrimaryLane:
     def __init__(self,owner,make_forwarder):
@@ -26,6 +27,8 @@ class NativePrimaryLane:
         self.vetoed=set()
         self.marker=None
         self.last=None
+        self.sweep_marker=None
+        self.sweep_hints={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -65,6 +68,8 @@ class NativePrimaryLane:
                 and (s.generation,s.end,s.pair) not in o.run.plan.last)
 
     def authority(self,j,witness):
+        if type(j) is SweepMinuteJob:
+            return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
                 and self.current(f,s,self.owner.run.wall()))
@@ -169,6 +174,98 @@ class NativePrimaryLane:
             # next owner tick replans only missing quarters not already in flight.
             queued.append((f,pages))
 
+    def sweep_authority(self,j,witness):
+        o=self.owner
+        f,proof=witness.fact,witness.proof
+        now=o.run.wall()
+        return (j.valid(now) and (j.symbol,j.generation,j.end,j.listing,j.origin)
+                ==(f.symbol,f.generation,f.boundary,f.origin,proof.open_ms)
+                and (j.gap,j.gap+QUARTER)==witness.deficit
+                and self.phase() and o.tap.current(f)
+                and o.store.contract_segment(j.symbol,j.listing,now)==proof
+                and not any(job.symbol==j.symbol and job.end==j.end
+                            for job,_,_ in o.run.queue.inflight.values()))
+
+    def tick_sweep_history(self,facts,headroom,*,occupied_ranges=lambda _:()):
+        # No position, stake or strategy gate here. This only repairs prior
+        # public data for an authenticated positive OI episode.
+        if not self.phase():return
+        from live_signal_evidence import sweep_quarter_deficit
+        from oi_deficit import read_owned_oi_tape
+        o=self.owner;now=o.run.wall();end=now//QUARTER*QUARTER
+        if self.sweep_marker!=end:
+            self.sweep_hints.clear()
+            self.sweep_marker=end
+        for f in facts:
+            if not self.phase() or not headroom():return
+            if f.boundary!=end or not o.tap.current(f):continue
+            try:
+                now=o.run.wall()
+                proof=o.store.contract_segment(f.symbol,f.origin,now)
+                if proof is None or not f.origin<proof.open_ms:continue
+                # At a quarter boundary the live episode can include a new
+                # decision close, but the data-only recovery only adds history.
+                # Cache an evaluated slice until a genuine receipt fills it.
+                key=f.symbol
+                cached=self.sweep_hints.get(key)
+                if cached is not None and cached[0]==proof:
+                    gap=cached[1]
+                    if gap is None:continue
+                    if (o.store.strategy_quarters(f.symbol,*gap,now)
+                            or project_closed_minutes(o.store,f.symbol,QUARTER,*gap,now)):
+                        cached=None
+                else:cached=None
+                if cached is None:
+                    tape,missing=read_owned_oi_tape(o.store,f.symbol,end,now)
+                    onset=tape.episode(end) if not missing else None
+                    if onset is None:continue
+                    first=((onset+QUARTER-1)//QUARTER)*QUARTER
+                    required=tuple(range(first,end+QUARTER,QUARTER))
+                    gap=sweep_quarter_deficit(o.store,f.symbol,f.origin,proof,end,now,required)
+                    self.sweep_hints[key]=(proof,gap)
+                if gap is None or gap[1]>end-QUARTER:
+                    # Normal foreground NW15 still owns the terminal quarter.
+                    # Reevaluate later if foreground adds it.
+                    if gap is not None:self.sweep_hints.pop(key,None)
+                    continue
+                stored=tuple(row[0] for row in o.store.db.execute(
+                    'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                    'AND open_ms<? AND received_ms<=?',(f.symbol,MINUTE,*gap,now)))
+                busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol))
+                witness=SimpleNamespace(symbol=f.symbol,fact=f,proof=proof,deficit=gap)
+                for left,right in sweep_missing_minute_ranges(*gap,stored,busy):
+                    if not self.phase():return
+                    j=SweepMinuteJob(f.symbol,f.generation,end,f.origin,proof.open_ms,
+                                     gap[0],left,right,token_hex(16))
+                    self.audit(j,'SWEEP_PAGE_PLANNED')
+                    self.pending.offer(j,witness)
+            except (Refused,ValueError):
+                self.gate('SWEEP_HISTORY_PREPARATION_REFUSED',f)
+
+    def complete_sweep_history(self,j,witness,data):
+        o=self.owner
+        due=lambda:self.sweep_authority(j,witness)
+        if not due():return
+        sent,received,raw=data
+        if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
+            self.audit(j,'PERSIST_REJECTED','SWEEP_INVALID_RECEIPT_CLOCK')
+            return
+        try:
+            rows=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=True)
+            bars=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7)))
+                       for r in rows)
+            # Concurrent owner paths may have filled some rows meanwhile.
+            # Keep those immutable and insert only previously missing minutes.
+            known={row[0] for row in o.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<?',
+                (j.symbol,MINUTE,j.start,j.stop))}
+            new=tuple(b for b in bars if b.open_ms not in known)
+            if new:
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,new),(FIVE,()),(QUARTER,())),due)
+                self.audit(j,'SWEEP_MINUTES_PERSISTED',response_ms=received)
+        except (Refused,ValueError,TypeError):
+            self.audit(j,'PERSIST_REJECTED','SWEEP_NATIVE_BATCH_REFUSED',response_ms=received)
+
     def missing_recent_rpd_minutes(self,f,s,now):
         # The 15m primary has already run. Reuse it and independently collect
         # only the 1m data needed for the original 5m warmup lower bound.
@@ -258,6 +355,8 @@ class NativePrimaryLane:
             return
 
     def complete(self,j,witness,data):
+        if type(j) is SweepMinuteJob:
+            return self.complete_sweep_history(j,witness,data)
         o=self.owner; f,s=witness.fact,witness.scope
         due=lambda:self.authority(j,witness)
         if not due():

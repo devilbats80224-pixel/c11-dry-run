@@ -50,3 +50,53 @@ class PrimaryMinuteJob:
             and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
         return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+
+
+def sweep_missing_minute_ranges(start,stop,persisted,occupied):
+    """Split one authenticated missing quarter into actual unowned minutes."""
+    if (type(start) is not int or type(stop) is not int
+            or start<=0 or start%Q or stop!=start+Q):
+        return
+    have=set(persisted)
+    begin=None
+    for t in range(start,stop+M,M):
+        missing=t<stop and t not in have and not any(a<=t<b for a,b in occupied)
+        if missing and begin is None:
+            begin=t
+        elif not missing and begin is not None:
+            yield begin,t
+            begin=None
+
+
+@dataclass(frozen=True)
+class SweepMinuteJob:
+    """Public candle data only, bound to one verified missing closed quarter."""
+    symbol:str
+    generation:int
+    end:int
+    listing:int
+    origin:int
+    gap:int
+    start:int
+    stop:int
+    ticket:str
+    @property
+    def n(self):return (self.stop-self.start)//M
+    @property
+    def weight(self):return 1
+    @property
+    def expires(self):return self.end+Q
+    @property
+    def bootstrap(self):return True  # exact-minute existing wire format and receipt
+    def valid(self,now):
+        return (all(type(v) is int for v in
+                    (now,self.generation,self.end,self.listing,self.origin,self.gap,self.start,self.stop))
+                and self.generation>0 and self.end<=now<self.expires
+                and self.end%Q==self.origin%Q==self.gap%Q==0
+                and self.start%M==self.stop%M==0
+                and 0<self.listing<self.origin<=self.end
+                and self.listing<=self.gap<=self.start<self.stop<=self.gap+Q<=self.end-Q
+                and type(self.symbol) is str and self.symbol.endswith('USDT')
+                and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
+    def child(self):
+        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True)
