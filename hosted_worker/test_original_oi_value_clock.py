@@ -150,3 +150,27 @@ else:
 wall[0]+=300_000
 public.before(OI+'?'+query,'GET',{},None)
 print('C11_PUBLIC_OI_PREWIRE_POOL_PASS')
+
+# Exercise the real installed guard, not a test lambda. Allow only the same
+# exact typed historical public route, preserving rejection of credentials.
+from public_only import check_request
+from freqtrade.exceptions import OperationalException
+try:
+    check_request(OI+'?'+query,'GET',{},None)
+except OperationalException as exc:
+    raise AssertionError('C11_CANONICAL_OI_REFUSED_BY_INSTALLED_PUBLIC_GUARD') from exc
+for url,method,headers,body in [
+    (OI+'?'+query+'&signature=opaque','GET',{},None),
+    (OI+'?'+query+'&symbol=BTCUSDT','GET',{},None),
+    (OI+'?'+query,'GET',{'X-MBX-APIKEY':'not-a-credential'},None),
+    (OI+'?'+query,'GET',{},b'x'),
+    (OI+'?'+query,'POST',{},None),
+    (OI.replace('fapi.binance.com','fapi.binance.com.invalid')+'?'+query,'GET',{},None),
+]:
+    try:
+        check_request(url,method,headers,body)
+    except OperationalException:
+        continue
+    raise AssertionError('C11_OI_GUARD_ACCEPTED_OUT_OF_SCOPE_REQUEST')
+check_request('https://fapi.binance.com/fapi/v1/time','GET',{},None)
+print('C11_ORIGINAL_OI_EXACT_PUBLIC_GUARD_PASS')
