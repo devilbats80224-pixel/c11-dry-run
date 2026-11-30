@@ -260,6 +260,30 @@ def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
     journal.ready=True
     price=.01163
     calls=[]
+    from pathlib import Path
+    tape = None
+    if Path('/c11-history-public').is_dir():
+        from ake_native_archive_tape import market_window, historical_usd_ratio
+        from decimal import Decimal
+        tape = {
+            key:market_window(key,rows[0][0],rows[-1][0] + width,now)
+            for key,width in (('1m',MINUTE),('5m',FIVE),('15m',QUARTER),('1h',HOUR))
+            for rows in (AKE_CANDLES[key],)
+        }
+        for key, original in AKE_CANDLES.items():
+            got=tuple(r[:-1]+(None,) for r in tape[key]) if key=='1m' else tape[key]
+            assert got==original, ('C11_AKE_SOURCE_CANDLE_DIVERGENCE',key)
+        first = historical_usd_ratio(1793472900000,now)
+        assert first is not None and first > Decimal('.20')
+        before = historical_usd_ratio(1793472600000,now)
+        assert before is not None and before < Decimal('.20')
+        try:
+            market_window('1m', E,E+MINUTE,now)
+        except ValueError as e:
+            assert str(e)=='C11_HISTORY_CANDLE_LOOKAHEAD_OR_OFF_GRID'
+        else:
+            raise AssertionError('C11_AKE_SOURCE_FUTURE_CANDLE_READ')
+    candles=AKE_CANDLES if tape is None else tape
     tiers=tuple(dict(minNotional=lo,maxNotional=hi,maxLeverage=lev,
                      maintenanceMarginRate=rate,maintAmt=cum)
                  for lo,hi,lev,rate,cum in ((0,10000,10,.05,0),
@@ -269,7 +293,7 @@ def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
     def fetch(params):
         calls.append(params)
         if failed_refresh:raise Refused('C11_PUBLIC_KLINE_RESPONSE')
-        t,o,h,l,c,v,q=AKE_CANDLES['1h'][0]
+        t,o,h,l,c,v,q=candles['1h'][0]
         return [[t,str(o),str(h),str(l),str(c),str(v),t+HOUR-1,str(q)]]
     market=dict(symbol=pair,active=True,linear=True,swap=True,settle='USDT',quote='USDT',
                 contractSize=1,limits={'cost':{'max':None}},info={'filters':[
@@ -292,7 +316,7 @@ def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
         for key,w in (('1m',MINUTE),('5m',FIVE),('15m',QUARTER),('1h',HOUR)):
             if w==HOUR and not cached:continue
             store.record(symbol,w,tuple(ClosedBar(t,t+w,o,h,l,c,v,0. if q is None else q)
-                                         for t,o,h,l,c,v,q in AKE_CANDLES[key]))
+                                         for t,o,h,l,c,v,q in candles[key]))
         token=ORDER_FACT.set(reason := [None])
         try:
             with patch('time.time_ns',return_value=now*1000000), \
@@ -321,3 +345,6 @@ ake_order=exact_ake_sweep_plan()
 assert exact_ake_sweep_plan(cached=True,failed_refresh=True)==ake_order
 assert exact_ake_sweep_plan(failed_refresh=True)=='ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE'
 print('C11_APPROVED_ARCHIVE_AKE_SWEEP_NATIVE_ORDER_PLAN_MATCHES')
+from pathlib import Path
+if Path('/c11-history-public').is_dir():
+    print('C11_HOSTED_PUBLIC_AKE_CANDLES_REACH_NATIVE_SWEEP_SIZING')

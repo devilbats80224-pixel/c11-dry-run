@@ -57,8 +57,8 @@ def kline_day(blob: bytes, digest: str, symbol: str, interval: str, day: date):
         yield (t, t + width, o, h, l, c, _amount(r['volume'], True), _amount(r['quote_volume'], True))
 
 
-def oi_day(blob: bytes, digest: str, symbol: str, day: date):
-    """Read Binance archive USD OI, not contract count; use the exact source clock."""
+def oi_day(blob: bytes, digest: str, symbol: str, day: date, *, quantity=False):
+    """Read USD OI by default; quantity is a separate native exit input."""
     lo = _date_ms(day)
     values = {}
     for r in _rows(blob, digest, f'{symbol}-metrics-{day.isoformat()}'):
@@ -68,7 +68,8 @@ def oi_day(blob: bytes, digest: str, symbol: str, day: date):
             raise ValueError('C11_HISTORY_OI_SYMBOL')
         if not lo <= t < lo + DAY or t % FIVE:
             raise ValueError('C11_HISTORY_OI_CLOCK')
-        value = _amount(r['sum_open_interest_value'], True)
+        field = 'sum_open_interest' if quantity else 'sum_open_interest_value'
+        value = _amount(r[field], True)
         if value > 0 and values.setdefault(t, value) != value:
             raise ValueError('C11_HISTORY_OI_CONFLICT')
     # Daily official ZIP row order is not chronological (including AKE).

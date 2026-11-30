@@ -266,6 +266,24 @@ OI = (
     (1793484600000, '932429307.0000000000000000'),
 )
 
+from pathlib import Path
+if Path('/c11-history-public').is_dir():
+    from ake_native_archive_tape import market_window, quantity_at
+    def public_window(tf, original, width, include_quote):
+        # The final row is a following open price, not a strategy input.
+        # The source admission below exposes earlier bars only at their own close;
+        # archived candle close data for the exit execution row is not used.
+        rows=market_window(tf,original[0][0],original[-1][0]+width,original[-1][0]+width)
+        values=rows if include_quote else tuple(r[:-1] for r in rows)
+        assert values==original, ('C11_AKE_WEAK_SOURCE_CANDLE_DIVERGENCE',tf)
+        return values
+    MINUTES=public_window('1m',MINUTES,MINUTE,False)
+    FIVES=public_window('5m',FIVES,FIVE,True)
+    raw_oi=quantity_at(tuple(t for t,_ in OI), TERMINAL)
+    assert raw_oi==OI, 'C11_AKE_WEAK_SOURCE_QUANTITY_DIVERGENCE'
+    OI=raw_oi
+    print('C11_HOSTED_PUBLIC_AKE_WEAK_EXIT_INPUTS_BOUND_TO_NATIVE_TEST')
+
 
 def apply_native_engine(path, opening, rate, bid, visible_qty, market_reads, now):
     init_db('sqlite:///'+path)
