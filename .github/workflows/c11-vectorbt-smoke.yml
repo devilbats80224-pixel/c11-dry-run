@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b163c0ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -61,6 +61,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          bash -n release_regressions/vectorbt_ci/run_verified_nov.sh
+
           if ! python3 -I -B release_regressions/vectorbt_ci/test_verify_portable_archive.py; then
             printf '%s\n' '### VectorBT portable intake test failed' '- Case: synthetic archive allowlist, traversal, links, missing/duplicate entries and byte pins.' '- Expected: one valid archive stages; seven deliberately invalid archives refuse and publish no files.' '- Actual: fixture exited nonzero; first mismatch in test log.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
