@@ -44,3 +44,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 90b6666 / hosted 46364136060：資料庫模組缺方法的錯誤不再出現，但原生重啟封裝案例第一段未完成。追到 warm replay 原公開 transport fixture 只認 K 線／exchangeInfo，新增的 USD OI endpoint 沒有離線回應。新增專屬合成 OI 回應與嚴格 URL、範圍和時間斷言；原 K 線長度、請求數及重啟驗收仍照舊。待 hosted 全驗，無現役變更。
 
 5acb02a / 46365788970 已使原 warm family 和 package-entry 全數通過，但獨立的 JCT cold replay 與 OPG 使用各自的 mock transport。首個 cold 失敗停在 replay_jct_worker.py:393（未知測試路徑），未產生唯一原生策略回執。補各自模擬 OI endpoint，精確限制已知幣、時間、TLS、單筆 GET；仍不更改報價、K 線 fallback、進出場判斷或紅燈必驗。
+
+- Based on `42baa59` (exact Actions run 46367701550, all 33 checks passed). Add a sealed candidate regression for the installed NW5 reader: archived LYN USD values at the original clock must work with a current signed rank and without historical publisher leases; no unknown/negative, later, conflicting, unsigned or already-used offer. Test-first, no strategy or runtime changed; USD OI read-path repair and sweep parity remain pending.
