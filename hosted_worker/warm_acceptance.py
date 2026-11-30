@@ -874,7 +874,8 @@ def main(outer):
             def observed_handle(trade):
                 result=real_handle(trade)
                 if trade.id==peer.id and trade.pair==UNKNOWN_PAIR:
-                    assert policy.slots.owns(trade) and not result
+                    assert policy.slots.owns(trade) and not result, (
+                        'C11_CUSTODY_PEER_NATIVE_PROTECTION_DID_NOT_PRESERVE_OWNED_POSITION')
                     peer_checks.append((clock[0],trade.id))
                 return result
             with patch.object(bot,'handle_trade',side_effect=observed_handle):
@@ -885,13 +886,16 @@ def main(outer):
             sc=learner.scheduler
             real_advise=sc.advise_managed_after_protection
             def witnessed(bot):
-                assert bot._owned_revisit_no_positions is not True
-                assert bot._owned_revisit_reconciled is True and bot._owned_revisit_protection_completed is True
-                assert any(at==clock[0] and trade_id==peer.id for at,trade_id in peer_checks)
+                assert bot._owned_revisit_no_positions is not True, 'C11_CUSTODY_HELD_RAN_AS_FLAT'
+                assert bot._owned_revisit_reconciled is True and bot._owned_revisit_protection_completed is True, (
+                    'C11_CUSTODY_NATIVE_PROTECTION_PHASE_UNPROVED')
+                assert any(at==clock[0] and trade_id==peer.id for at,trade_id in peer_checks), (
+                    'C11_CUSTODY_NATIVE_PEER_HANDLER_DID_NOT_COMPLETE')
                 with patch.object(bot,'_owned_revisit_protection_completed',False):
-                    assert not sc.revisit_ready(first_hold,PAIR,E)
-                    assert not sc.has_visible_warm_minute(PAIR,E)
-                    assert not policy.bars.range('STBLUSDT',60_000,E-900_000,E,clock[0])
+                    assert not sc.revisit_ready(first_hold,PAIR,E), 'C11_CUSTODY_UNPROTECTED_FRESH_REVISIT_ARMED'
+                    assert not sc.has_visible_warm_minute(PAIR,E), 'C11_CUSTODY_UNPROTECTED_STAGED_DATA_VISIBLE'
+                    assert not policy.bars.range('STBLUSDT',60_000,E-900_000,E,clock[0]), (
+                        'C11_CUSTODY_UNPROTECTED_CANONICAL_ROWS_WRITTEN')
                     protection_negatives.append(clock[0])
                 return real_advise(bot)
             with patch.object(sc,'advise_managed_after_protection',side_effect=witnessed):
@@ -971,7 +975,13 @@ def main(outer):
                 old_overlap=ClosedBar(at,old_seen,*(float(sample[j]) for j in (1,2,3,4,5)),float(sample[7])+1.)
                 policy.bars.record('STBLUSDT',MINUTE,(old_overlap,))
           if i==1:
-            assert not Trade.get_open_trades()
+            open_trades=Trade.get_open_trades()
+            if custody_held:
+                assert len(open_trades)==1 and open_trades[0].id==peer.id and policy.slots.owns(open_trades[0]), (
+                    'C11_CUSTODY_EXPECTED_ONE_RECONCILED_PEER_BEFORE_PROTECTION')
+                custody_stage('NATIVE_HELD_PEER_RECONCILED_BEFORE_PROTECTION')
+            else:
+                assert not open_trades, 'C11_CUSTODY_UNEXPECTED_OPEN_ENTRIES_IN_FLAT_CASE'
             if intent_case=='orphan_entry':
                 from c11_native_paper_runner import EntryJournal
                 assert EntryJournal.reserve(policy.slots,'entry',PAIR,E-900_000,1.0)
