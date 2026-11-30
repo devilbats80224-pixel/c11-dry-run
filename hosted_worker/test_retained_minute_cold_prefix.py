@@ -139,6 +139,16 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert reopened.contract_segment(SYMBOL,listing,WALL)==proof
             assert reopened.db.execute(
                 'SELECT count(*) FROM atr_er_checkpoint WHERE symbol=?',(SYMBOL,)).fetchone()==(2,)
+            from live_signal_evidence import read_seeded
+            assert reopened.range(SYMBOL,FIVE,earliest,CUTOFF,WALL)==()
+            actual=read_seeded(reopened,SYMBOL,proof.open_ms,FIVE,CUTOFF,WALL)
+            expected=(CUTOFF-earliest)//FIVE
+            assert len(actual)==expected, (
+                f'C11_RETAINED_ROUTE_FIVE_BASIS_NOT_READABLE expected={expected} actual={len(actual)}')
+            assert (actual[0].open_ms,actual[-1].open_ms+FIVE)==(earliest,CUTOFF)
+            assert all(row.received_ms==row.open_ms+FIVE and row.close==100 for row in actual)
+            assert read_seeded(reopened,SYMBOL,proof.open_ms,FIVE,CUTOFF,WALL-1)==()
+            assert read_seeded(reopened,SYMBOL,proof.open_ms+FIVE,FIVE,CUTOFF,WALL)==()
         finally:
             reopened.db.close()
         print('C11_2020_LISTING_RECENT_LOCAL_RECONSTRUCTION_PASS')
