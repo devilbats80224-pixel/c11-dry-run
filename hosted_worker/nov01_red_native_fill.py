@@ -127,5 +127,12 @@ def enter_red(bot,store,ready):
     assert (audit['slot'],audit['group'],audit['origin'],audit['actual_quantity_accepted'])==(
         0,'TAGGED_QUOTE_EXPANSION',TAG,True), ('C11_RED_ORIGINAL_SLOT_POLICY_DRIFT',audit)
     assert not bot.slots.slots.tags
-    from nov01_rsr_native_exit import continue_rsr_exit
+    from nov01_rsr_native_exit import ACTIVE, continue_rsr_exit
+    from nov01_q_rsr_settlement import START, STOP_END, advance_q, settle_q_after_rsr
+    q_trade=current['Q/USDT:USDT']
+    advance_q(bot,store,q_trade,START,ACTIVE)
     continue_rsr_exit(bot,store)
+    # The exact RSR test refreshes SQL identity. Re-resolve the same Q row.
+    q_trade=next(t for t in Trade.get_open_trades() if t.pair=='Q/USDT:USDT')
+    advance_q(bot,store,q_trade,ACTIVE,STOP_END-MINUTE)
+    settle_q_after_rsr(bot,store,q_trade)
