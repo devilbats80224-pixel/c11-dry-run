@@ -194,6 +194,33 @@ def old_listing_with_blank_state_uses_recent_required_rows():
                 assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))==(older,older+QUARTER)
                 reopened.record(SYMBOL,QUARTER,(ClosedBar(older,WALL,100,101,99,100,10,1000),))
                 assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,)) is None
+            # The ordinary NW15 lane must not be widened. The missing
+            # minute transport is independently typed and skips stored
+            # or in-flight minutes instead of downloading the full quarter.
+            import primary_only_route as primary
+            choose=getattr(primary,'sweep_missing_minute_ranges',lambda *_:())
+            persisted=(gap,gap+2*MINUTE)
+            busy=((gap+3*MINUTE,gap+5*MINUTE),)
+            wanted=((gap+MINUTE,gap+2*MINUTE),(gap+5*MINUTE,gap+QUARTER))
+            exact=tuple(choose(gap,gap+QUARTER,persisted,busy))
+            assert exact==wanted, (
+                f'C11_SWEEP_EXACT_MINUTE_TRANSPORT_UNAVAILABLE expected={wanted} actual={exact}')
+            j=primary.SweepMinuteJob(SYMBOL,11,END,listing,proof.open_ms,gap,*exact[0],'1'*32)
+            assert j.valid(WALL) and not j.valid(END-1) and not j.valid(END+QUARTER)
+            from dataclasses import replace
+            assert not replace(j,start=gap-MINUTE).valid(WALL)
+            assert not replace(j,stop=gap+QUARTER+MINUTE).valid(WALL)
+            assert not replace(j,listing=gap+MINUTE).valid(WALL)
+            assert j.child()==dict(symbol=SYMBOL,start=gap+MINUTE,stop=gap+2*MINUTE,
+                                   count=1,width=MINUTE,bootstrap=True)
+            from shared_history_child import decode_page
+            assert decode_page(j.child())==dict(symbol=SYMBOL,interval='1m',
+                                                startTime=j.start,endTime=j.stop-1,limit=1)
+            from shared_native_budget import SharedNativeBudget
+            assert SharedNativeBudget._data_only_history(j)
+            ordinary=primary.PrimaryMinuteJob(SYMBOL,11,END,END+MINUTE,
+                                              gap,gap+QUARTER,'2'*32)
+            assert not ordinary.valid(WALL)
         finally:
             reopened.db.close()
         print('C11_2020_LISTING_RECENT_LOCAL_RECONSTRUCTION_PASS')
