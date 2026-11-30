@@ -149,6 +149,30 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert all(row.received_ms==row.open_ms+FIVE and row.close==100 for row in actual)
             assert read_seeded(reopened,SYMBOL,proof.open_ms,FIVE,CUTOFF,WALL-1)==()
             assert read_seeded(reopened,SYMBOL,proof.open_ms+FIVE,FIVE,CUTOFF,WALL)==()
+            # Force more than one history page past the retained state.
+            # A deterministic convergence witness stands in for AKE's
+            # separately verified candles; assert no fixed warmup cap.
+            import live_signal_evidence as routes
+            from unittest.mock import patch
+            deep=CUTOFF-1900*QUARTER
+            reopened.record(SYMBOL,QUARTER,tuple(
+                ClosedBar(t,t+QUARTER,100,101,99,100,10,1000)
+                for t in range(deep,CUTOFF,QUARTER)
+                if not reopened.range(SYMBOL,QUARTER,t,t+QUARTER,WALL)))
+            reader=getattr(routes,'read_sweep_quarter_seed',lambda *_: ((),None))
+            tested=[]
+            def convergence(rows,_required):
+                tested.append(len(rows))
+                return () if len(rows)>=1820 else None
+            with patch.object(routes,'alternate_events',side_effect=convergence):
+                basis,alternate=reader(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))
+            assert alternate==() and len(basis)>=1820, (
+                f'C11_SWEEP_DYNAMIC_PREFIX_UNREADABLE expected=convergence_after_1820 actual={len(basis)} {tested}')
+            assert tested and tested[0]<1820 and tested[-1]>=1820
+            assert basis[-1].open_ms+QUARTER==CUTOFF
+            assert all(b.open_ms-a.open_ms==QUARTER for a,b in zip(basis,basis[1:]))
+            assert reader(reopened,SYMBOL,listing+QUARTER,proof,CUTOFF,WALL,(CUTOFF,))==((),None)
+            assert reader(reopened,SYMBOL,listing,proof,CUTOFF,WALL-1,(CUTOFF,))==((),None)
         finally:
             reopened.db.close()
         print('C11_2020_LISTING_RECENT_LOCAL_RECONSTRUCTION_PASS')
