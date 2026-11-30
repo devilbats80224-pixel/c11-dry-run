@@ -175,3 +175,149 @@ assert probe_sweep_hour(already_closed=True,error=Refused('C11_PUBLIC_KLINE_RESP
 assert probe_sweep_hour(error=Refused('C11_PUBLIC_KLINE_RESPONSE'))==(
     False,False,[(SYMBOL,E)])
 print('C11_PACKAGED_SWEEP_USES_ORIGINAL_CLOSED_HOUR_FOR_SIZING')
+
+# AKE 2026-11-01 03:15 Taiwan, earliest original sweep in the approved
+# final partial-fee / early-half / book-cap archive. FIELDS.json SHA256:
+# 94ea9feda917008957df44354ba75e0452377ab758ed3732189759d766d071d4.
+# Metadata SHA256 97ff6de7870a753aa05b014af6de1e3bd609400708b5a4115c31316ee1118630.
+# Venue tiers SHA256 468f6ba9b98717f647c5c442b2325bb194cee8fde03a26bd0ff45598f8a368c5.
+# Raw timestamps below are opens, normalized to milliseconds. OHLC and
+# quote volumes are from the verified archived slices. 1m quote is absent
+# from that schema and is unused in the tested STRUCT40 computation.
+AKE_CANDLES = {
+    '1m': (  # 37411d9e7e083852fb4d3a25f367a5df653d4c6151ec5274c8f3d5611abdc669
+        (1793472300000, 0.011389, 0.011442, 0.011314, 0.011352, 10239990.0, None),
+        (1793472360000, 0.011361, 0.011503, 0.01135, 0.011496, 7935577.0, None),
+        (1793472420000, 0.011496, 0.011542, 0.011442, 0.011462, 5043415.0, None),
+        (1793472480000, 0.011462, 0.011497, 0.011253, 0.011396, 12933285.0, None),
+        (1793472540000, 0.011394, 0.011396, 0.011314, 0.01137, 4206411.0, None),
+        (1793472600000, 0.01137, 0.011431, 0.011317, 0.011394, 7119679.0, None),
+        (1793472660000, 0.011393, 0.011482, 0.011392, 0.011434, 3575327.0, None),
+        (1793472720000, 0.011434, 0.011485, 0.011365, 0.011469, 3910749.0, None),
+        (1793472780000, 0.011469, 0.011469, 0.011392, 0.011416, 3525588.0, None),
+        (1793472840000, 0.011419, 0.01147, 0.011397, 0.01146, 2099568.0, None),
+        (1793472900000, 0.01146, 0.011502, 0.011439, 0.011495, 4242776.0, None),
+        (1793472960000, 0.011495, 0.011602, 0.01149, 0.011553, 5268610.0, None),
+        (1793473020000, 0.011551, 0.011571, 0.011497, 0.011497, 3158533.0, None),
+        (1793473080000, 0.0115, 0.011508, 0.011414, 0.011427, 2720269.0, None),
+        (1793473140000, 0.011427, 0.011524, 0.011424, 0.011495, 4196513.0, None),
+        (1793473200000, 0.011495, 0.011645, 0.011478, 0.011643, 9044683.0, None),
+        (1793473260000, 0.011645, 0.011665, 0.011592, 0.011633, 5658089.0, None),
+        (1793473320000, 0.011634, 0.011663, 0.011558, 0.011636, 6581949.0, None),
+        (1793473380000, 0.011635, 0.011639, 0.011567, 0.011604, 3743654.0, None),
+        (1793473440000, 0.011604, 0.011621, 0.011563, 0.011582, 2674375.0, None),
+        (1793473500000, 0.011582, 0.011623, 0.011568, 0.011575, 2124856.0, None),
+        (1793473560000, 0.011579, 0.01158, 0.011486, 0.011512, 3290961.0, None),
+        (1793473620000, 0.011508, 0.011523, 0.011467, 0.011503, 2332582.0, None),
+        (1793473680000, 0.011503, 0.011563, 0.011471, 0.011546, 3195403.0, None),
+        (1793473740000, 0.011545, 0.011551, 0.011522, 0.011527, 1021605.0, None),
+        (1793473800000, 0.011526, 0.011677, 0.01152, 0.011669, 3869669.0, None),
+        (1793473860000, 0.011663, 0.011663, 0.011586, 0.011592, 2906401.0, None),
+        (1793473920000, 0.011594, 0.011628, 0.011584, 0.011599, 1539797.0, None),
+        (1793473980000, 0.011596, 0.011596, 0.011527, 0.011556, 2642514.0, None),
+        (1793474040000, 0.011558, 0.011651, 0.011554, 0.01163, 3024069.0, None),
+    ),
+    '5m': (  # c5444727eb4a7b1fc70658d6789df8d97e2be837d35244272469f076c7cc272c
+        (1793471400000, 0.011912, 0.011969, 0.011762, 0.011803, 35160886.0, 417272.007581),
+        (1793471700000, 0.011804, 0.011897, 0.011746, 0.011774, 24252075.0, 286503.099803),
+        (1793472000000, 0.011775, 0.011783, 0.011282, 0.011391, 55393757.0, 639385.557433),
+        (1793472300000, 0.011389, 0.011542, 0.011253, 0.01137, 40358678.0, 459953.345347),
+        (1793472600000, 0.01137, 0.011485, 0.011317, 0.01146, 20230911.0, 230891.35771),
+        (1793472900000, 0.01146, 0.011602, 0.011414, 0.011495, 19586701.0, 225248.441898),
+        (1793473200000, 0.011495, 0.011665, 0.011478, 0.011582, 27702750.0, 321227.132153),
+        (1793473500000, 0.011582, 0.011623, 0.011467, 0.011527, 11965407.0, 138012.447443),
+        (1793473800000, 0.011526, 0.011677, 0.01152, 0.01163, 13982450.0, 162222.363751),
+    ),
+    '15m': (  # a84b529fb24052fa1c5fd44f7530d87015a68dc99bd036655c86e37fc937973f
+        (1793471400000, 0.011912, 0.011969, 0.011282, 0.011391, 114806718.0, 1343160.664817),
+        (1793472300000, 0.011389, 0.011602, 0.011253, 0.011495, 80176290.0, 916093.144955),
+        (1793473200000, 0.011495, 0.011677, 0.011467, 0.01163, 53650607.0, 621461.943347),
+    ),
+    '1h': (  # 6cdba17d1fc538e0a03181051ef817fbd9fb816cfbec7540eb07dd84736fbe12
+        (1793469600000, 0.011475, 0.01239, 0.011253, 0.011495, 567252799.0, 6690715.795853),
+    ),
+}
+
+
+def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
+    from archived_routes import Sweep
+    from causal_bars import CausalBars, ClosedBar, FIVE, HOUR, MINUTE, QUARTER
+    from c11_native_rules import paper_entry, archived_buffered_liquidation
+    from entry_verdict_receipt import ORDER_FACT
+    from freqtrade.persistence import Trade
+    from native_candles import NativeCandles
+    from native_worker import PaperBot
+    from runtime_facts import EntryClock
+    from slot_mark import SingleWalletSlots
+    import math
+
+    E=1793474100000
+    now=E+1000
+    pair='AKE/USDT:USDT'
+    symbol='AKEUSDT'
+    store=CausalBars(':memory:')
+    journal=SingleWalletSlots({})
+    journal.ready=True
+    price=.01163
+    calls=[]
+    tiers=tuple(dict(minNotional=lo,maxNotional=hi,maxLeverage=lev,
+                     maintenanceMarginRate=rate,maintAmt=cum)
+                 for lo,hi,lev,rate,cum in ((0,10000,10,.05,0),
+                     (10000,50000,5,.1,500),(50000,100000,4,.125,1750),
+                     (100000,250000,3,.1667,5920),(250000,2500000,2,.25,26745),
+                     (2500000,5000000,1,.5,651745)))
+    def fetch(params):
+        calls.append(params)
+        if failed_refresh:raise Refused('C11_PUBLIC_KLINE_RESPONSE')
+        t,o,h,l,c,v,q=AKE_CANDLES['1h'][0]
+        return [[t,str(o),str(h),str(l),str(c),str(v),t+HOUR-1,str(q)]]
+    market=dict(symbol=pair,active=True,linear=True,swap=True,settle='USDT',quote='USDT',
+                contractSize=1,limits={'cost':{'max':None}},info={'filters':[
+                    dict(filterType='LOT_SIZE',stepSize='1',minQty='1',maxQty='90000000'),
+                    dict(filterType='MARKET_LOT_SIZE',stepSize='1',minQty='1',maxQty='40000000'),
+                    dict(filterType='PRICE_FILTER',tickSize='0.000001'),
+                    dict(filterType='MIN_NOTIONAL',notional='5')]})
+    candidate=N(symbol=symbol,generation=17,expires_ns=99)
+    p=object.__new__(StandalonePolicy)
+    p.slots=journal
+    p.bars=store
+    p.candles=NativeCandles(store)
+    p.facts=N(entry_clock=lambda *_:EntryClock(pair,E,price,E+MINUTE,True))
+    bot=N(policy=p,exchange=N(markets={pair:market},_leverage_tiers={pair:tiers},
+                            _api=N(fapiPublicGetKlines=fetch)),
+          wallets=N(get_total_stake_amount=lambda:1000.,get_available_stake_amount=lambda:1000.),
+          _sweep_offer=Sweep(symbol,1793472900000,1793473200000,E,price,None),
+          feed=N(candidate=lambda _:candidate),observed_ranked=lambda x:x is candidate)
+    try:
+        for key,w in (('1m',MINUTE),('5m',FIVE),('15m',QUARTER),('1h',HOUR)):
+            if w==HOUR and not cached:continue
+            store.record(symbol,w,tuple(ClosedBar(t,t+w,o,h,l,c,v,0. if q is None else q)
+                                         for t,o,h,l,c,v,q in AKE_CANDLES[key]))
+        token=ORDER_FACT.set(reason := [None])
+        try:
+            with patch('time.time_ns',return_value=now*1000000), \
+                 patch('time.monotonic_ns',return_value=1), \
+                 patch.object(Trade,'get_open_trades',return_value=[]):
+                facts,features=PaperBot.supplement_inputs(bot,pair)
+            boundary=E//HOUR*HOUR
+            assert calls==[dict(symbol=symbol,interval='1h',startTime=boundary-2*HOUR,
+                                endTime=boundary-1,limit=2)]
+            if facts is None:
+                return reason[0]
+            assert facts.structure40 and facts.reduce_to_half and features['scope'].end_ms==E
+            assert (facts.q5,facts.q1h)==(162222.363751,6690715.795853)
+            plan=paper_entry(facts,slots=journal,buffered_liquidation=archived_buffered_liquidation)
+            assert plan.quantity==64981. and math.isclose(plan.stake,151.145806,abs_tol=1e-9), (
+                f'C11_AKE_APPROVED_ARCHIVE_SIZE_MISMATCH expected=(64981,151.145806) actual={plan}')
+            assert (plan.price,plan.stop)==(.01163,.010933)
+            return plan
+        finally:
+            ORDER_FACT.reset(token)
+    finally:
+        store.db.close()
+
+
+ake_order=exact_ake_sweep_plan()
+assert exact_ake_sweep_plan(cached=True,failed_refresh=True)==ake_order
+assert exact_ake_sweep_plan(failed_refresh=True)=='ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE'
+print('C11_APPROVED_ARCHIVE_AKE_SWEEP_NATIVE_ORDER_PLAN_MATCHES')
