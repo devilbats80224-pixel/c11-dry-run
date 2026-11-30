@@ -31,8 +31,16 @@ class OiRange:
         return url
 
 
-def fetch_and_record(scope, *, wall, budget, store, send=None):
-    """Record only the exact response as observed; the caller owns scheduling."""
+@dataclass(frozen=True)
+class OiReceipt:
+    scope: OiRange
+    requested: int
+    seen: int
+    body: bytes
+
+
+def fetch_receipt(scope, *, wall, budget, send=None):
+    """Capture the typed public response off-thread, without a DB handle."""
     if type(scope) is not OiRange:
         raise ValueError('C11_ORIGINAL_OI_EXACT_RANGE')
     url=scope.url()
@@ -49,38 +57,53 @@ def fetch_and_record(scope, *, wall, budget, store, send=None):
     try:
         requested=wall()
         if requested<scope.end:
-            return False
+            return None
         budget.claim_public_oi_before_wire()
         try:
             response=send(prepared,verify=True,allow_redirects=False,timeout=(2,2),stream=True,
                           proxies={},cert=None)
             try:
                 if response.url!=prepared.url or response.history:
-                    return False
+                    return None
                 if response.status_code in (418,429):
                     budget.optional_wire_fault(response.status_code,retry_ms(response.headers,wall()) or 0)
-                    return False
+                    return None
                 if response.status_code!=200:
-                    return False
+                    return None
                 declared=response.headers.get('Content-Length')
                 if declared is not None and (not declared.isdecimal() or int(declared)>_CAP):
-                    return False
+                    return None
                 body=bytearray()
                 for chunk in response.iter_content(65_536):
                     body.extend(chunk)
                     if len(body)>_CAP:
-                        return False
+                        return None
                 if not body:
-                    return False
+                    return None
                 seen=wall()
             finally:
                 response.close()
         except RequestException:
-            return False
-        try:
-            return store.record_usd_oi(scope.symbol,scope.start,scope.end,requested,seen,bytes(body))
-        except ValueError:
-            return False
+            return None
+        return OiReceipt(scope,requested,seen,bytes(body))
     finally:
         if session is not None:
             session.close()
+
+
+def apply_receipt(receipt, *, store):
+    """Publish using the immutable wire clock, never the owner drain clock."""
+    if type(receipt) is not OiReceipt or type(receipt.scope) is not OiRange:
+        return False
+    scope=receipt.scope
+    try:
+        scope.url()
+        return store.record_usd_oi(scope.symbol,scope.start,scope.end,receipt.requested,
+                                   receipt.seen,receipt.body)
+    except ValueError:
+        return False
+
+
+def fetch_and_record(scope, *, wall, budget, store, send=None):
+    """Synchronous convenience used by the existing isolated wire fixture."""
+    return apply_receipt(fetch_receipt(scope,wall=wall,budget=budget,send=send),store=store)
