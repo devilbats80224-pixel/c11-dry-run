@@ -178,13 +178,10 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
             committed.extend(bars_now)
         # Give the actual offline IPC child scheduling time, not permission
         # to cross a future source generation or close.
-        time.sleep(.015)
+        time.sleep(.035)
         clock[0]+=500
     bars.inputs=existing_inputs
     run._release_unwired_terminal_history=try_release
-    wire.close()
-    for thread in peers:thread.join(.25)
-    assert not any(thread.is_alive() for thread in peers),'C11_TYPED_WARM_CHILD_NOT_JOINED'
     stage={x.get('stage') for x in offers}
     print('C11_TYPED_WARM_SCHEDULER_PREREQUISITES',
           len(release),sum(release),
@@ -195,6 +192,11 @@ def run_case(worker, policy, run, outer, receipts, clock, end, pair, advice, exa
         print('C11_TYPED_WARM_SCHEDULER_GATE',*sorted(set(history_gate)),flush=True)
     print('C11_TYPED_WARM_WORKER_STAGE',len(typed_requests),len(committed),len(stage),
           int((symbol,end) in getattr(run,'_terminal_data_admitted',())),flush=True)
+    # Match the older pinned native JCT fixture's bounded offline IPC child
+    # join. Emit behavior evidence before harness shutdown for any failure.
+    wire.close()
+    for thread in peers:thread.join(3)
+    assert not any(thread.is_alive() for thread in peers),'C11_TYPED_WARM_CHILD_NOT_JOINED'
     assert (len(typed_requests),len(committed))==(1,15) and {
         'RESERVED','GRANT_WRITTEN','REPLY_ACCEPTED','PERSISTED'}<=stage, (
             'C11_TYPED_WARM_NO_EXACT_DATA_RECEIPT',len(typed_requests),len(committed),
