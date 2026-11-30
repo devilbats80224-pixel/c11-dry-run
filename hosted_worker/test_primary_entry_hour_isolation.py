@@ -46,4 +46,30 @@ for error in (Refused('C11_PUBLIC_KLINE_RESPONSE'), sqlite3.OperationalError('sy
 assert probe() == (True, None, [(SYMBOL, E)])
 assert probe(signal=False) == (False, None, [])
 assert probe(elapsed=60000) == (False, 'NATIVE_READ_SCOPE_EXPIRED', [(SYMBOL, E)])
+# Required signal evidence still cannot produce a decision if the actual
+# primary handoff or computation fails.
+def required_failure(lane):
+    policy = object.__new__(StandalonePolicy)
+    policy.slots = N(ready=True)
+    failure = ValueError('fixture-content-must-not-leak')
+    policy.bars = N(inputs=(lambda *_a, **_k: None))
+    token = ACTIVE.set(marks := [None])
+    try:
+        options = (dict(side_effect=failure) if lane == 'handoff'
+                   else dict(return_value=(object(), object())))
+        with patch('time.time_ns', return_value=(E + 8021) * 1_000_000), \
+                patch('standalone_policy.native_primary_read', **options), \
+                patch.object(policy.bars, 'inputs', side_effect=failure), \
+                patch('standalone_policy._LOG.warning') as warning:
+            assert policy.primary_inputs(N(), PAIR, N(symbol=SYMBOL)) is None
+            diagnostic = str(warning.call_args)
+            assert 'INPUT_SHAPE_OR_COMPUTATION' in diagnostic
+            assert 'fixture-content-must-not-leak' not in diagnostic
+    finally:
+        ACTIVE.reset(token)
+    return marks[0]
+
+
+assert required_failure('handoff') == 'NATIVE_EVIDENCE_HANDOFF_ERROR'
+assert required_failure('features') == 'NATIVE_EVIDENCE_FEATURE_INPUT_ERROR'
 print('C11_PACKAGED_PRIMARY_SIGNAL_PRESERVED_DURING_ENTRY_HOUR_FAILURE')
