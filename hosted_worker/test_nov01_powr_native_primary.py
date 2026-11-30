@@ -20,6 +20,7 @@ LISTING = 1698373800000
 WARM = tuple(date(2026, 10, 28) + timedelta(days=i) for i in range(5))
 RECENT = (date(2026, 10, 31), date(2026, 11, 1))
 OFFICIAL_ARCHIVE_PINS = {
+    '1h-2026-11-01': 'c8e740d8c9cf9dd63e40c2abbc640fe73f560aa5b6e181de6f7ad3019da90975',
     '1m-2026-10-28': 'df5cdc016bd790cc13738f9b87d72d03e58f31f22a69b69ae14882074379303f',
     '1m-2026-10-29': '0b9460abf066502f0f005686f3bfbdff03fa539d883a41c4ae2a58077612cce3',
     '1m-2026-10-30': '7a8ffac5c66340032e6453f2e52a12aadd30d4f12dcead3483d82bd5ea788d97',
@@ -119,9 +120,111 @@ def main():
         assert (int(output['enter_long'].iloc[-1]),output['enter_tag'].iloc[-1])==(1,'c11_primary'), (
             'C11_NOV01_POWR_NATIVE_ENTRY_CALLBACK_DIVERGENCE')
         print('C11_NOV01_POWR_NATIVE_PRIMARY_FROM_OFFICIAL_INPUTS',END,verdict.state,flush=True)
+        prove_powr_exit_decision(store)
     finally:
         lane.close()
         store.db.close()
+
+
+def prove_powr_exit_decision(store):
+    """Use a documented original entry, not an isolated wallet or trade."""
+    from causal_bars import HOUR
+    from causal_exit_basis import CausalExitBasis, Holding, contour_context, live_choice
+    from closed_minute_basis import project_closed_minutes
+    from c11_native_rules import archived_buffered_liquidation
+    from live_signal_evidence import RuntimeRouteEvidence
+    from native_protection import FeatureSpan
+    from observer_store import ObserverStore
+    from unittest.mock import patch
+
+    exit_end=1793525520000
+    active=exit_end-MINUTE
+    published=1793525400000
+    stop=.0649
+    entry=.06264
+    qty=22872.
+    margin=286.540416
+    hard=.05889
+    tick=.00001
+    buffer=archived_buffered_liquidation(N(tiers=[dict(minNotional=0,maintenanceMarginRate=.015,maintAmt=0)],
+                                          price=entry,meta={'tick':tick}),qty,margin)
+    assert 0<buffer<hard<entry and qty*entry/5==margin
+    day=RECENT[-1]
+    replay={e:ClosedBar(t,e,*map(float,x)) for t,e,*x in kline_day(*load('1m',day),SYMBOL,'1m',day)
+              if END<e<=exit_end}
+    hours={e:ClosedBar(t,e,*map(float,x)) for t,e,*x in kline_day(*load('1h',day),SYMBOL,'1h',day)
+              if END//HOUR*HOUR-HOUR<=e<=active}
+    assert tuple(replay)==tuple(range(END+MINUTE,exit_end+MINUTE,MINUTE))
+    # Initial native booking was first observed inside its order minute.
+    # Exclude that in-progress entry minute exactly as the original C11
+    # replay ownership does; it is still public context for later windows.
+    first=END+MINUTE
+    from dataclasses import replace
+    start=Holding.start(END,entry,hard)
+    state=replace(start,old=replace(start.old,last_E=first),atr=replace(start.atr,last_E=first))
+    bot=N(policy=N(bars=store,facts=N(features=FeatureSpan(store,None))),
+          exchange=N(markets={PAIR:dict(id=SYMBOL,info={'onboardDate':LISTING})}))
+    # This object carries only archived identity for the native recurrence;
+    # it is not a Trade, SQLite position, order or authorization.
+    reference=N(pair=PAIR,open_rate=entry)
+    observer=ObserverStore(':memory:')
+    try:
+        for t,q in oi_day(*load('metrics',day),SYMBOL,day,quantity=True):
+            if END<=t and t+FIVE-1<=active:
+                observer.quantity(SYMBOL,t,t,t+FIVE-1,dict(symbol=SYMBOL,timestamp=t,sumOpenInterest=str(q)))
+        owner=RuntimeRouteEvidence(N(weak=observer.weak_quantity_pair)).holding
+        initial=END//HOUR*HOUR
+        store.record(SYMBOL,HOUR,(hours[initial-HOUR],hours[initial]))
+        # Terminal entry projections are available for feature continuation.
+        for w in (FIVE,QUARTER):
+            if not store.range(SYMBOL,w,END-w,END,END+1000):
+                store.record(SYMBOL,w,project_closed_minutes(store,SYMBOL,w,END-w,END,END+1000))
+        for e in range(END+MINUTE,active+MINUTE,MINUTE):
+            now=e+1000
+            store.record(SYMBOL,MINUTE,(replay[e],))
+            for w in (FIVE,QUARTER):
+                if e%w==0:
+                    projected=project_closed_minutes(store,SYMBOL,w,e-w,e,now)
+                    assert len(projected)==1, ('C11_NOV01_POWR_EXIT_AGGREGATE_GAP',e,w)
+                    store.record(SYMBOL,w,projected)
+            if e%HOUR==0:
+                store.record(SYMBOL,HOUR,(hours[e],))
+            if e<=first:
+                continue
+            with patch('time.time_ns',return_value=now*1_000_000):
+                successor=owner._step(bot,reference,SYMBOL,state,replay[e],tick,buffer,False,now)
+            assert successor and not successor.blocked, (
+                'C11_NOV01_POWR_EXIT_FIRST_HOLD_DIVERGENCE',e,successor and successor.blocked)
+            state=successor
+            if e==published:
+                assert state.atr.guard.loss.author_armed and state.atr.published==stop, (
+                   'C11_NOV01_POWR_ORIGINAL_TRAIL_NOT_PUBLISHED',e,state.atr.published)
+        witness=replay[exit_end]
+        assert (witness.op,witness.low)==(.06511,.06478) and witness.low<=stop<witness.op
+        now=active+20_000
+        assert not store.range(SYMBOL,MINUTE,active,exit_end,now), 'C11_NOV01_POWR_EXIT_SAW_UNCLOSED_CANDLE'
+        previous,highs=contour_context(store,SYMBOL,active,now)
+        basis=CausalExitBasis(0,PAIR,END,active,state,previous,highs)
+        assert live_choice(basis,witness.op,.06503) is None, 'C11_NOV01_POWR_PREVIOUS_ABOVE_TRAIL_EXITED'
+        assert live_choice(basis,witness.op,stop)==('ORIGINAL_ARMED_TRAIL_INTRABAR',stop), (
+            'C11_NOV01_POWR_ORIGINAL_TRAIL_OUTCOME_DIVERGENCE',state.floor())
+        # Official funding archive receipt SHA-256 454c1370...77b3.
+        # Only its 08:00:00.003 UTC row is within the position interval.
+        funding_time=1793520000003
+        assert END<funding_time<exit_end
+        d=Decimal
+        amount=d('22872')
+        funding=amount*d('.00975809')*d('.06237')
+        fees=amount*(d('.06264')+d('.0649'))*d('.0005')
+        net=amount*(d('.0649')-d('.06264'))-fees+funding
+        assert funding.quantize(d('.00000000000001'))==d('13.92017534051760')
+        assert net.quantize(d('.00000001'))==d('64.15234790')
+        assert d('902.74470759')+net.quantize(d('.00000001'))==d('966.89705549')
+        assert d('966.89705549')-d('49.97312')==d('916.92393549')
+        print('C11_NOV01_POWR_ORIGINAL_TRAIL_CAUSAL_NO_ORDER_PASS',exit_end,
+              str(funding),str(net),flush=True)
+    finally:
+        observer.db.close()
 
 
 if __name__=='__main__':
