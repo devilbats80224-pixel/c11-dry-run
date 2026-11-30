@@ -16,6 +16,7 @@ class Dose:
     weight_1m:int|None
     funding_requests_5m:int=0
     policy:str='ATTEST_1M_HEADER'
+    oi_requests_5m:int=0
 
 UNKNOWN=Dose(None,0,'IGNORE_1M_HEADER')
 
@@ -61,6 +62,18 @@ def classify_official(url):
             ('fromId' in q and ('startTime' in q or 'endTime' in q))):return UNKNOWN
         if 'startTime' in q and 'endTime' in q and int(q['endTime'])-int(q['startTime'])>=3600_000:return UNKNOWN
         return mk(20)
+    if p=='/futures/data/openInterestHist':
+        if (set(q)!={'symbol','period','startTime','endTime','limit'}
+                or not SYM.fullmatch(q['symbol']) or not q['symbol'].endswith('USDT')
+                or q['period']!='5m' or not clocks(q)):
+            return UNKNOWN
+        interval=300_000
+        start,end=int(q['startTime']),int(q['endTime'])
+        size=positive(q,'limit',0,500)
+        if (not size or not start or start%interval or end%interval
+                or (end-start)//interval+1!=size):
+            return UNKNOWN
+        return Dose(0,0,'IGNORE_1M_HEADER',oi_requests_5m=1)
     if p=='/fapi/v1/fundingRate':
         if (not set(q)<= {'symbol','startTime','endTime','limit'} or ('symbol'in q and not SYM.fullmatch(q['symbol'])) or
             not clocks(q) or positive(q,'limit',100,1000) is None):return UNKNOWN
