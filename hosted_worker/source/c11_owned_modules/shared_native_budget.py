@@ -22,6 +22,8 @@ class SharedNativeBudget:
         self.optional_banned=False
         self.unknown_incumbent=False
         self.funding_5m=deque()
+        self.oi_5m=deque()
+        self.oi_high_water=None
         self.pending={}
         self.sent={}
         self.escrow=0
@@ -82,6 +84,21 @@ class SharedNativeBudget:
         n,w=self.costs
         self.costs=(n+calls,w+weight)
         self.unknown_incumbent=self.unknown_incumbent or unknown or end<self.marker[1]
+
+    def claim_public_oi_before_wire(self):
+        """Charge the venue's rolling USD-M OI request pool, not candle weight."""
+        with self.lock:
+            at=self.wall()
+            if self.oi_high_water is not None and at<self.oi_high_water:
+                raise RuntimeError('C11_PUBLIC_OI_IP_CLOCK_ROLLBACK')
+            self.oi_high_water=at
+            if self.optional_banned or at<self.optional_pause_until:
+                raise RuntimeError('C11_PUBLIC_OI_IP_WIRE_PAUSED')
+            while self.oi_5m and self.oi_5m[0]<=at-300_000:
+                self.oi_5m.popleft()
+            if len(self.oi_5m)>=1000:
+                raise RuntimeError('C11_PUBLIC_OI_IP_RATE_EXHAUSTED')
+            self.oi_5m.append(at)
 
     def account_incumbent_before_wire(self,weight,*,funding_requests=0):
         # Never disallow existing protection here; upcoming optional claims

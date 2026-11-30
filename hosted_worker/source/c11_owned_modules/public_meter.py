@@ -15,7 +15,10 @@ class PublicWire:
         # Preserve the installed public-only guard before any accounting.
         self.checked_public(str(url),method,headers,body)
         dose=classify_official(url)
-        self.budget.account_incumbent_before_wire(dose.weight_1m,funding_requests=dose.funding_requests_5m)
+        if dose.oi_requests_5m:
+            self.budget.claim_public_oi_before_wire()
+        else:
+            self.budget.account_incumbent_before_wire(dose.weight_1m,funding_requests=dose.funding_requests_5m)
         return dose
     def after(self,response):
         headers=response.headers
