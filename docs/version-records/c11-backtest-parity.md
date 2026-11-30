@@ -30,3 +30,5 @@ ARM64 基準 46346572001 明確紅 C11_ORIGINAL_OI_PARALLEL_OWNER_LANE_MISSING�
 經 46352588215 實際封裝重現 C11_PUBLIC_OI_NOT_BOUND_TO_NATIVE_OWNER_CYCLE：原行情及歷史回呼有走，未呼叫 OI 回呼。修正 UnifiedScheduler 在保護流程後送現有已驗榜單給 OI，摘要與其他歷史工作保持原有流程；原服務停止時，同步關閉 OI 回呼，不留 detached work。正式 factory 設定和實際策略消費仍未完成或部署。
 
 原生 scheduler 回呼 9ca95c3 已通過封裝 46354325636。新增正式組成所需的 transport 及 owner store 測試：同一個 budget，風控當下不得新增行情請求，解除後可收行情，SQLite 只在原 owner 落庫，不觸發策略。
+
+共享額度組成回歸 46355812136 已明確紅 C11_PUBLIC_OI_COMPILED_TRANSPORT_BINDING_MISSING。新增構造原生 owner 資料 lane 的組件：共享同一交易所計量，在實際送公用 GET 前檢查幣種租約與風控狀態，保留原收件時間，只由 owner SQL 落庫，關閉時不留工作。仍未透過 installed_site_factory 預設啟用、不改策略或執行服務。

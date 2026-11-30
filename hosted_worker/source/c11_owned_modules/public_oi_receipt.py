@@ -39,7 +39,7 @@ class OiReceipt:
     body: bytes
 
 
-def fetch_receipt(scope, *, wall, budget, send=None):
+def fetch_receipt(scope, *, wall, budget, send=None, allowed=None):
     """Capture the typed public response off-thread, without a DB handle."""
     if type(scope) is not OiRange:
         raise ValueError('C11_ORIGINAL_OI_EXACT_RANGE')
@@ -56,7 +56,7 @@ def fetch_receipt(scope, *, wall, budget, send=None):
         send=session.send
     try:
         requested=wall()
-        if requested<scope.end:
+        if requested<scope.end or (allowed is not None and not allowed()):
             return None
         budget.claim_public_oi_before_wire()
         try:

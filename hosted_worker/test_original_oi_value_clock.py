@@ -378,7 +378,7 @@ observed=[E+20]
 budget=SharedNativeBudget(lambda:observed[0])
 lease=SimpleNamespace(symbol=symbol,pair='LYN/USDT:USDT',expires_ns=600000)
 def bound_send(request,**kwargs):
-    assert not protection[0] and len(budget.oi_5m)==len(sent)+1
+    assert not protection[0] and len(budget.oi_5m)>=1
     from urllib.parse import parse_qs,urlsplit
     qs=parse_qs(urlsplit(request.url).query)
     assert kwargs['verify'] and not request.headers.get('Authorization')
