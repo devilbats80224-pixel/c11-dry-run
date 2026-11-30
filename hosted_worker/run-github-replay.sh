@@ -188,6 +188,13 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/nov01-input-tools/historical_public_inputs.py,readonly"
             ;;
         esac
+        if [ "$test_name" = test_ake_unseeded_route.py ]; then
+            mkdir -m 755 "$out/ake-q-integrated"
+            set -- "$@" \
+                --mount "type=bind,src=$out/ake-q-integrated,dst=/ake-q-integrated,readonly" \
+                --mount "type=bind,src=$d/nov01_ake_q_wallet.py,dst=/ake-input-tools/nov01_ake_q_wallet.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_q_native_sweep.py,dst=/ake-input-tools/test_nov01_q_native_sweep.py,readonly"
+        fi
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
             "$@" \

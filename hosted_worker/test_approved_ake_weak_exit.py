@@ -342,7 +342,7 @@ def apply_native_engine(path, opening, rate, bid, visible_qty, market_reads, now
     return bot, trade, entry_raw['id']
 
 
-def exercise(*, mode, native=None, continued=None):
+def exercise(*, mode, native=None, continued=None, historical_open_book=False):
     bars = CausalBars(':memory:')
     observer = ObserverStore(':memory:')
     journal = continued[0].entry_journal if continued else CampaignJournal(':memory:')
@@ -351,21 +351,22 @@ def exercise(*, mode, native=None, continued=None):
     called = []
     terminal_open = MINUTES[-1][1]
     assert terminal_open == .011242
+    assert not historical_open_book or continued
     def opening(args):
         market_reads.append(('opening', args))
         return [[TERMINAL, str(terminal_open), 0, 0, 0, 0, TERMINAL+MINUTE-1, 0, 1]]
 
     def rate(*args, **kwargs):
         market_reads.append(('rate', args, kwargs))
-        return terminal_open - .000001
+        return terminal_open if historical_open_book else terminal_open - .000001
 
     if continued:
         from runtime_facts import NativeEvidence
         bot, trade = continued
         # Use the fixture's declared Binance tick precision before comparison
         # with the persisted native price; this is exact, not a tolerance.
-        bid = round(terminal_open - .000001, 6)
-        assert bid == .011241
+        bid = terminal_open if historical_open_book else round(terminal_open - .000001, 6)
+        assert bid == (.011242 if historical_open_book else .011241)
         assert journal is bot.slots
         (buy,) = trade.orders
         ref = buy.order_id

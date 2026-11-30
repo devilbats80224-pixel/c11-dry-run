@@ -306,7 +306,12 @@ def execute_discovered_buy(store, offer, now):
             assert len(book_calls)==1 and bot.wallets.get_available_stake_amount()<1000
             print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_FILL_PERSISTED',actual,flush=True)
             from test_approved_ake_weak_exit import exercise
-            exercise(mode='complete',continued=(bot,t))
+            integration = Path('/ake-q-integrated').is_dir()
+            trade_id = t.id
+            exercise(mode='complete',continued=(bot,t),historical_open_book=integration)
+            if integration:
+                from nov01_ake_q_wallet import after_ake_exit
+                after_ake_exit(bot,store,trade_id)
 
         finally:
             Trade.session.remove()
