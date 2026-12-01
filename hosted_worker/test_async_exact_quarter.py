@@ -90,7 +90,8 @@ wire.pump=lambda:None
 wire.start=lambda:None
 syms=('SYNTHUSDT','PEERUSDT')
 first=E-4*Q
-candidates=tuple(N(symbol=s,pair=s+'-pair',generation=1,expires_ns=2_000_000_000) for s in syms)
+candidates=tuple(N(symbol=s,pair=s+'-pair',generation=1,rank=i+1,ratio=23-i,
+                   received_at='same-source',expires_ns=2_000_000_000) for i,s in enumerate(syms))
 feed=N(latest_owner_observation=candidates)
 bot=N(observed_ranked=lambda c:any(x is c for x in feed.latest_owner_observation),feed=feed,
       _owned_original_cycle_deadline_ns=1_000_000_000,
@@ -108,10 +109,20 @@ for tag in first_tags.values():
 assert all(meter.already_sent(record[2]) for record in wire.waiting.values())
 clock[0]+=10
 # PEER is no longer current and cannot use SYNTH's late receipt or block it.
-feed.latest_owner_observation=candidates[:1]
+# EntryFeed rematerializes a distinct Ranked on each authentic read.
+refreshed=N(**vars(candidates[0]))
+assert refreshed is not candidates[0]
+for field,value in (('generation',2),('rank',8),('received_at','new-source'),
+                    ('ratio',91),('expires_ns',mono())):
+    changed=N(**(vars(refreshed)|{field:value}))
+    feed.latest_owner_observation=(changed,)
+    assert not owned._ranked(bot,candidates[0]),field
+feed.latest_owner_observation=(refreshed,)
+expired=N(**(vars(candidates[0])|{'expires_ns':mono()}))
+assert not owned._ranked(bot,expired), 'C11_FRESH_OBSERVATION_EXTENDED_ORIGINAL_LEASE'
 for sym,tag in first_tags.items():
     wire.inbound(dict(tag=tag,status=200,used=19,received=wall(),wire_ms=E+22,rows=[row(first)]))
-owned.cycle(bot,candidates[:1],due)
+owned.cycle(bot,(refreshed,),due)
 assert db.range(syms[0],Q,first,first+Q,wall()) and not db.range(syms[1],Q,first,first+Q,wall())
 assert not db.range(syms[0],MINUTE,first,first+MINUTE,wall())
 assert len(wire.waiting)==1
@@ -120,6 +131,6 @@ assert (retry.symbol,retry.start,retry.stop,retry.n)==(syms[0],first+Q,first+2*Q
 wire.inbound(dict(ready=tag,abi=3))
 clock[0]+=10
 wire.inbound(dict(tag=tag,status=200,used=19,received=wall(),wire_ms=E+33,rows=[row(first+Q)]))
-owned.cycle(bot,candidates[:1],due)
+owned.cycle(bot,(refreshed,),due)
 assert db.range(syms[0],Q,first,E,wall()) and not wire.waiting
 print('C11_DIRECT_15M_SHARED_OWNER_PARTIAL_EXACT_RETRY_AND_DROPPED_PEER')

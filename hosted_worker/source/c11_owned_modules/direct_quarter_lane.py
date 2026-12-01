@@ -58,8 +58,18 @@ class DirectQuarterLane:
         self.last_terminal={}
 
     @staticmethod
-    def _ranked(bot,c):
-        return bot.observed_ranked(c) and any(row is c for row in bot.feed.latest_owner_observation)
+    def _same_publication(a,b):
+        return (a.symbol,a.pair,a.generation,a.rank,a.ratio,a.received_at)==(
+                b.symbol,b.pair,b.generation,b.rank,b.ratio,b.received_at)
+
+    def _ranked(self,bot,c):
+        # EntryFeed intentionally makes a new Ranked object at each read.
+        # Recheck the identical immutable publication against a fresh
+        # authenticated observation, without extending the original lease.
+        now=self.mono()
+        return now<c.expires_ns and any(
+            self._same_publication(c,row) and now<row.expires_ns and bot.observed_ranked(row)
+            for row in bot.feed.latest_owner_observation)
 
     def validated_terminal_inputs(self,bot,c,scope):
         """Read data-only inputs, not a strategy authority or a fabricated minute."""
@@ -67,7 +77,7 @@ class DirectQuarterLane:
         from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15
         now=self.wall()
         proof=self.last_terminal.get(scope.symbol)
-        if (proof is None or proof[0] is not c or not self._ranked(bot,c)
+        if (proof is None or not self._same_publication(proof[0],c) or not self._ranked(bot,c)
                 or self.mono()>=c.expires_ns or (c.pair,c.symbol,c.generation)!=(scope.pair,scope.symbol,scope.generation)
                 or not scope.end<=now<scope.expires):
             return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
@@ -104,7 +114,7 @@ class DirectQuarterLane:
         from closed_minute_basis import project_closed_minutes
         now=self.wall()
         proof=self.last_terminal.get(scope.symbol)
-        if (proof is None or proof[0] is not c or proof[1] is not view.job or proof[2] is not view.row
+        if (proof is None or not self._same_publication(proof[0],c) or proof[1] is not view.job or proof[2] is not view.row
                 or not self._ranked(bot,c) or self.mono()>=c.expires_ns or not scope.end<=now<scope.expires
                 or not view.job.valid(now)):
             return False

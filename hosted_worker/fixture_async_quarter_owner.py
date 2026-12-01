@@ -54,5 +54,5 @@ def attach_quarter_fixture(scheduler, public):
         try:wire.close()
         finally:
             fixture.close()
-            return close()
+            close()
     history.close=finish

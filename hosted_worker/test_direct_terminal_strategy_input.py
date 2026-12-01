@@ -22,7 +22,7 @@ db.record(sym,Q,tuple(ClosedBar(t,t+Q,x,x+2,x-2,x,150.,15000.) for t,x in prefix
 terminal=ClosedBar(E-Q,E+90,101.,103.,99.,101.,150.,15000.)
 minutes=tuple(ClosedBar(t,t+M+1,100.,102.,98.,100.,10.,1000.) for t in range(E-10*M,E,M))
 db.record(sym,M,minutes)
-c=N(symbol=sym,pair='SYNTH/USDT:USDT',generation=7,expires_ns=500_000_000)
+c=N(symbol=sym,pair='SYNTH/USDT:USDT',generation=7,rank=1,ratio=23,received_at='committed-page',expires_ns=500_000_000)
 bot=N(feed=N(latest_owner_observation=(c,)),observed_ranked=lambda r:r is c,
       _owned_original_cycle_deadline_ns=400_000_000,
       policy=N(candles=N(market=lambda *_:None)))
@@ -97,6 +97,14 @@ assert (label, len(seen))==('ORIGINAL_NATIVE_CALLBACK',1),(label,seen)
 assert decision.state in ('NO_SIGNAL','PRIMARY_SIGNAL_ONLY','VETO','BLOCKED'),decision
 assert warm.publish(scope,lambda:frame,original_strategy)[0]=='HOLD_ALREADY_DRAINED' and len(seen)==1
 assert not forward.waiting and not warm.readable
+# Exact refreshed pub is accepted without permitting any newer/different
+# origin or treating its lease as an extension of this receipt.
+current=N(**vars(c))
+bot.observed_ranked=lambda r:r is current
+bot.feed.latest_owner_observation=(current,)
+assert lane.validated_terminal_inputs(bot,current,scope)[0]=='DIRECT_15M_WITH_AUTHENTIC_FINAL_TEN'
+c=current
+
 db.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',(sym,M,E-5*M))
 assert lane.validated_terminal_inputs(bot,c,scope)==('MINUTE_SERIES_INCOMPLETE',None)
 bot.feed.latest_owner_observation=()
