@@ -66,7 +66,7 @@ def callback(symbol, case, prime):
         db.record(symbol, QUARTER, quarters)
         db.record(symbol, MINUTE, minutes)
         db.set_segment(SegmentStart(symbol, fives[0].open_ms, fives[0].received_ms))
-        terminal = project_closed_minutes(db, QUARTER, E - QUARTER, E, now)
+        terminal = project_closed_minutes(db, symbol, QUARTER, E - QUARTER, E, now)
         need(type(terminal) is tuple and len(terminal) == 1, 'CANONICAL_TERMINAL_NOT_AVAILABLE', symbol=symbol)
         tuple_quot = (*quarters[:-1], terminal[0])
         # Archived strategy inputs are modeled by close times already validated;
