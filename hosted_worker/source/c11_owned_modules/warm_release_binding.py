@@ -55,6 +55,8 @@ class WarmReleaseBinding:
         self.readable={}
         self.late=None
         self.data_scope=None
+        self.data_typed_proof=None
+        self.typed_consumed={}
 
     def readiness_at(self,candidate,end,now):
         if get_ident()!=self.owner or type(now) is not int or not end<=now<end+QUARTER:
@@ -176,6 +178,7 @@ class WarmReleaseBinding:
             self.claimed.clear()
             self.renewal_only.clear()
             self.reused.clear()
+            self.typed_consumed.clear()
             self.readable={k:v for k,v in self.readable.items() if k[-1]==s.end}
         self.prefix={k:v for k,v in self.prefix.items() if (k.generation,k.end)==(s.generation,s.end)}
         self.selected={k for k in self.selected if (k.generation,k.end)==(s.generation,s.end)}
@@ -240,6 +243,9 @@ class WarmReleaseBinding:
             return 'WARM_REVISIT_SOURCE_LEASE_LOST'
         if sc.adapter.ready.authority(s,now) is not True:
             return 'WARM_REVISIT_CURRENT_AUTHORITY_LOST'
+        typed=getattr(self,'data_typed_proof',None)
+        if typed is not None and self.data_scope is s and sc.typed_warm_terminal(s,now) is not typed:
+            return 'WARM_REVISIT_SOURCE_LEASE_LOST'
         if sc.commit_and_decide.remaining()<=sc.adapter.ready.latency_budget:
             return 'WARM_REVISIT_OWNER_HEADROOM'
         return None
@@ -293,6 +299,7 @@ class WarmReleaseBinding:
         if type(start) is not int or not self.eligible(s,start):
             return False
         self.data_scope=s
+        self.data_typed_proof=None
         self.prepared=None
         armed=False
         try:
@@ -318,6 +325,73 @@ class WarmReleaseBinding:
         finally:
             if not armed:
                 self.data_scope=None
+
+    def _typed_candidate_batches(self,first,s):
+        from native_minute_projection import project
+        from typed_terminal_receipt import TypedTerminalReceipt
+        sc=self.sc
+        bot=sc.worker.freqtrade
+        now=sc.wall()
+        if (s not in self.selected or sc.marker!=(s.generation,s.end)
+                or (first.pair,first.symbol,first.generation,first.end)!=(s.pair,s.symbol,s.generation,s.end)
+                or s.expires>first.expires or not sc.plan.current(first,now)
+                or not sc.plan.current(s,now) or (s.pair,s.end) in self.renewal_only
+                or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
+                or getattr(bot,'_owned_revisit_reconciled',False) is not True
+                or not (getattr(bot,'_owned_revisit_no_positions',False) is True
+                        or getattr(bot,'_owned_revisit_protection_completed',False) is True)
+                or sc.commit_and_decide.remaining()<=sc.adapter.ready.latency_budget
+                or sc.plan.accepted_candidate(s) is None):
+            return None
+        row=sc.typed_warm_terminal(s,now)
+        if type(row) is not TypedTerminalReceipt:
+            return None
+        prefix=self.prefix[s]
+        if type(prefix) is not tuple:
+            prefix=fill_previous_five(prefix,s.end,row.raw,row.received_ms)
+            if prefix is None:return None
+        batches=project(s.end,row.raw,row.received_ms,now,prefix[0],prefix[1])
+        return (row,batches) if batches is not None else None
+
+    def typed_submission_can_wait(self,s):
+        # Checked readiness only, no reservation, no database mutation and
+        # no adoption of a stale generation. A failed proof leaves original
+        # native submission unchanged, including its canonical START clock.
+        sc=self.sc
+        now=sc.wall()
+        if not s.end<=now<s.expires:return False
+        row=sc.typed_warm_terminal(s,now)
+        used=getattr(self,'typed_consumed',{}).get((s.pair,s.end))
+        if used is not None and used is row and (s.pair,s.end) in self.claimed:
+            return sc.plan.current(s,now)
+        if row is None or (s.pair,s.end) in self.claimed:return False
+        strategy=sc.worker.freqtrade.strategy
+        owner=getattr(strategy,'_c11_native_entry_owner',None)
+        first=getattr(owner,'holds',{}).get(s.pair)
+        if first is None:return False
+        from native_entry_owner import exact_frame_end
+        try:
+            provider=strategy.dp.ohlcv(s.pair,'15m',copy=False,candle_type=strategy.config['candle_type_def'])
+            if exact_frame_end(provider)!=s.end:return False
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+            return False
+        return self._typed_candidate_batches(first,s) is not None
+
+    def prepare_typed(self,first,s):
+        if (s.pair,s.end) in self.claimed:
+            return False
+        candidate=self._typed_candidate_batches(first,s)
+        if candidate is None:
+            return False
+        row,batches=candidate
+        self.data_scope=s
+        self.data_typed_proof=row
+        if not self._current(s):
+            self.data_scope=None
+            self.data_typed_proof=None
+            return False
+        self.prepared=(first,s,row,batches,False)
+        return True
 
     def revisit(self,first,pair,end,*,fresh_source=None):
         sc=self.sc
@@ -495,7 +569,10 @@ class WarmReleaseBinding:
                     self._report_hold(s,'WARM_SELECTED_ATR_NOT_READY')
         # The archived incoming receipt and the already-durable old raw
         # rows are distinct. No retained old minute is a new 5m/15m input.
-        proof=('AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED',key,receipt.source_proof,batches,durable)
+        typed=receipt is self.data_typed_proof
+        source_label=('AUTHENTIC_TYPED_SHARED_CCXT_MINUTE_DERIVED'
+                      if typed else 'AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED')
+        proof=(source_label,key,receipt.source_proof,batches,durable)
         prior=tuple(r for r in self._retained_minutes if r.open_ms<s.end-QUARTER)
         if prior:
             proof=(*proof,('PREEXISTING_UNUSED_MINUTES',prior))
@@ -542,5 +619,7 @@ class WarmReleaseBinding:
                     # refusal. Only the read-only same-frame route can retry.
                     self.claimed.remove(dedupe)
                     self.renewal_only.add(dedupe)
+                elif typed:
+                    self.typed_consumed[dedupe]=receipt
                 return 'ORIGINAL_NATIVE_CALLBACK',output
         finally:del bot._c11_native_primary_handoff

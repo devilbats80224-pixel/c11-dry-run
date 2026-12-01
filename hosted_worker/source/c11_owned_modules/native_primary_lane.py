@@ -30,6 +30,7 @@ class NativePrimaryLane:
         self.last=None
         self.sweep_marker=None
         self.sweep_hints={}
+        self._typed_evidence={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -68,6 +69,18 @@ class NativePrimaryLane:
                 and o.tap.current(f) and o.run.plan.current(s,now)
                 and (s.generation,s.end,s.pair) not in o.run.plan.last)
 
+    def typed_terminal_receipt(self,scope,now):
+        if get_ident()!=self.thread:return None
+        proof=self._typed_evidence.get(scope.symbol)
+        if proof is None:
+            return None
+        if now>=proof.job.expires or (scope.end,scope.generation)>(proof.job.end,proof.job.generation):
+            # Do not preserve an expired in-memory route claim. Durable raw
+            # data remains ordinary data and grants no new-scope ownership.
+            del self._typed_evidence[scope.symbol]
+            return None
+        return proof if proof.matches(proof.job,scope,now) else None
+
     def authority(self,j,witness):
         if type(j) is SweepMinuteJob:
             return self.sweep_authority(j,witness)
@@ -87,6 +100,7 @@ class NativePrimaryLane:
             self.gate(hold)
             return
         if end!=self.marker:
+            self._typed_evidence.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()
@@ -383,6 +397,11 @@ class NativePrimaryLane:
         if not due():
             self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
+        from typed_terminal_receipt import TypedTerminalReceipt
+        typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
+        def retain_after_write():
+            if typed and due():
+                self._typed_evidence[j.symbol]=data
         sent,received,raw=data
         if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
@@ -395,11 +414,13 @@ class NativePrimaryLane:
                 # bars or revise the already recorded original verdict.
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
+                retain_after_write()
                 return
             if getattr(witness,'rpd_refill',False):
                 five=tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5))
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
+                retain_after_write()
                 return
             hist=[];terminal=[]
             for i in range(0,len(ar),15):
@@ -425,6 +446,7 @@ class NativePrimaryLane:
                 self.audit(j,'PERSIST_REJECTED','SQLITE_BUSY',response_ms=received)
             raise
         self.audit(j,'PERSISTED',response_ms=received)
+        retain_after_write()
         try:
             if due() and terminal:
                 raw=ar[-30:]
