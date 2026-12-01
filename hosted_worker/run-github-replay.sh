@@ -951,6 +951,7 @@ case "$2" in package-entry)
     oct_night_native_settlement
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
+    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge"
     ;;
     warm-missing-analysis)
         warm "$@"
