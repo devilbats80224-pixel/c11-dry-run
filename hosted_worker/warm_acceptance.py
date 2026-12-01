@@ -1016,6 +1016,17 @@ def main(outer):
             archived15=next(a for a in W['actual_public_receipts'] if a['timeframe']=='15m')
             row=next(r for r in archived15['raw_kline_rows'] if r[0]==E-QUARTER)
             assert archived15['receive_ms']<=clock[0]
+            if custody_case:
+                # This case starts with audited 15m history already
+                # available; the intended pending old authority is the
+                # original 1m, not a new async historical repair.
+                first=E-260*QUARTER
+                known=tuple(ClosedBar(r[0],archived15['receive_ms'],
+                            *(float(r[j]) for j in (1,2,3,4,5,7)))
+                            for r in archived15['raw_kline_rows'] if first<=r[0]<E-QUARTER)
+                assert len(known)==259 and known[0].open_ms==first
+                policy.bars.record('STBLUSDT',QUARTER,known)
+
             if divergent_fallback_case:
                 # Prior independently received direct basis cannot veto the
                 # later checked original 1m. Its timestamp remains pinned.
@@ -1555,6 +1566,9 @@ def recover_paper_after_process_exit(outer):
     ledger=ROOT/'trades.c11.paper.sqlite'
     policy=build_policy(ROOT)
     assert not policy.slots.recover_exact_paper_buy([]), 'C11_CRASH_RECOVERED_WITHOUT_DURABLE_FILL'
+    original_pair,original_end,fill_clock=json.loads((ROOT/'restart-native-fill-clock.json').read_text())
+    assert (original_pair,original_end)==(PAIR,E) and type(fill_clock) is int and E<fill_clock<E+60_000, (
+        'C11_RESTART_PREEXIT_NATIVE_CLOCK_NOT_WITNESSED')
     clean=os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='clean'
     before=json.loads((ROOT/'clean-handoff-fixture.json').read_text()) if clean else None
     if not clean:
@@ -1601,7 +1615,7 @@ def recover_paper_after_process_exit(outer):
             assert bot.entry_journal.ready and bot.entry_journal.owns(trade), (
                 'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED')
             receipt=bot.entry_journal.paper_buy_receipt(PAIR,E,trade.orders[0].order_id)
-            assert receipt is not None and receipt[2:]==(trade.open_rate,E+12000), (
+            assert receipt is not None and receipt[2:]==(trade.open_rate,fill_clock), (
                 'C11_CRASH_EXACT_FILL_RECEIPT_NOT_RESTORED')
             assert bot.entry_journal.db.execute('SELECT count(*) FROM c11_paper_buy_precommit').fetchone()==(0,)
             assert not bot.entry_journal.allow(E,'STBLUSDT',1) and not bot.create_trade(PAIR) and count('buy')==1, (

@@ -210,6 +210,13 @@ def prove_paper_lifecycle(worker, policy, initial_wire, native_callbacks, pair,
             activate_fill[0]=True
             try:
                 try:
+                    if restart in ('yes','clean'):
+                        # Independently witnessed by the fixture's upstream
+                        # native clock before either fill or recovery writes.
+                        # It is not read from the receipt under test.
+                        proof=Path('/c11-paper/restart-native-fill-clock.json')
+                        assert not proof.exists() and end<clock[0]<end+MINUTE
+                        proof.write_text(json.dumps((pair,end,clock[0])))
                     if restart=='yes':
                         with patch.object(bot.entry_journal,'acknowledge_paper_buy',
                                           side_effect=SimulatedInterruption):
