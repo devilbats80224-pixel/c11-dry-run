@@ -17,7 +17,7 @@ class NativeCandles:
         self.rpd_filled = set()
 
     def query(self, bot, symbol, width, start, end, limit, *, contiguous=False, primary_pull=False,
-              fallback_lease_ns=None):
+              fallback_lease_ns=None,fallback_close=None):
         owned=getattr(bot,'_c11_owned_data_lane',None)
         if (primary_pull and owned is not None and
                 owned.covers_native_public(symbol,width,start,end,limit)):
@@ -27,7 +27,11 @@ class NativeCandles:
         requested = time.time_ns() // 1_000_000
         need(0 < limit <= 1500 and end <= requested, 'C11_PUBLIC_KLINE_SCOPE')
         if fallback_lease_ns is not None:
-            need(end<=requested<end+MINUTE and time.monotonic_ns()<fallback_lease_ns,
+            close=end if fallback_close is None else fallback_close
+            if fallback_close is not None:
+                need(type(close) is int and width==MINUTE and close%QUARTER==0
+                     and close-QUARTER<=start<end<=close,'C11_EXACT_PRIMARY_FALLBACK_SCOPE')
+            need(close<=requested<close+MINUTE and time.monotonic_ns()<fallback_lease_ns,
                  'C11_PRIMARY_NATIVE_FALLBACK_EXPIRED')
         raw = bot.exchange._api.fapiPublicGetKlines(
             dict(symbol=symbol, interval=INTERVALS[width], startTime=start, endTime=end - 1, limit=limit))
@@ -67,10 +71,39 @@ class NativeCandles:
         if owned is None:
             return
         # The original owner may already hold a larger terminal receipt.
-        if any(owned.covers_native_public(symbol,MINUTE,end-n*MINUTE,end,n) for n in (1,30,45)):
+        coverage=getattr(owned,'covers_native_minute_interval',None)
+        if ((callable(coverage) and coverage(symbol,opened,end))
+                or owned.covers_native_public(symbol,MINUTE,opened,end,1)):
             return
         self.query(bot,symbol,MINUTE,opened,end,1,primary_pull=True,
                    fallback_lease_ns=candidate.expires_ns)
+
+    def _refill_nw_terminal_gaps(self,bot,owned,candidate,end):
+        start=end-QUARTER
+        tried=set()
+        coverage=getattr(owned,'covers_native_minute_interval',None)
+        while True:
+            now=time.time_ns()//1_000_000
+            if (not end<=now<end+MINUTE or time.monotonic_ns()>=candidate.expires_ns
+                    or not bot.observed_ranked(candidate)):
+                break
+            present={row[0] for row in self.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(candidate.symbol,MINUTE,start,end,now))}
+            missing=[t for t in range(start,end,MINUTE) if t not in present and t not in tried
+                     and not (callable(coverage) and coverage(candidate.symbol,t,t+MINUTE))]
+            if not missing:
+                break
+            first=missing[0]
+            tip=first+MINUTE
+            for opened in missing[1:]:
+                if opened!=tip:
+                    break
+                tip+=MINUTE
+            tried.update(range(first,tip,MINUTE))
+            self.query(bot,candidate.symbol,MINUTE,first,tip,(tip-first)//MINUTE,primary_pull=True,
+                       fallback_lease_ns=candidate.expires_ns,fallback_close=end)
+        return bool(self.store.range(candidate.symbol,MINUTE,start,end,time.time_ns()//1_000_000))
 
     def update_nw(self,bot,pair,symbol,end):
         self.market(bot,pair,symbol)
@@ -88,7 +121,10 @@ class NativeCandles:
         self.filled_nw_lanes={x for x in self.filled_nw_lanes if x[1]>=end-QUARTER}
         waiting=False
         minute_waiting=False
-        for width,count in ((MINUTE,30),(QUARTER,NW_WARM)):
+        # This independent fallback only needs the exact terminal quarter
+        # to produce a closed 15m price. Broader RPD history belongs to the
+        # authenticated original data owner and retains its own horizon.
+        for width,count in ((MINUTE,QUARTER//MINUTE),(QUARTER,NW_WARM)):
             start=end-count*width
             lane=pair,end,width
             if lane in self.filled_nw_lanes:continue
@@ -131,32 +167,26 @@ class NativeCandles:
                     # An already-owned terminal receipt can complete our 1m
                     # basis. Defer only if all earlier minutes are present;
                     # legitimate absence farther back still allows backup.
-                    old_end=end-30*MINUTE
+                    old_end=end-QUARTER
                     have,=self.store.db.execute(
                         'SELECT count(*) FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
                         'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,start,old_end,now)).fetchone()
                     if have==(old_end-start)//MINUTE:
                         continue
-            wire_start,wire_end,wire_count=start,end,count
             if width==MINUTE:
-                present={row[0] for row in self.store.db.execute(
-                    'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
-                    'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,start,end,now))}
-                missing=[t for t in range(start,end,MINUTE) if t not in present]
-                if missing:
-                    # One bounded request, no surrounding contiguous bars.
-                    # Any present islands inside it keep their original rows.
-                    wire_start,wire_end=missing[0],missing[-1]+MINUTE
-                    wire_count=(wire_end-wire_start)//MINUTE
-            self.query(bot,symbol,width,wire_start,wire_end,wire_count,primary_pull=True,
+                if self._refill_nw_terminal_gaps(bot,owned,candidate,end):
+                    self.filled_nw_lanes.add(lane)
+                else:
+                    # A valid short response keeps only observed data. The
+                    # next tick retries what is still absent and unowned.
+                    waiting=True
+                    minute_waiting=True
+                continue
+            self.query(bot,symbol,width,start,end,count,primary_pull=True,
                        fallback_lease_ns=candidate.expires_ns)
             if self.store.range(symbol,width,start,end,time.time_ns()//1_000_000):
                 self.filled_nw_lanes.add(lane)
             else:
-                # A 200 with empty/short/gapped raw rows may advance storage,
-                # but cannot poison success tracking. No extra request here:
-                # the next natural native owner cycle may attempt only the
-                # still missing lane if the same authority is still valid.
                 waiting=True
         if waiting:
             raise Refused('C11_PRIMARY_OWNER_PUBLIC_PENDING')
