@@ -314,6 +314,43 @@ with output.open() as view:
         exit 2
     fi
     cat "$out/nov-contiguous.log"
+    if ! (
+        mkdir -m 755 "$out/nov-aiot-listing" &&
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-aiot-retained-v1.json.gz" \
+          677f2ce71bf27c9332b375e44472b8ecc6ef3ee5c24ae6f1067e51bd56d90206 "$out/nov-aiot-source.json.gz" &&
+        name=AIOTUSDT-1m-2025-04-30.zip &&
+        url="https://data.binance.vision/data/futures/um/daily/klines/AIOTUSDT/1m/$name" &&
+        curl -fsS --proto '=https' --max-time 30 --retry 2 -o "$out/nov-aiot-listing/$name" "$url" &&
+        curl -fsS --proto '=https' --max-time 30 --retry 2 -o "$out/nov-aiot-listing/$name.CHECKSUM" "$url.CHECKSUM" &&
+        chmod 0444 "$out/nov-aiot-source.json.gz" "$out/nov-aiot-listing/$name" "$out/nov-aiot-listing/$name.CHECKSUM" &&
+        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+          --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+          --mount "type=bind,src=$d/test_nov_aiot_retained_terminal.py,dst=/nov-aiot-test.py,readonly" \
+          --mount "type=bind,src=$d/../release_regressions,dst=/ci-public,readonly" \
+          --mount "type=bind,src=$out/nov-aiot-source.json.gz,dst=/nov-aiot.json.gz,readonly" \
+          --mount "type=bind,src=$out/nov-aiot-listing,dst=/listing,readonly" \
+          --entrypoint python "$image" -B -c '
+import runpy,sys
+from inspect import getfile
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/ci-public"]
+t=runpy.run_path("/nov-aiot-test.py")
+for name, root in (("CausalBars","/opt/c11_worker"),("AutoColdAdmission","/opt/c11_owned_modules")):
+    assert Path(getfile(t[name])).is_relative_to(root), ("C11_NOV_AIOT_WRONG_PACKAGE",name)
+t["exercise"](t["inputs"](Path("/nov-aiot.json.gz"), Path("/listing/AIOTUSDT-1m-2025-04-30.zip"), Path("/listing/AIOTUSDT-1m-2025-04-30.zip.CHECKSUM")))
+' &&
+        grep -Fqx 'C11_NOV_AIOT_NATIVE_RETAINED_RPD_ATR_TERMINAL_NO_RANK 1793462400000 6015 15' "$out/nov-aiot.log"
+    ) >>"$out/nov-aiot.log" 2>&1; then
+        cat "$out/nov-aiot.log"
+        first="$(grep -E 'ValueError|AssertionError|Error:|curl:|C11_FIXTURE_' "$out/nov-aiot.log" | head -1)"
+        printf '%s\n' '### November AIOT retained-state terminal' \
+          '- Failed step: public-source verification or exact packaged native reconstruction.' \
+          '- Expected: 6,015 retained 1m bars plus 15 terminal bars, RPD and ATR/ER at the first November close, zero fabricated rank.' \
+          "- Actual / first confirmed failure: ${first:-expected exact terminal receipt absent; see test output}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/nov-aiot.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
