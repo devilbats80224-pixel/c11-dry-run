@@ -483,6 +483,15 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                failure="$(grep -E '^(AssertionError|[A-Za-z]+Error):' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; see packaged fixture traceback}"
+                printf '%s\n' '### C11 already-granted terminal data during native acquisition' \
+                    '- Failed step: packaged original-owner IPC and SQLite readback.' \
+                    '- Case: already-granted HTTP 200 for precisely 15 minutes; original same-symbol wire scheduled before owner drain.' \
+                    '- Expected: 15 ordinary native minutes retained; no second wire, wider bars or independent typed entry authority; removed scope refused.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_original_revisit_offer.py ]; then
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"

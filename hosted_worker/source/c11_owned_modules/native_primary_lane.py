@@ -413,6 +413,10 @@ class NativePrimaryLane:
         sent,received,raw=data
         retain_raw_only=not due() and self.receipt_authority(j,witness,sent)
         if retain_raw_only:
+            from typed_terminal_receipt import TypedTerminalReceipt
+            if type(data) is not TypedTerminalReceipt or not data.matches(j,s,o.run.wall()):
+                self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
+                return
             # The original job still owns its strategy handoff. Only write
             # immutable admitted minute rows; never synthesize a terminal
             # strategy proof, wider bars, or a second callback in this path.
