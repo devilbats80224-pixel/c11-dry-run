@@ -157,6 +157,32 @@ def known_send_lost_response_does_not_freeze_other_candidates():
     assert_reason('HISTORY_SHARED_METER_UNKNOWN',denied)
     meter.optional_wire_fault(429,60_000)
     assert_reason('HISTORY_BUDGET_PAUSED',meter)
+    # Run the same causal path through CCXT's installed async transport wrapper.
+    import asyncio
+    async def async_case(verified):
+        is_verified=lambda tls:tls is True
+        async def timeout(*args,**kwargs):
+            raise TimeoutError('offline fixture: async no response')
+        async def delivered(*args,**kwargs):
+            return exact
+        local=make_meter()
+        awire=PublicWire(local,lambda *_:None,lambda:clock,lambda:2400)
+        try:
+            await awire.wrap_async_request(timeout,is_verified,verified)('GET',endpoint)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError('C11_ASYNC_TIMEOUT_NOT_OBSERVED')
+        if not verified:
+            assert_reason('HISTORY_SHARED_METER_UNKNOWN',local)
+            return
+        assert await awire.wrap_async_request(delivered,is_verified,True)('GET',endpoint) is exact
+        assert local.meta==(clock//60_000,30,2400)
+        assert local._unreflected(clock//60_000)==1
+        assert local.try_reserve_history(page(33)) is not None, (
+            'C11_ASYNC_DEBITED_TIMEOUT_FREEZES_CURRENT_CANDIDATES',local.last_history_hold)
+    asyncio.run(async_case(True))
+    asyncio.run(async_case(False))
     print('C11_ACCOUNTED_TIMEOUT_RECOVERS_WITHOUT_WAIVING_UNKNOWN_OR_RATE_PAUSE')
 
 refill_uses_measured_ip_headroom_not_a_static_reserve()

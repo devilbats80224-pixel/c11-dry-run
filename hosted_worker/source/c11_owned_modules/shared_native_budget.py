@@ -143,6 +143,17 @@ class SharedNativeBudget:
             self._record_wire(at,weight)
             self._charge_incumbent_at(at,1,weight,False)
 
+    def retain_debited_timeout(self):
+        """Keep a known send charged when it has no attributable response."""
+        with self.lock:
+            key=self.wire_clock.get()
+            self.wire_clock.set(None)
+            if key is None or key not in self.wire_debits:
+                return False
+            # The timed-out request may still reach the venue. A different
+            # request's authenticated receipt must not settle this debit.
+            return True
+
     def mark_unaccounted(self):
         with self.lock:
             self.meta=None

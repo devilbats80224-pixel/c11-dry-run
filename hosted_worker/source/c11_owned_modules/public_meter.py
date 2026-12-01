@@ -1,6 +1,7 @@
 """Candidate pre-wire metering; no change or access to any account/private activity."""
 from urllib.parse import urlsplit, parse_qsl
 from collections.abc import Mapping
+from requests.exceptions import Timeout as RequestsTimeout
 
 from weight_catalog import classify_official
 from native_shadow_queue import retry_ms
@@ -47,8 +48,11 @@ class PublicWire:
             if classifier is not None:
                 kwargs={**kwargs,'allow_redirects':False,'timeout':(7,7),'stream':True}
             try:response=actual(prepared,**kwargs)
-            except Exception:
-                self.budget.mark_unaccounted()
+            except Exception as error:
+                if not (kwargs.get('verify') is True and isinstance(error,(TimeoutError,RequestsTimeout))
+                        and type(dose.weight_1m) is int and dose.weight_1m>0
+                        and self.budget.retain_debited_timeout()):
+                    self.budget.mark_unaccounted()
                 raise
             if classifier is not None:
                 refresh.finish(self,classifier,response,kwargs)
@@ -70,8 +74,12 @@ class PublicWire:
         async def request(method,url,**kwargs):
             dose=self.before(url,method,kwargs.get('headers'),kwargs.get('data'))
             try:response=await actual(method,url,**kwargs)
-            except BaseException:
-                self.budget.mark_unaccounted()
+            except BaseException as error:
+                tls=kwargs.get('ssl',default_ssl)
+                if not (isinstance(error,TimeoutError) and verified_ssl(tls)
+                        and type(dose.weight_1m) is int and dose.weight_1m>0
+                        and self.budget.retain_debited_timeout()):
+                    self.budget.mark_unaccounted()
                 raise
             tls=kwargs.get('ssl',default_ssl)
             authenticated=verified_ssl(tls) and not response.history and str(response.url)==str(url)
