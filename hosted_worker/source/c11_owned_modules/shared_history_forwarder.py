@@ -201,8 +201,7 @@ class SharedHistoryForwarder:
             self.waiting[tag][3]=monotonic()+POLL
             self.tx.append((frame({'go':tag,'until':min(expires,now+950)},256),(job,now)))
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
-        from primary_only_route import SweepMinuteJob
-        from typed_terminal_receipt import received_fragment,terminal_fragment
+        from primary_only_route import SweepMinuteJob,terminal_fragment
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
@@ -228,6 +227,7 @@ class SharedHistoryForwarder:
         elif terminal_fragment(job):
             # Never treat an authenticated short fragment as a full 15m
             # receipt. Preserve only its own returned, closed timestamps.
+            from typed_terminal_receipt import received_fragment
             proof=received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent)
             if proof is None:
                 self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)

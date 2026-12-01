@@ -63,6 +63,12 @@ class PrimaryMinuteJob:
         return page|{'bootstrap':True}
 
 
+def terminal_fragment(job):
+    return (type(job) is PrimaryMinuteJob and job.exact_partial is True
+            and job.end-Q<=job.start<job.stop<=job.end
+            and job.stop-job.start<Q)
+
+
 def sweep_missing_minute_ranges(start,stop,persisted,occupied):
     """Split a bounded authenticated gap span into actual unowned minutes."""
     if (type(start) is not int or type(stop) is not int

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from capture import digest, sanitize,sanitize_sweep_subset
 from causal_bars import MINUTE, QUARTER
 from native_minute_clock import admitted_closed_clock
-from primary_only_route import PrimaryMinuteJob
+from primary_only_route import PrimaryMinuteJob,terminal_fragment
 
 
 @dataclass(frozen=True)
@@ -57,11 +57,6 @@ def received_terminal(job,token,message,grant,now,charged):
     return TypedTerminalReceipt(job,grant,wire,received,raw,_pin(job,grant,wire,received,raw))
 
 
-
-def terminal_fragment(job):
-    return (type(job) is PrimaryMinuteJob and job.exact_partial is True
-            and job.end-QUARTER<=job.start<job.stop<=job.end
-            and job.stop-job.start<QUARTER)
 
 
 @dataclass(frozen=True)
