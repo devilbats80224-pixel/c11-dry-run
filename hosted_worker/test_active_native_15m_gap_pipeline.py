@@ -1,0 +1,86 @@
+"""Exercise the installed worker's active market hook and post-protection fallback."""
+from pathlib import Path
+from types import SimpleNamespace as N,ModuleType
+from unittest.mock import patch
+import sys
+p=Path(__file__).parent
+sys.path[:0]=[str(p/'source/c11_owned_modules'),str(p/'source/c11_worker'),
+              str(p/'source/c11_worker/ports'),str(p.parent/'native_ccxt_projection')]
+# The packaged image has real CandleType and StandalonePolicy. Local
+# source-only probes have no Freqtrade installed and use the same sentinel.
+try:
+    from freqtrade.enums import CandleType
+except ModuleNotFoundError:
+    enums=ModuleType('freqtrade.enums')
+    enums.CandleType=CandleType=N(FUTURES='futures')
+    sys.modules['freqtrade.enums']=enums
+    policy=ModuleType('standalone_policy')
+    policy.INPUT_ERRORS=(ValueError,TypeError)
+    sys.modules['standalone_policy']=policy
+from causal_bars import CausalBars,ClosedBar,MINUTE as M,QUARTER as Q
+from native_candles import NativeCandles
+from native_refresh_cycle import flat_native_refresh
+from feature_warmup import FeatureWarmup
+E=Q*900
+start=E-20*Q
+sym='SYNTHUSDT'
+pair='SYNTH/USDT:USDT'
+lo,busy,hi=E-17*Q,E-8*Q,E-6*Q
+misses={lo,busy,hi}
+candidate=N(pair=pair,symbol=sym,expires_ns=900_000_000)
+opened=E+4000
+wall=[opened]
+db=CausalBars(':memory:')
+db.record(sym,Q,tuple(ClosedBar(t,t+Q,100.,104.,99.,100.,150.,15000.)
+                      for t in range(start,E,Q) if t not in misses))
+db.record(sym,M,tuple(ClosedBar(t,t+M,100.,104.,99.,100.,10.,1000.)
+                      for t in range(E-Q,E,M)))
+market=dict(id=sym,symbol=pair,active=True,swap=True,linear=True,settle='USDT',quote='USDT')
+owner=N(covers_native_public=lambda *_:False,
+        covers_native_interval=lambda symbol,width,a,b:(symbol,width,a,b)==(sym,Q,busy,busy+Q))
+pre=[];wires=[];withheld={hi}
+def broad(keys,**kw):
+    pre.append((keys,kw.get('since_ms')))
+    return {}
+def endpoint(params):
+    assert (params['symbol'],params['interval'])==(sym,'15m')
+    t=params['startTime']
+    assert params['limit']==1 and t in (lo,hi) and params['endTime']==t+Q-1
+    wires.append(t)
+    return [] if t in withheld else [[t,'100','104','99','100','150',t+Q-1,'15000',1,'0','0','0']]
+exchange=N(refresh_latest_ohlcv=broad,markets={pair:market},_klines={},
+           _api=N(fapiPublicGetKlines=endpoint))
+bot=N(exchange=exchange,config={'dry_run':True},policy=N(bars=db,candles=NativeCandles(db)),
+      _owned_revisit_no_positions=True,_owned_revisit_reconciled=True,
+      _owned_original_cycle_deadline_ns=800_000_000,_c11_owned_data_lane=owner,
+      feed=N(latest_owner_observation=(candidate,)),observed_ranked=lambda row:row is candidate)
+key=(pair,'15m',CandleType.FUTURES)
+method=FeatureWarmup()
+def refresh():
+    with flat_native_refresh(bot) as due:
+        frame=exchange.refresh_latest_ohlcv([key],since_ms=start)
+        return due,frame
+with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_000), \
+     patch('feature_warmup.time.time_ns',side_effect=lambda:wall[0]*1_000_000), \
+     patch('native_candles.time.time_ns',side_effect=lambda:wall[0]*1_000_000), \
+     patch('feature_warmup.time.monotonic_ns',return_value=1000), \
+     patch('native_candles.time.monotonic_ns',return_value=1000):
+    due,frames=refresh()
+    assert not pre, ('C11_ACTIVE_NATIVE_REFRESH_ISSUED_UNSCOPED_WIDE_BACKUP',len(pre))
+    assert key not in frames
+    terminal,backup=due
+    assert backup=={(pair,sym,E):start} and not terminal
+    method.after_protection(bot,verified_cycle_rows=(candidate,),due_terminal=terminal,due_backup=backup)
+    assert wires==[lo,hi] and db.range(sym,Q,lo,lo+Q,wall[0])
+    withheld.clear()
+    due,frames=refresh()
+    terminal,backup=due
+    method.after_protection(bot,verified_cycle_rows=(candidate,),due_terminal=terminal,due_backup=backup)
+    assert wires==[lo,hi,hi] and not pre
+    db.record(sym,Q,(ClosedBar(busy,wall[0],100.,104.,99.,100.,150.,15000.),))
+    due,frames=refresh()
+    assert key in frames and len(frames[key])==20 and not any(due)
+    assert bot._c11_trial_native_frame_sources[key]=='direct_15m_fallback'
+    assert not db.range(sym,M,lo,lo+Q,wall[0]), 'C11_ACTIVE_FALLBACK_FABRICATED_MINUTES'
+    assert wires==[lo,hi,hi] and not pre
+print('C11_ACTIVE_NATIVE_REFRESH_EXACT_GAPS_AFTER_PROTECTION_AND_CANONICAL_FRAME')

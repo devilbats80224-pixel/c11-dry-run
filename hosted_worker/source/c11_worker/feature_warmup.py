@@ -61,7 +61,7 @@ class FeatureWarmup:
         self.next_attempt_ns=0
         self.last_symbol=None
 
-    def after_protection(self,bot,*,verified_cycle_rows=None,due_terminal=()):
+    def after_protection(self,bot,*,verified_cycle_rows=None,due_terminal=(),due_backup=None):
         from standalone_policy import INPUT_ERRORS
         # The data provider found an exact last-minute gap in this cycle.
         # Dispatch it only after protection, using the just-authenticated list.
@@ -79,6 +79,22 @@ class FeatureWarmup:
                     continue
                 try:
                     bot.policy.candles.refill_due_terminal_minute(bot,candidate,boundary)
+                except INPUT_ERRORS+(sqlite3.Error,):
+                    continue
+        if due_backup and verified_cycle_rows:
+            now=time.time_ns()//1_000_000
+            boundary=now//QUARTER*QUARTER
+            deadline=getattr(bot,'_owned_original_cycle_deadline_ns',None)
+            for candidate in verified_cycle_rows:
+                tick=time.monotonic_ns()
+                if deadline is None or tick>=deadline:
+                    break
+                key=(candidate.pair,candidate.symbol,boundary)
+                start=due_backup.get(key)
+                if type(start) is not int or tick>=candidate.expires_ns or not bot.observed_ranked(candidate):
+                    continue
+                try:
+                    bot.policy.candles.refill_due_backup(bot,candidate,boundary,start)
                 except INPUT_ERRORS+(sqlite3.Error,):
                     continue
         if verified_cycle_rows is not None:
