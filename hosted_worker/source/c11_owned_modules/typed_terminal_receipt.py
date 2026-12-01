@@ -1,6 +1,6 @@
 """Physical typed shared 1m receipt; carries market data, never strategy authority."""
 from dataclasses import dataclass
-from capture import digest, sanitize
+from capture import digest, sanitize,sanitize_sweep_subset
 from causal_bars import MINUTE, QUARTER
 from native_minute_clock import admitted_closed_clock
 from primary_only_route import PrimaryMinuteJob
@@ -84,8 +84,8 @@ class TerminalFragmentReceipt:
                 or self.source_proof!=_pin(job,self.grant_ms,self.wire_ms,self.received_ms,self.raw)):
             return False
         try:
-            return self.raw==tuple(map(tuple,sanitize(self.raw,'1m',job.stop,job.n,
-                                                     self.wire_ms,bootstrap=True)))
+            return self.raw==tuple(map(tuple,sanitize_sweep_subset(
+                list(map(list,self.raw)),job.start,job.stop,self.wire_ms)))
         except (ValueError,TypeError,ArithmeticError):
             return False
 
@@ -98,7 +98,7 @@ def received_fragment(job,token,message,grant,now,charged):
         if (any(type(x) is not int for x in (grant,wire,received))
                 or not job.end<=grant<=wire<=received<=now<job.expires or message['status']!=200):
             return None
-        raw=tuple(map(tuple,sanitize(message['rows'],'1m',job.stop,job.n,wire,bootstrap=True)))
+        raw=tuple(map(tuple,sanitize_sweep_subset(message['rows'],job.start,job.stop,wire)))
     except (KeyError,TypeError,ValueError,ArithmeticError):
         return None
     return TerminalFragmentReceipt(job,grant,wire,received,raw,_pin(job,grant,wire,received,raw))

@@ -189,6 +189,7 @@ class SharedHistoryForwarder:
             self.tx.append((frame({'go':tag,'until':min(expires,now+950)},256),(job,now)))
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
         from primary_only_route import SweepMinuteJob
+        from typed_terminal_receipt import received_fragment,terminal_fragment
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
@@ -211,18 +212,24 @@ class SharedHistoryForwarder:
                 self.finish(tag,(sent,received,rows))
                 return
             reason='SWEEP_INVALID_SUBSET'
+        elif terminal_fragment(job):
+            # Never treat an authenticated short fragment as a full 15m
+            # receipt. Preserve only its own returned, closed timestamps.
+            proof=received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent)
+            if proof is None:
+                self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)
+                self.finish(tag,None)
+                return
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
+            self.finish(tag,proof)
+            return
         elif count!=job.n: reason='ROW_COUNT'
         else:
             from primary_only_route import PrimaryMinuteJob
             proof=None
             if type(job) is PrimaryMinuteJob:
-                from typed_terminal_receipt import received_fragment,received_terminal,terminal_fragment
-                proof=(received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
-                       or received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent))
-                if terminal_fragment(job) and proof is None:
-                    self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)
-                    self.finish(tag,None)
-                    return
+                from typed_terminal_receipt import received_terminal
+                proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
             self.audit(job,'REPLY_ACCEPTED',**evidence)
             self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
             return
