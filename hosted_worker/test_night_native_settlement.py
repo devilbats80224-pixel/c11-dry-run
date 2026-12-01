@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace as N
 from unittest.mock import patch
 
@@ -18,6 +19,9 @@ from freqtrade.persistence import Order, Trade, init_db
 from freqtrade.wallets import Wallets
 from pandas import DataFrame, to_datetime
 
+from auto_cold_archive import retained_minute_prefix
+from closed_minute_basis import project_closed_minutes
+from cold_prefix import ColdPrefixAdmission
 from causal_bars import CausalBars, ClosedBar, FIVE, HOUR, MINUTE, QUARTER, SegmentStart
 from campaign_journal import CampaignJournal
 from c11_native_rules import archived_buffered_liquidation
@@ -30,6 +34,7 @@ from native_worker import PaperBot, config_for
 from runtime_facts import EntryClock, NativeEvidence
 from standalone_policy import StandalonePolicy, market_meta
 from test_night_archived_decision import FIXTURE, KEEP, PAIR, SYMBOL, select
+from verify_night_retained_public import open_projection
 
 ENTRY_PIN = '5b575a0ad9f2352a837c4e7d278bd6222ed00b09ac3fc3138c8213a555629b4d'
 
@@ -40,7 +45,35 @@ def read(path, pin):
     return json.loads(raw)
 
 
-def exercise_settlement(tape, entry, *, archived_atr):
+def install_retained_lineage(db, doc, rows, entry, now):
+    end, listing = doc['end_exclusive'], entry['listing']
+    origin, cutoff = doc['origin'], doc['cutoff']
+    assert end == KEEP and cutoff == end - QUARTER
+    native = tuple(ClosedBar(row[0], row[0] + MINUTE, *row[1:]) for row in rows)
+    db.record(SYMBOL, MINUTE, native)
+    assert db.contract_segment(SYMBOL, listing, now) is None
+    fact = N(symbol=SYMBOL, pair=PAIR, origin=listing, boundary=end, generation=1)
+    owner = N(store=db, phase_allows=lambda: True, tap=N(current=lambda offered: offered is fact),
+              check_store=lambda: None)
+    causal_prefix = db.range(SYMBOL, MINUTE, origin, cutoff, now)
+    assert len(causal_prefix) == 6015 and causal_prefix == native[:-15]
+    source, prepared = retained_minute_prefix(fact, causal_prefix, now, end + MINUTE, origin, Event())
+    lane = ColdPrefixAdmission({SYMBOL: source}, lambda: now)
+    try:
+        assert lane.install(owner, fact, prepared), 'C11_NIGHT_OWNER_RETAINED_INSTALL_REFUSED'
+    finally:
+        lane.close()
+    bound = db.contract_segment(SYMBOL, listing, now)
+    assert bound is not None and bound.open_ms == origin, 'C11_NIGHT_RETAINED_LINEAGE_MISSING'
+    fives = project_closed_minutes(db, SYMBOL, FIVE, end - 45 * MINUTE, end, now)
+    quarters = project_closed_minutes(db, SYMBOL, QUARTER, end - 260 * QUARTER, end, now)
+    assert len(fives) == 9 and len(quarters) == 260
+    db.record(SYMBOL, FIVE, fives)
+    db.record(SYMBOL, QUARTER, quarters[-1:])
+    return quarters, fives[-1]
+
+
+def exercise_settlement(tape, entry, *, archived_atr, retained=None):
     end = KEEP
     now = end + 4000
     clock = datetime.fromtimestamp(now / 1000, timezone.utc)
@@ -137,10 +170,15 @@ def exercise_settlement(tape, entry, *, archived_atr):
                 assert (owner, pair, e) == (bot, PAIR, archive_clock)
                 return EntryClock(pair, e, raw[-1].close, expiry, archive_known)
             bot.policy.facts.entry_clock = archived_entry_clock
-        db.set_segment(SegmentStart(SYMBOL, fives[0].open_ms, fives[0].received_ms))
-        for width, rows in ((MINUTE, raw), (FIVE, fives), (QUARTER, quarters),
-                            (HOUR, [ClosedBar(prior_hour[0], prior_hour[0] + HOUR, *prior_hour[1:])])):
-            db.record(SYMBOL, width, rows)
+        if retained is None:
+            db.set_segment(SegmentStart(SYMBOL, fives[0].open_ms, fives[0].received_ms))
+            for width, rows in ((MINUTE, raw), (FIVE, fives), (QUARTER, quarters)):
+                db.record(SYMBOL, width, rows)
+        else:
+            assert archived_atr is False  # forbid the archived-clock adapter
+            quarters, exact_five = install_retained_lineage(db, *retained, entry, now)
+            assert exact_five.quote == fives[-1].quote, 'C11_NIGHT_RECONSTRUCTED_QUOTE_DRIFT'
+        db.record(SYMBOL, HOUR, [ClosedBar(prior_hour[0], prior_hour[0] + HOUR, *prior_hour[1:])])
         state = db.rpd_progress(SYMBOL, end, now)
         assert state is not None and state.next_open == end
 
@@ -162,17 +200,22 @@ def exercise_settlement(tape, entry, *, archived_atr):
         try:
             with patch('time.time_ns', return_value=now * 1_000_000),                  patch('time.monotonic_ns', return_value=1),                  patch('freqtrade.strategy.interface.dt_now', return_value=clock),                  patch('freqtrade.freqtradebot.datetime', wraps=datetime) as ft_clock,                  patch('freqtrade.exchange.exchange.dt_now', return_value=clock),                  patch('freqtrade.persistence.trade_model.dt_ts', return_value=now),                  patch.object(Exchange, 'fetch_l2_order_book', orderbook):
                 ft_clock.now.return_value = clock
-                if not archived_atr:
+                if not archived_atr and retained is None:
                     assert db.contract_segment(SYMBOL, entry['listing'], now) is None
                     atr_status, atr_data = bot.policy.facts.features.warm(bot, PAIR, end, allow_fetch=False)
                     assert atr_status == 'ATR_ER_TRUSTED_ORIGIN_REQUIRED' and atr_data is None, (
                         'C11_NIGHT_NEGATIVE_SOURCE_AUTHORITY', atr_status)
+                if retained is not None:
+                    status, facts = bot.policy.facts.features.warm(bot, PAIR, end, allow_fetch=False)
+                    assert status == 'ATR_ER_KNOWN' and facts and facts['E'] == end, (
+                        'C11_NIGHT_NATIVE_ATR_RECONSTRUCTION', status)
+                    print('C11_NIGHT_NATIVE_ATR_RECONSTRUCTED_BEFORE_ENTRY', status, end, flush=True)
                 df = bot.strategy.advise_entry(frame, {'pair': PAIR})
                 direction, tag = bot.strategy.get_entry_signal(PAIR, '15m', df)
                 assert direction and tag == 'c11_primary' and trace.get('primary_receipt')
                 result = bot.execute_entry(PAIR, bot.wallets.get_trade_stake_amount(PAIR, 3), enter_tag=tag)
             receipts = [(r['reason'], r['phase']) for r in map(json.loads, events)]
-            if not archived_atr:
+            if not archived_atr and retained is None:
                 assert not result and not calls and Trade.get_trades().all() == []
                 assert ('ENTRY_FACTS_ATR_UNAVAILABLE', 'order') in receipts, receipts
                 print('C11_NIGHT_REAL_ORDER_PATH_REJECTS_UNBOUND_ATR_ORIGIN', atr_status, receipts, flush=True)
@@ -194,7 +237,8 @@ def exercise_settlement(tape, entry, *, archived_atr):
                     'SELECT amount,stake_amount,open_rate,stop_loss,leverage FROM trades'
                 ).fetchall()
                 assert rows == [actual] and reopened.execute('SELECT count(*) FROM orders').fetchone() == (1,)
-            print('C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED', actual, flush=True)
+            kind = 'RECONSTRUCTED_ATR' if retained is not None else 'ARCHIVED_ATR'
+            print('C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED', kind, actual, flush=True)
         finally:
             ADMISSION.reset(token)
             DIAGNOSTIC_SINK.reset(diagnostic)
@@ -208,3 +252,8 @@ if __name__ == '__main__':
     entry = read(sys.argv[2], ENTRY_PIN)
     exercise_settlement(tape, entry, archived_atr=False)
     exercise_settlement(tape, entry, archived_atr=True)
+    if len(sys.argv) == 5:
+        retained = open_projection(Path(sys.argv[3]), Path(sys.argv[4]))
+        exercise_settlement(tape, entry, archived_atr=False, retained=retained)
+    else:
+        assert len(sys.argv) == 3
