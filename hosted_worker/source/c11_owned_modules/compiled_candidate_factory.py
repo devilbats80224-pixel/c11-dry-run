@@ -229,6 +229,17 @@ class OriginalPlan:
                 return self._scope_deadline(key,row,scope,now)
         return 0
 
+    def strict_scope_within(self,scope,deadline,now):
+        # Only previously frozen original tickets have a strict retry floor.
+        # For the same exact contract/publication/close it can only tighten;
+        # the immutable ticket's original expiry is not rewritten.
+        key=(scope.generation,scope.end,scope.pair)
+        prior=self.last.get(key,())
+        saved=self.strict_retry.get(key)
+        return (saved is not None and saved[1]<=deadline
+                and any(owned is scope for _,owned,_ in prior)
+                and self.current(scope,now))
+
     def transport_still_due(self,j,now):
         if not j.end<=now<j.expires<=j.end+60_000:
             return False
