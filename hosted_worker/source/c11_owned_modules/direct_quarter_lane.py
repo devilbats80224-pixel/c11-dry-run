@@ -33,6 +33,23 @@ class DirectQuarterJob:
         return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,
                     width=Q,direct_quarter=True)
 
+@dataclass(frozen=True)
+class DirectTerminalView:
+    job: DirectQuarterJob
+    row: object
+    material: tuple
+    quarters: tuple
+
+    @property
+    def received_ms(self):
+        return self.row.received_ms
+
+    @property
+    def source_proof(self):
+        from committed_projection import canonical
+        return canonical((self.job.symbol,self.job.generation,self.job.end,
+                          self.job.start,self.job.stop,self.job.ticket,self.row))
+
 class DirectQuarterLane:
     """One slot per symbol on the existing async forwarding peer."""
     def __init__(self,wire,store,wall,mono,covers):
@@ -65,7 +82,39 @@ class DirectQuarterLane:
         bars,minutes,signal=self.store.recent_primary(scope.symbol,end,now)
         if not bars or type(bars[-1]) is not IndependentBackupCandle15 or signal is None:
             return 'DIRECT_15M_NOT_SELECTED',None
+        if signal.status=='UNKNOWN':return signal.reason,None
         return 'DIRECT_15M_WITH_AUTHENTIC_FINAL_TEN',(bars,minutes,signal)
+
+    def direct_terminal_view(self,bot,c,scope):
+        status,material=self.validated_terminal_inputs(bot,c,scope)
+        if material is None:
+            return status,None
+        _,job,row=self.last_terminal[scope.symbol]
+        end=scope.end
+        prefix=self.store.strategy_quarters(scope.symbol,end-len(material[0])*Q,end-Q,
+                                            self.wall(),terminal_end=end)
+        quarters=(*prefix,row)
+        if len(quarters)!=len(material[0]) or tuple((b.open_ms,b.close,b.received_ms) for b in quarters)!=tuple(
+                (b.open_ms,b.close,b.observed_ms) for b in material[0]):
+            return 'DIRECT_15M_STORED_VIEW_CHANGED',None
+        return status,DirectTerminalView(job,row,material,quarters)
+
+    def still_terminal_view(self,bot,c,scope,view):
+        from causal_bars import MINUTE
+        from closed_minute_basis import project_closed_minutes
+        now=self.wall()
+        proof=self.last_terminal.get(scope.symbol)
+        if (proof is None or proof[0] is not c or proof[1] is not view.job or proof[2] is not view.row
+                or not self._ranked(bot,c) or self.mono()>=c.expires_ns or not scope.end<=now<scope.expires
+                or not view.job.valid(now)):
+            return False
+        end=scope.end
+        if (self.store.range(scope.symbol,Q,end-Q,end,now)!=(view.row,)
+                or project_closed_minutes(self.store,scope.symbol,Q,end-Q,end,now)
+                or self.store.range(scope.symbol,MINUTE,end-len(view.material[1])*MINUTE,end,now)!=view.material[1]):
+            return False
+        return self.store.strategy_quarters(scope.symbol,end-len(view.quarters)*Q,end-Q,now,
+                                            terminal_end=end)==view.quarters[:-1]
 
     def cycle(self,bot,candidates,due):
         from closed_minute_basis import project_closed_minutes

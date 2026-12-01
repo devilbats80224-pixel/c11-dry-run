@@ -48,6 +48,55 @@ assert status=='DIRECT_15M_WITH_AUTHENTIC_FINAL_TEN' and ready is not None,(stat
 bars,raw,signal=ready
 assert isinstance(bars[-1],IndependentBackupCandle15) and bars[-1].close==101 and raw==minutes
 assert signal.status in ('NO_SIGNAL','NW15_PRIMARY_SIGNAL'),signal
+# Drive the existing owner's publish/once-only gate with real durable
+# five-minute recurrence and the original strategy seam (no mock decision).
+from causal_bars import FIVE,SegmentStart
+from coordinator import Scope as NativeScope
+from warm_release_binding import WarmReleaseBinding
+from committed_projection import FRAME_COLUMNS
+from c11_primary_decision_seam_v1.primary_seam import BoundOI,MinuteInput,Scope,decide
+from c11_primary_decision_seam_v1.exact_rpd5_join import join
+from c11_closed5_rejected_break_port_v1.rejected_break import ClosedMinute
+from pandas import DataFrame,to_datetime
+from decimal import Decimal
+origin=E-300*FIVE
+db.set_segment(SegmentStart(sym,origin,origin))
+series=((t,110+20*sin(i/7)+i/20) for i,t in enumerate(range(origin,E,FIVE)))
+db.record(sym,FIVE,tuple(ClosedBar(t,t+FIVE,v,v+2,v-2,v,50.,5000.) for t,v in series))
+rp=db.rpd_progress(sym,E,wall())
+assert rp is not None and rp.closed().known, 'C11_TEST_ORIGINAL_RPD_NOT_READY'
+bot.config={'dry_run':True}
+bot.native_paper_exchange=lambda:True
+bot._owned_revisit_no_positions=True
+bot._owned_revisit_reconciled=True
+sc=N(worker=N(freqtrade=bot),wall=wall,marker=(c.generation,E),
+     isolated_history=N(direct_quarter=lane),
+     adapter=N(ready=N(store=db,effective_expiry=lambda s,_:s.expires,authority=lambda *_:True,latency_budget=30)),
+     plan=N(current=lambda *_:True,accepted_candidate=lambda s:c),
+     commit_and_decide=N(remaining=lambda:1000))
+scope=NativeScope(c.pair,c.symbol,c.generation,E,E+400)
+warm=WarmReleaseBinding(sc)
+warm.selected.add(scope)
+assert warm.prepare_direct(scope,scope), 'C11_DIRECT_BACKUP_CANNOT_ARM_ORIGINAL_PUBLISHER'
+original=warm.frame(scope)
+frame=DataFrame(((x.open_ms,x.op,x.high,x.low,x.close,x.volume) for x in original),columns=FRAME_COLUMNS)
+frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
+seen=[]
+def original_strategy():
+    material,closed=bot._c11_native_primary_handoff.resolve(c.pair,c,E)
+    boundary=Scope(sym,E)
+    _,rpd=join(boundary,wall(),[closed])
+    ci=[MinuteInput(sym,x.received_ms,ClosedMinute(x.open_ms+M,x.high,x.low,x.close))
+        for x in material[1]]
+    decision=decide(boundary,as_of_ms=wall(),valid_until_ms=scope.expires,candle_symbol=sym,
+                    candles15=material[0],minutes=ci,oi=BoundOI(boundary,Decimal('23'),E,E+400),rpd=rpd)
+    seen.append(decision)
+    return decision
+label,decision=warm.publish(scope,lambda:frame,original_strategy)
+assert (label, len(seen))==('ORIGINAL_NATIVE_CALLBACK',1),(label,seen)
+assert decision.state in ('NO_SIGNAL','PRIMARY_SIGNAL_ONLY','VETO','BLOCKED'),decision
+assert warm.publish(scope,lambda:frame,original_strategy)[0]=='HOLD_ALREADY_DRAINED' and len(seen)==1
+assert not forward.waiting and not warm.readable
 db.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',(sym,M,E-5*M))
 assert lane.validated_terminal_inputs(bot,c,scope)==('MINUTE_SERIES_INCOMPLETE',None)
 bot.feed.latest_owner_observation=()

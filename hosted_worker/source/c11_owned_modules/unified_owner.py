@@ -457,6 +457,9 @@ class UnifiedScheduler:
                     and self.commit_and_decide.remaining()>self.adapter.ready.latency_budget)
         typed=self.typed_warm_planned_scope(pair,end)
         if typed is not None and self.warm.typed_submission_can_wait(typed):return True
+        if (still() and getattr(self.isolated_history,'direct_quarter',None) is not None
+                and fresh in self.warm.selected and self.warm._direct_view(fresh)[1] is not None):
+            return True
         return (still() and load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None)
 
     def requires_staged_revisit_frame(self,proof):
@@ -493,6 +496,7 @@ class UnifiedScheduler:
         self.warm.prepared=None
         self.warm.data_scope=None
         self.warm.data_typed_proof=None
+        self.warm.data_direct_view=None
         self._owned_prepared_analysis=None
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -536,11 +540,18 @@ class UnifiedScheduler:
             self._transition(first,'REVISIT_ORIGINAL_LEASE_EXPIRED')
             return False
         warm=self.warm.revisit(first,pair,end)
-        if warm is not None:return warm
+        if warm is True:return True
         typed=self.typed_warm_planned_scope(pair,end)
-        if typed is not None and self.warm.prepare_typed(first,typed):
+        if warm is None and typed is not None and self.warm.prepare_typed(first,typed):
             self._transition(typed,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
             return True
+        owned=next((r for r in self.covers.values() if (r.pair,r.end)==(pair,end)
+                    and r in self.warm.selected),None)
+        direct=owned if owned is not None else typed
+        if direct is not None and self.warm.prepare_direct(first,direct):
+            self._transition(direct,'WARM_DIRECT_15M_CURRENT_RECEIPT_ADOPT_READY')
+            return True
+        if warm is not None:return warm
         # Match first original proof and the already-owned triad. A later
         # source epoch or extension may not turn an earlier HOLD into entry.
         s=next((r for r in self.covers.values() if r.pair==pair and r.end==end),None)

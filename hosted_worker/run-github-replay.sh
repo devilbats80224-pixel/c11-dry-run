@@ -555,6 +555,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: do not request an already confirmed minute; only scope-matching charged fragments compose; strategy callback once.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_direct_terminal_strategy_input.py ]; then
+                failure="$(grep -E '^(AssertionError|ValueError):' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 direct terminal and authentic minutes' \
+                    '- Step: actual shared 15m receipt, durable strategy inputs and owner publisher.' \
+                    '- Case: terminal 15m and 1m differ; ten true closing minutes and independent RPD are available.' \
+                    '- Expected: exact strategy callback once, no duplicate wire; missing one genuine minute gives input-incomplete.' \
+                    "- Actual / first confirmed reason: ${failure:-inspect isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_async_exact_quarter.py ]; then
                 failure="$(grep -E '^(AssertionError|owner_child_protocol.PeerHold):' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 parallel exact 15m data-only receipts' \
