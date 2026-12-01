@@ -47,7 +47,7 @@ def exact_bars(records, width, expected_count):
     return rows
 
 
-def callback(symbol, case, prime):
+def callback(symbol, case, prime, *, E=E):
     pair = symbol[:-4] + '/USDT:USDT'
     now = E + 4000
     oi = case['oi']
@@ -115,24 +115,26 @@ def callback(symbol, case, prime):
         db.db.close()
 
 
-def run(path):
+def run(path, *, E=E, expected_symbols=EXPECTED_IDENTITY, pin=OPEN_TAPE_SHA,
+        schema='c11-oct-open-primary-input-v1'):
     need(Path(inspect.getfile(C11NativePaperCandidate)) ==
          Path('/opt/c11_worker/strategy/C11NativePaperCandidate.py'),
          'STRATEGY_IS_NOT_CANDIDATE_PACKAGE')
     actual_version = version('freqtrade')
     need(actual_version == '2026.10', 'ENGINE_VERSION', actual=actual_version)
     raw = path.read_bytes()
-    need(sha256(raw).hexdigest() == OPEN_TAPE_SHA, 'INPUT_CUSTODY_PIN', actual=sha256(raw).hexdigest())
+    need(sha256(raw).hexdigest() == pin, 'INPUT_CUSTODY_PIN', actual=sha256(raw).hexdigest())
     archive = json.loads(raw)
-    need(archive['close_ms'] == E and archive['schema'] == 'c11-oct-open-primary-input-v1'
-         and tuple(sorted(archive['cases'])) == EXPECTED_IDENTITY, 'INPUT_KEYS')
+    need(archive['close_ms'] == E and archive['schema'] == schema
+         and tuple(sorted(archive['cases'])) == expected_symbols
+         and archive['source'] == SOURCE, 'INPUT_KEYS')
     out = []
     for symbol, case in sorted(archive['cases'].items()):
         if case['readiness'] != 'ROLLING_HISTORY_PRESENT_NOT_LIVE_RPD_CHECKPOINT':
             row = dict(symbol=symbol, clock=E, source=case['origin'], callbacks=0,
                        terminal='UNKNOWN', reason=case['readiness'], receipt=False)
         else:
-            a, b = (callback(symbol, case, span) for span in (400, 260))
+            a, b = (callback(symbol, case, span, E=E) for span in (400, 260))
             # Not a strategy veto; disagreement exposes dependence on the initial
             # recurrence, which this archive cannot independently establish.
             verdict, why, proof = (a if a == b else ('UNKNOWN', 'OPENING_RPD_SEED_SENSITIVE', False))

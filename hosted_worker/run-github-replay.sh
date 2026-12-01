@@ -203,6 +203,36 @@ with open("/oct-contiguous-data.json") as src, open(sys.argv[-1]) as view:
         exit 2
     fi
     cat "$out/oct-contiguous.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-opening-public-tape.json.gz" \
+        f721dcb691ebf22d80dcd80e661bdcf97054af1c7e7f0de555a462301b4f4031 "$out/nov-opening.json.gz"
+    gzip -dc "$out/nov-opening.json.gz" >"$out/nov-opening.json"
+    chmod 0444 "$out/nov-opening.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_opening_primary.py,dst=/archived-opening.py,readonly" \
+        --mount "type=bind,src=$out/nov-opening.json,dst=/nov-opening.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+from pathlib import Path
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+data=runpy.run_path("/archived-opening.py")["run"](
+    Path("/nov-opening.json"), E=1793462400000,
+    expected_symbols=tuple("AIOTUSDT COWUSDT ESPORTSUSDT GWEIUSDT HANAUSDT HOTUSDT HYPERUSDT LSKUSDT REDUSDT RSRUSDT RUNEUSDT SLPUSDT SWARMSUSDT TURTLEUSDT UAIUSDT WETUSDT".split()),
+    pin="d47a23c014cd5ec77b8b5204c5831ee482a8f080cf65ea87d3ca8bc305af6d62",
+    schema="c11-nov-open-primary-input-v1")
+assert len(data["rows"])==16 and data["routes"]==("c11_primary",) and data["complete_month"] is False
+print("C11_NOV_OPENING_PACKAGED",json.dumps(data,ensure_ascii=False,sort_keys=True),flush=True)
+' >"$out/nov-opening.log" 2>&1; then
+        cat "$out/nov-opening.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 November opening native probe' \
+              '- Failed case: first November modeled close, all 16 candidates.' \
+              '- Expected: independently pinned OHLCV plus OI results from the packaged primary callback.' \
+              '- Actual: primary probe failed; exact first failed predicate in ARM64 build output.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/nov-opening.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
