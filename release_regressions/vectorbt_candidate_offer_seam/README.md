@@ -27,3 +27,13 @@ in the worktree or treat adapter component tests as portfolio acceptance.
 
 Run the helper's small tests with C11_FROZEN_RUN_SOURCE set to the original
 verified run.py; this only compiles its transformed body, never VectorBT.
+
+`run_candidate.py OCT|NOV IDEAL|STRESS` is the candidate arm entrypoint.
+Use the original hosted Python 3.12 / VectorBT 1.2.0 image, network off,
+an independently hash-verified portable archive read-only at
+`/opt/c11-frozen`, the candidate packet read-only at `/opt/c11-candidate`,
+and an empty scratch-only output mount at `/out`. Pass package, manifest,
+independent expected scope and all raw source digests explicitly. The
+runner refuses incomplete or edited input before importing VectorBT.
+Its `comparison.json` captures both aggregate results and rail-level output
+hashes for review; it never designates an aggregate match as Dry Run parity.

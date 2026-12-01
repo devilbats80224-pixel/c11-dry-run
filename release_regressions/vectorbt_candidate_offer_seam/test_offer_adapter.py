@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase,main
 import json
 import os
@@ -35,6 +36,25 @@ def read(events,scope,pins,**changes):
     return verified(packet,body,**args)
 
 class Tests(TestCase):
+    def test_candidate_cli_loads_only_complete_pinned_packet(self):
+        from run_candidate import load_offers
+        events,scope,pins=fixture()
+        body=b'\n'.join(map(encode,events))
+        fields=dict(schema='c11-installed-route-evaluation-v1',window='NOV',package='a'*64,
+                    input_pins=pins,scope=scope,events_sha256=digest(body))
+        raw=encode(fields)
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            (p/'manifest.json').write_bytes(raw)
+            (p/'events.jsonl').write_bytes(body)
+            args=('a'*64,digest(raw),digest(encode(scope)),encode(pins),p)
+            self.assertEqual(load_offers('NOV',*args).window,'NOV')
+            with self.assertRaisesRegex(ValueError,'WRONG_PACKET_WINDOW'):
+                load_offers('OCT',*args)
+            (p/'events.jsonl').write_bytes(body.splitlines()[0])
+            with self.assertRaisesRegex(ValueError,'FROZEN_SOURCE_PIN'):
+                load_offers('NOV',*args)
+
     def test_only_candidate_output_enters_offer_books(self):
         events,scope,pins=fixture()
         offers=read(events,scope,pins)

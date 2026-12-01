@@ -20,3 +20,11 @@ Pinned original file compilation and five lightweight contract cases. Old market
 實際 GitHub 基準檔的 run.py 與本機版因公開封存資料的三個依賴 SHA
 不同，不能混用。本支釘住兩段在 #127 通過的獨立封存 SHA；已實跑
 兩版的原始檔編譯正例、錯版和更動一個位元的負例。這不代表已執行候選回測。
+
+Added an isolated candidate-arm CLI using the pinned portable archive and
+original verified comparator context. It validates complete input before
+loading the original VectorBT engine and emits original vs candidate net
+realized P&L, equity net, close count, drawdown and output hashes. Its new
+unit case proves a missing/modified packet and mislabelled window cannot
+enter the runner. No existing tests were removed. This is not yet a full
+candidate portfolio run or a deployment.
