@@ -6,6 +6,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 STARTUP_REGRESSIONS={
+    'test_typed_terminal_receipt.py',
     'test_original_revisit_offer.py',
     'test_original_unwired_retry.py',
     'test_stale_analyzed_cache_revisit.py',
