@@ -637,9 +637,40 @@ runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
     grep -F 'C11_OCT_NIGHT_ARCHIVE_DECISION flat_keep ' "$log"
     grep -Fx 'C11_OCT_NIGHT_MISSING_AND_FUTURE_MINUTES_STAY_UNKNOWN' "$log"
 }
+oct_night_native_settlement() {
+    log="$out/oct-night-settlement.log"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/test_night_native_settlement.py,dst=/night-test/settlement.py,readonly" \
+        --mount "type=bind,src=$d/test_night_archived_decision.py,dst=/night-test/test_night_archived_decision.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-causal.json,dst=/night-public.json,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-paper-entry.json,dst=/night-entry.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/night-test"]
+import native_worker
+assert Path(native_worker.__file__)==Path("/opt/c11_worker/native_worker.py")
+sys.argv=["/night-test/settlement.py","/night-public.json","/night-entry.json"]
+runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
+        actual="$(grep -E 'AssertionError:|OperationalException:|C11_NIGHT_' "$log" | tail -1)"
+        printf '%s\n' '### NIGHT isolated native paper order' \
+          '- Step: packaged original Freqtrade callback to SQLite trades and journal.' \
+          '- Cases: unbound ATR source refusal first; original archived ATR and 1m-open quote proxy downstream.' \
+          '- Expected: first candidate refused without an order; downstream case one actual simulated fill and exact persisted quantity/stake.' \
+          "- Actual / first confirmed reason: ${actual:-runner/import without a stable decision; see fixture log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$log"
+        return 1
+    fi
+    cat "$log"
+    grep -F 'C11_NIGHT_REAL_ORDER_PATH_REJECTS_UNBOUND_ATR_ORIGIN ' "$log"
+    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED ' "$log"
+}
 case "$2" in package-entry)
     package_entry
     oct_night_historical
+    oct_night_native_settlement
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
     ;;
