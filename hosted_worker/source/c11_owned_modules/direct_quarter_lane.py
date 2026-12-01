@@ -33,22 +33,98 @@ class DirectQuarterJob:
         return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,
                     width=Q,direct_quarter=True)
 
+@dataclass(frozen=True)
+class DirectTerminalView:
+    job: DirectQuarterJob
+    row: object
+    material: tuple
+    quarters: tuple
+
+    @property
+    def received_ms(self):
+        return self.row.received_ms
+
+    @property
+    def source_proof(self):
+        from committed_projection import canonical
+        return canonical((self.job.symbol,self.job.generation,self.job.end,
+                          self.job.start,self.job.stop,self.job.ticket,self.row))
+
 class DirectQuarterLane:
     """One slot per symbol on the existing async forwarding peer."""
     def __init__(self,wire,store,wall,mono,covers):
         self.wire,self.store,self.wall,self.mono,self.covers=wire,store,wall,mono,covers
         self.pending={}
+        self.last_terminal={}
 
     @staticmethod
     def _ranked(bot,c):
         return bot.observed_ranked(c) and any(row is c for row in bot.feed.latest_owner_observation)
+
+    def validated_terminal_inputs(self,bot,c,scope):
+        """Read data-only inputs, not a strategy authority or a fabricated minute."""
+        from causal_bars import MINUTE
+        from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15
+        now=self.wall()
+        proof=self.last_terminal.get(scope.symbol)
+        if (proof is None or proof[0] is not c or not self._ranked(bot,c)
+                or self.mono()>=c.expires_ns or (c.pair,c.symbol,c.generation)!=(scope.pair,scope.symbol,scope.generation)
+                or not scope.end<=now<scope.expires):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        _,job,row=proof
+        if (job.symbol,job.generation,job.end)!=(scope.symbol,scope.generation,scope.end) or not job.valid(now):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        end=scope.end
+        if self.store.range(scope.symbol,Q,end-Q,end,now)!=(row,):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        if not self.store.range(scope.symbol,MINUTE,end-10*MINUTE,end,now):
+            return 'MINUTE_SERIES_INCOMPLETE',None
+        bars,minutes,signal=self.store.recent_primary(scope.symbol,end,now)
+        if not bars or type(bars[-1]) is not IndependentBackupCandle15 or signal is None:
+            return 'DIRECT_15M_NOT_SELECTED',None
+        if signal.status=='UNKNOWN':return signal.reason,None
+        return 'DIRECT_15M_WITH_AUTHENTIC_FINAL_TEN',(bars,minutes,signal)
+
+    def direct_terminal_view(self,bot,c,scope):
+        status,material=self.validated_terminal_inputs(bot,c,scope)
+        if material is None:
+            return status,None
+        _,job,row=self.last_terminal[scope.symbol]
+        end=scope.end
+        prefix=self.store.strategy_quarters(scope.symbol,end-len(material[0])*Q,end-Q,
+                                            self.wall(),terminal_end=end)
+        quarters=(*prefix,row)
+        if len(quarters)!=len(material[0]) or tuple((b.open_ms,b.close,b.received_ms) for b in quarters)!=tuple(
+                (b.open_ms,b.close,b.observed_ms) for b in material[0]):
+            return 'DIRECT_15M_STORED_VIEW_CHANGED',None
+        return status,DirectTerminalView(job,row,material,quarters)
+
+    def still_terminal_view(self,bot,c,scope,view):
+        from causal_bars import MINUTE
+        from closed_minute_basis import project_closed_minutes
+        now=self.wall()
+        proof=self.last_terminal.get(scope.symbol)
+        if (proof is None or proof[0] is not c or proof[1] is not view.job or proof[2] is not view.row
+                or not self._ranked(bot,c) or self.mono()>=c.expires_ns or not scope.end<=now<scope.expires
+                or not view.job.valid(now)):
+            return False
+        end=scope.end
+        if (self.store.range(scope.symbol,Q,end-Q,end,now)!=(view.row,)
+                or project_closed_minutes(self.store,scope.symbol,Q,end-Q,end,now)
+                or self.store.range(scope.symbol,MINUTE,end-len(view.material[1])*MINUTE,end,now)!=view.material[1]):
+            return False
+        return self.store.strategy_quarters(scope.symbol,end-len(view.quarters)*Q,end-Q,now,
+                                            terminal_end=end)==view.quarters[:-1]
 
     def cycle(self,bot,candidates,due):
         from closed_minute_basis import project_closed_minutes
         from causal_bars import MINUTE,ClosedBar
         from bridge_protocol import Refused
         self.wire.pump()
-        for symbol,(lane,job) in tuple(self.pending.items()):
+        for symbol,(candidate,job,row) in tuple(self.last_terminal.items()):
+            if not job.valid(self.wall()) or not self._ranked(bot,candidate):
+                del self.last_terminal[symbol]
+        for symbol,(lane,job,candidate) in tuple(self.pending.items()):
             if not lane.authority(job):
                 lane.close()
                 del self.pending[symbol]
@@ -69,6 +145,10 @@ class DirectQuarterLane:
                                                           lambda:lane.authority(job))
                 except Refused:
                     self.wire.audit(job,'PERSIST_REJECTED','DIRECT_QUARTER_CANONICAL_REFUSED')
+                    continue
+                terminal=next((bar for bar in bars if bar.open_ms==job.end-Q),None)
+                if terminal is not None and lane.authority(job):
+                    self.last_terminal[symbol]=(candidate,job,terminal)
         now=self.wall()
         end=now//Q*Q
         deadline=getattr(bot,'_owned_original_cycle_deadline_ns',None)
@@ -107,5 +187,5 @@ class DirectQuarterLane:
             lane=self.wire.lane(lambda j,c=c,job=job:j is job and job.valid(self.wall())
                 and self.mono()<c.expires_ns and self._ranked(bot,c))
             if lane.offer(job):
-                self.pending[c.symbol]=(lane,job)
+                self.pending[c.symbol]=(lane,job,c)
         self.wire.pump()
