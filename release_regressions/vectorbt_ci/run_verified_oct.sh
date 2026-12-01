@@ -24,6 +24,25 @@ fi
 scratch=$(mktemp -d "$temp_base/c11-vectorbt-verified.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 python3 -I -B "$script_dir/verify_oct_portable_archive.py" "$archive" "$pin" "$scratch/input" > "$scratch/input-proof.json"
+# The archive intentionally retains the old Mac-sized watcher. After every
+# source hash is proved, adapt only the scratch wrapper to the Linux runner.
+# The Docker cgroup remains 3 GiB and the original 240s deadline is unchanged.
+python3 -I -B - "$scratch/input/payload/run_frozen_oct.py" <<'PYTHON'
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+original = path.read_bytes()
+if sha256(original).hexdigest() != "5e2eabfd7cc680d012865025876d99dd5d7bfa7cad82a8e93f3a05070724d931":
+    raise SystemExit("C11_OCT_WRAPPER_PIN_MISMATCH")
+old = b"resource.getrusage(resource.RUSAGE_SELF).ru_maxrss>840*1024"
+new = b"resource.getrusage(resource.RUSAGE_SELF).ru_maxrss>2304*1024"
+if original.count(old) != 1:
+    raise SystemExit("C11_OCT_WRAPPER_WATCHDOG_UNVERIFIED")
+path.write_bytes(original.replace(old, new))
+print("C11_OCT_LINUX_WRAPPER_RSS_2304_MIB_CGROUP_3072_MIB")
+PYTHON
 if [[ ! -f $scratch/input/payload/run_frozen_oct.py || $(docker image inspect --format '{{.Id}}' "$image") != "$image" ]]; then
   printf '%s\n' 'C11_HOSTED_INPUT_RUNNER_OR_IMAGE_UNVERIFIED' >&2
   exit 2
