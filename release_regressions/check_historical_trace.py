@@ -29,6 +29,12 @@ def fail(code, **detail):
     raise ValueError(json.dumps(dict(code=code,**detail),default=str,sort_keys=True))
 
 
+def valid_venue_symbol(value):
+    # Compare original code points. Do not case-fold, normalize, or trim.
+    # The native venue token is a bounded Unicode alphanumeric identifier.
+    return type(value) is str and 1 <= len(value) <= 100 and value.isalnum()
+
+
 def read_header(line, engine):
     if not line:
         fail('C11_HISTORICAL_EMPTY_TRACE',engine=engine)
@@ -51,7 +57,7 @@ def rows(fp, header):
             fail('C11_HISTORICAL_INVALID_ROW',engine=header['engine'],row=i)
         clock,symbol,kind,n = d['clock'],d['symbol'],d['kind'],d['sequence']
         if (type(clock) is not int or not header['start_ms']<=clock<header['end_ms']
-                or type(symbol) is not str or not symbol or not symbol.isascii()
+                or not valid_venue_symbol(symbol)
                 or kind not in KIND or type(n) is not int or n<0
                 or type(d['values']) is not dict or set(d['values'])!=PAYLOAD[kind]):
             fail('C11_HISTORICAL_INVALID_EVENT',engine=header['engine'],row=i)
@@ -79,7 +85,7 @@ def read_eligibility(raw, expected, header):
     for i,row in enumerate(obj['eligible']):
         if (type(row) is not list or len(row)!=2 or type(row[0]) is not int
                 or not header['start_ms']<=row[0]<header['end_ms']
-                or type(row[1]) is not str or not row[1] or not row[1].isascii()):
+                or not valid_venue_symbol(row[1])):
             fail('C11_HISTORICAL_INVALID_ELIGIBILITY_KEY',row=i+1)
         key=tuple(row)
         if last is not None and key<=last:
