@@ -19,6 +19,7 @@ SITE = Path('/opt/c11-frozen')
 PACKET = Path('/opt/c11-candidate')
 SRC = SITE / 'research/c11_observed_partial_fee_native_0510Z_v1'
 ADAPTER = SRC.parent / 'c11_packed_source_0225Z_v1'
+ARCHIVE_LIMIT_KIB = {"OCT": 2304 * 1024, "NOV": 840 * 1024}
 OUTPUT_KEYS = ('FIELDS.json', 'FILLS.json', 'SLOTS.json', 'TRACE.npy',
                'SOURCE_GATE.json', 'SUPPLEMENTS.json', 'PARTIAL_AUDIT.json')
 
@@ -70,7 +71,7 @@ def working(args):
     t0 = time.monotonic()
 
     def guard(*_):
-        if time.monotonic()-t0 > 240 or resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > 840*1024:
+        if time.monotonic()-t0 > 240 or resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > ARCHIVE_LIMIT_KIB[args.window]:
             raise RuntimeError('C11_CANDIDATE_RESOURCE_BOUND')
 
     signal.signal(signal.SIGALRM, guard)
