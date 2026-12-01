@@ -69,7 +69,7 @@ def verified(manifest_raw,event_raw,*,package_pin,manifest_pin,scope_pin,input_p
         symbol,end,route=item
         require(type(symbol) is str and re.fullmatch(r'[^\s/\\]{1,22}USDT',symbol)
                 and type(route) is str and route in ROUTES and type(end) is int
-                and lo<end<=hi and end%ROUTES[route]==0,'SCOPE_IDENTITY')
+                and lo<=end<hi and end%ROUTES[route]==0,'SCOPE_IDENTITY')
         require(tuple(item) not in expected,'DUPLICATE_SCOPE')
         expected.add(tuple(item))
     require({x[2] for x in expected}==set(ROUTES),'UNMET_ORIGINAL_ROUTE')

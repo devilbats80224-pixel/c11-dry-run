@@ -28,3 +28,8 @@ realized P&L, equity net, close count, drawdown and output hashes. Its new
 unit case proves a missing/modified packet and mislabelled window cannot
 enter the runner. No existing tests were removed. This is not yet a full
 candidate portfolio run or a deployment.
+
+Candidate input day ranges use the same half-open Taipei interval as the
+continuous input shards: opening midnight included, terminal NAV mark excluded
+from entry scope. The before-fix test failed with `C11_VECTORBT_SCOPE_IDENTITY`
+for the first genuine clock and now also rejects terminal marks as new offers.

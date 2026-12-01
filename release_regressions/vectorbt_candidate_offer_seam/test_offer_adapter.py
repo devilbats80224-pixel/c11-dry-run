@@ -79,6 +79,20 @@ class Tests(TestCase):
         with self.assertRaisesRegex(ValueError,'WRONG_PACKAGE'):
             read(events,scope,pins,package_pin='c'*64)
 
+    def test_scope_includes_start_and_excludes_terminal_mark(self):
+        events,scope,pins=fixture()
+        lo,hi=WINDOW['NOV']
+        row=events[0]
+        row.update(end=lo, observed_ms=lo, source={
+            k:dict(pin=pins[k],closed_ms=lo,readable_ms=lo)
+            for k in ('candles','hour','oi')})
+        scope[0][1]=lo
+        self.assertIn((row['symbol'],lo),read(events,scope,pins).original)
+        row.update(end=hi,observed_ms=hi)
+        scope[0][1]=hi
+        with self.assertRaisesRegex(ValueError,'SCOPE_IDENTITY'):
+            read(events,scope,pins)
+
     def test_unexpected_clock_or_route(self):
         events,scope,pins=fixture()
         events[0]['observed_ms']=events[0]['end']+M
