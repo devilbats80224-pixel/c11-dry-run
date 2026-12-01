@@ -7,7 +7,7 @@ from collections import deque
 from threading import get_ident
 from sqlite3 import OperationalError, SQLITE_BUSY, SQLITE_LOCKED
 from bridge_protocol import Refused
-from capture import sanitize
+from capture import sanitize,sanitize_sweep_subset
 from causal_bars import ClosedBar,FIVE,QUARTER,MINUTE
 from closed_minute_basis import missing_projection_quarters, project_closed_minutes
 from rpd_checkpoint import RpdState,WARM
@@ -286,7 +286,7 @@ class NativePrimaryLane:
             self.audit(j,'PERSIST_REJECTED','SWEEP_INVALID_RECEIPT_CLOCK')
             return
         try:
-            rows=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=True)
+            rows=sanitize_sweep_subset(raw,j.start,j.stop,sent)
             bars=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7)))
                        for r in rows)
             # Concurrent owner paths may have filled some rows meanwhile.

@@ -104,4 +104,4 @@ class SweepMinuteJob:
                 and type(self.symbol) is str and self.symbol.endswith('USDT')
                 and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
-        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True)
+        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True,sweep_subset=True)
