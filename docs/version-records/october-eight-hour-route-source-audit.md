@@ -71,3 +71,8 @@ minute/state history, not a reason to reinterpret the strict route result.
 
 ## 尚未解決或未驗證
 This branch does not prove original ranks, signed collector arrivals, complete causal predecessor episodes, or full two-window strategy/ledger parity. No Mac image has been deployed.
+
+GitHub Actions 46588850420 proved the required test stopped at
+C11_FIXTURE_SOURCE_OR_PIN_UNREVIEWED. Register only this exact public release
+basename in the fetch allowlist. The compressed and decoded digest checks
+remain unchanged. No strategy or market-data policy changes.
