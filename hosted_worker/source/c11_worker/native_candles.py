@@ -67,7 +67,9 @@ class NativeCandles:
         if owned is None:
             return
         # The original owner may already hold a larger terminal receipt.
-        if any(owned.covers_native_public(symbol,MINUTE,end-n*MINUTE,end,n) for n in (1,30,45)):
+        coverage=getattr(owned,'covers_native_minute_interval',None)
+        if ((callable(coverage) and coverage(symbol,opened,end))
+                or owned.covers_native_public(symbol,MINUTE,opened,end,1)):
             return
         self.query(bot,symbol,MINUTE,opened,end,1,primary_pull=True,
                    fallback_lease_ns=candidate.expires_ns)
