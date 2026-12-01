@@ -152,6 +152,10 @@ class BoundOwnerHistory:
                           else ColdPrefixAdmission({},run.wall))
         self.io=BoundForwarder(run.queue.limiter,run.wall,self.due_to_send)
         self.shared_minute=SharedHistoryForwarder(run.queue.limiter,run.wall,trace=retained_page_trace(diagnostic_sink))
+        from direct_quarter_lane import DirectQuarterLane
+        self.direct_quarter=DirectQuarterLane(self.shared_minute,self.store,run.wall,run.plan.mono,
+                                              run.covers_native_interval)
+
         self.minute_admission=MinuteAdmissionLoop(
             self,self.shared_minute.lane)
         self.primary_admission=NativePrimaryLane(

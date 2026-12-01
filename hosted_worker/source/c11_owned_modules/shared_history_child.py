@@ -16,10 +16,16 @@ def millis():
 def decode_page(p):
     fields={'symbol','start','stop','count','width'}
     if (type(p) is not dict or set(p) not in (fields,fields|{'bootstrap'},fields|{'bootstrap','sweep_subset'},
-                                                     fields|{'bootstrap','terminal_subset'})
+                                                     fields|{'bootstrap','terminal_subset'},fields|{'direct_quarter'})
             or any(p[k] is not True for k in set(p)-fields)):
         raise PeerHold('C11_SHARED_PAGE_SHAPE')
     s,a,b,n,w=(p[k] for k in ('symbol','start','stop','count','width'))
+    if p.get('direct_quarter') is True:
+        q=900000
+        if (not quote_contract_shape(s) or len(s)>32 or any(type(v) is not int for v in (a,b,n,w))
+                or w!=q or not 0<a<b<=millis() or a%q or b%q or not 1<=n<=495 or b-a!=n*q):
+            raise PeerHold('C11_SHARED_EXACT_CLOSED_15M')
+        return dict(symbol=s,interval='15m',startTime=a,endTime=b-1,limit=n)
     bootstrap=p.get('bootstrap') is True
     grid,min_count=(60000,1) if bootstrap else (900000,15)
     if (not quote_contract_shape(s) or len(s)>32 or any(type(v) is not int for v in (a,b,n,w))
@@ -46,7 +52,8 @@ async def serve(sock,abi,session):
                 wire_ms=now;return True
             try:
                 async with asyncio.timeout(max(0,(until-at)/1000)):
-                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap,sweep_subset=sweep_subset)
+                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap,sweep_subset=sweep_subset,
+                                        direct_quarter=params['interval']=='15m')
                     status,used,at=t.status or 0,t.weight,millis()
             except TimeoutError:
                 at=millis()

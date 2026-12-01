@@ -81,22 +81,10 @@ class FeatureWarmup:
                     bot.policy.candles.refill_due_terminal_minute(bot,candidate,boundary)
                 except INPUT_ERRORS+(sqlite3.Error,):
                     continue
-        if due_backup and verified_cycle_rows:
-            now=time.time_ns()//1_000_000
-            boundary=now//QUARTER*QUARTER
-            deadline=getattr(bot,'_owned_original_cycle_deadline_ns',None)
-            for candidate in verified_cycle_rows:
-                tick=time.monotonic_ns()
-                if deadline is None or tick>=deadline:
-                    break
-                key=(candidate.pair,candidate.symbol,boundary)
-                start=due_backup.get(key)
-                if type(start) is not int or tick>=candidate.expires_ns or not bot.observed_ranked(candidate):
-                    continue
-                try:
-                    bot.policy.candles.refill_due_backup(bot,candidate,boundary,start)
-                except INPUT_ERRORS+(sqlite3.Error,):
-                    continue
+        owned=getattr(bot,'_c11_owned_data_lane',None)
+        reconcile=getattr(owned,'reconcile_direct_quarters',None)
+        if callable(reconcile) and verified_cycle_rows is not None:
+            reconcile(bot,verified_cycle_rows,due_backup or {})
         if verified_cycle_rows is not None:
             # The installed history owner already receives this batch through
             # its native scheduler. Do not send a second synchronous 5m/15m

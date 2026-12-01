@@ -75,6 +75,31 @@ class OwnedWrapper:
             if callable(revisit):
                 revisit(self.bot)
 
+    def reconcile_direct_quarters(self,bot,candidates,due):
+        if get_ident()!=self.owner or not self.yielded or bot is not self.bot:
+            return
+        history=getattr(self.scheduler,'isolated_history',None)
+        lane=getattr(history,'direct_quarter',None)
+        if lane is None and due:
+            # Missing optional machinery is a real unavailable-data outcome.
+            # Do not revert to an unowned/synchronous public refresh.
+            self.scheduler._count('DIRECT_15M_OWNER_UNBOUND')
+            from logging import getLogger
+            marker=getattr(self.scheduler,'marker',None)
+            if getattr(self,'_direct_owner_missing_marker',False)!=marker:
+                self._direct_owner_missing_marker=marker
+                getLogger(__name__).warning('C11_DIRECT_15M_OWNER_UNBOUND')
+        if lane is not None:
+            from sqlite3 import OperationalError,SQLITE_BUSY,SQLITE_LOCKED
+            from no_sqlite_busy import no_sqlite_busy
+            try:
+                with no_sqlite_busy(history.store.db):
+                    lane.cycle(bot,candidates,due)
+            except OperationalError as exc:
+                code=getattr(exc,'sqlite_errorcode',None)
+                if not(type(code) is int and (code&255) in (SQLITE_BUSY,SQLITE_LOCKED)):
+                    raise
+
     def covers_native_public(self,symbol,width,start,end,limit):
         if get_ident()!=self.owner or not self.yielded:
             return False
@@ -141,6 +166,11 @@ class DeferredOwnedWrapper:
         self.active=wrapper
         # Newly attached lane's protection fence remains closed; it may offer
         # only after the next full original worker protection cycle.
+
+    def reconcile_direct_quarters(self,bot,candidates,due):
+        self._owner()
+        if self.active is not None:
+            self.active.reconcile_direct_quarters(bot,candidates,due)
 
     def covers_native_public(self,*_):
         self._owner()

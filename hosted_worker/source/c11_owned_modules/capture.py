@@ -55,20 +55,20 @@ def sanitize(rows,tf,end,n,send,*,bootstrap=False):
         safe.append(list(row))
     return safe
 
-def sanitize_sweep_subset(rows,start,stop,send):
+def sanitize_sweep_subset(rows,start,stop,send,*,width=M):
     """Check a nonempty exact subset of one authenticated history request."""
     if (type(rows) is not list or any(type(t) is not int for t in (start,stop,send))
-            or start<=0 or start%M or stop%M or stop>send
-            or not 1<=len(rows)<=(stop-start)//M<=495):
+            or width not in (M,Q) or start<=0 or start%width or stop%width or stop>send
+            or not 1<=len(rows)<=(stop-start)//width<=495):
         raise ValueError('SWEEP_INVALID_PAGE_SHAPE')
     safe=[]
-    previous=start-M
+    previous=start-width
     for row in rows:
         if (type(row) is not list or len(row)!=12 or type(row[0]) is not int
-                or not previous<row[0]<stop or row[0]%M):
+                or not previous<row[0]<stop or row[0]%width):
             raise ValueError('SWEEP_INVALID_MINUTE_RANGE_OR_ORDER')
         previous=row[0]
-        safe.extend(sanitize([row],'1m',previous+M,1,send,bootstrap=True))
+        safe.extend(sanitize([row],'1m' if width==M else '15m',previous+width,1,send,bootstrap=width==M))
     return safe
 
 

@@ -36,7 +36,8 @@ def exercise(count, *, expected_slots, pair=PAIR, boundary=E, now=None, actual_a
         bot.active_pair_whitelist=[pair]
         bot._exit_lock=nullcontext()
         bot._measure_execution=nullcontext()
-        bot.exchange=N(reload_markets=lambda:None)
+        untouched_refresh=lambda *_a,**_kw: {}
+        bot.exchange=N(reload_markets=lambda:None,refresh_latest_ohlcv=untouched_refresh,markets={},_klines={})
         bot.feed=N(owner_cycle_stamp=lambda:1,warmup_observation_since=lambda _:())
         bot.pairlists=N(create_pair_list=lambda r:r)
         bot.dataprovider=N(refresh=lambda *_:events.append('data_refresh'),_msg_queue=[])
@@ -83,12 +84,12 @@ def exercise(count, *, expected_slots, pair=PAIR, boundary=E, now=None, actual_a
         # The native PaperBot and upstream Freqtrade process, position query,
         # protection loop and slot count remain unpatched. The fixture only
         # provides the surrounding service/market inputs and spies at the exits.
-        with patch('native_refresh_cycle.flat_native_refresh',return_value=nullcontext(set())), \
-             patch('native_worker.ordered_entry_pairs',return_value=[pair]), \
+        with patch('native_worker.ordered_entry_pairs',return_value=[pair]), \
              patch.object(FreqtradeBot,'enter_positions',
                  lambda _bot,slots:events.append((ORDER_PATH,slots)) or 0):
             assert bot.get_free_open_trades()==expected_slots
             bot.process()
+        assert bot.exchange.refresh_latest_ohlcv is untouched_refresh
         protected=[v for v in events if isinstance(v,tuple) and v[0]=='native_protection']
         advice=('original_advice',pair)
         assert len(protected)==count, ('C11_OPEN_POSITIONS_DID_NOT_REACH_NATIVE_PROTECTION',events)
