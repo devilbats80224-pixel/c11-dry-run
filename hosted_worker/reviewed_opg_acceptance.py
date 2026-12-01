@@ -279,6 +279,8 @@ def main(outer):
                 diagnostic_sink=phases.append,history_startup=hs,prepared_history_quarantine=(),reviewed_revision=source)),            patch.object(native,'OWNED_SCHEDULER_EXPECTED_SEAL',stage_pin.RUNTIME_SHA):
         w=PaperWorker(cfg,policy,f,obs)
         scheduler=getattr(w._c11_owned_scheduler,'active',w._c11_owned_scheduler).scheduler
+        from fixture_async_quarter_owner import attach_quarter_fixture
+        attach_quarter_fixture(scheduler,valid)
         selector=scheduler.commit_and_decide.multilane_prepare
         assert selector.source is source and receipt._used
         clock[0]=max(E+2000,max(x['receive_ms'] for x in W['actual_public_receipts'])+25)

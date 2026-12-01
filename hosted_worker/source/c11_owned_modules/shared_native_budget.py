@@ -253,7 +253,8 @@ class SharedNativeBudget:
 
     def _history_admission(self,j,cold_current):
         from primary_only_route import SweepMinuteJob
-        if type(j) is SweepMinuteJob and (cold_current is None or not j.valid(self.wall())
+        from direct_quarter_lane import DirectQuarterJob
+        if type(j) in (SweepMinuteJob,DirectQuarterJob) and (cold_current is None or not j.valid(self.wall())
                                           or cold_current(j) is not True):
             return False,None
         if self.marker is not None and self.marker[1]==j.end:
@@ -268,7 +269,7 @@ class SharedNativeBudget:
         # Off-window data only, bound to the existing protected history owner.
         # A current ordinary Page needs no entry marker, just like OPG recovery;
         # both still use the same real, current-minute IP quota and accounting.
-        if (type(j) not in (RecoveryPage,Page,MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob) or not j.valid(self.wall()) or
+        if (type(j) not in (RecoveryPage,Page,MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob,DirectQuarterJob) or not j.valid(self.wall()) or
                 self.wall()//900_000*900_000!=j.end or cold_current(j) is not True):
             return False,None
         return True,j.end
@@ -279,7 +280,8 @@ class SharedNativeBudget:
         from primary_only_route import PrimaryMinuteJob,SweepMinuteJob
         # Never derive this privilege from caller flags, ticket data, or
         # a fabricated object. Reviewed recovery jobs retain their old cap.
-        return type(job) in (MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob)
+        from direct_quarter_lane import DirectQuarterJob
+        return type(job) in (MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob,DirectQuarterJob)
 
     @staticmethod
     def _history_reason(denial):

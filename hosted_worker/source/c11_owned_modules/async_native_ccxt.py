@@ -72,8 +72,14 @@ class SharedNativeAsync:
         if any(getattr(self.exchange,k,None) for k in ('apiKey','secret','password','uid','accountId','walletAddress','privateKey')):
             raise ValueError('C11_ASYNC_UNSIGNED_ONLY')
 
-    async def page(self,params,before_wire,*,bootstrap=False,sweep_subset=False,response_witness=None):
-        if (set(params)!={'symbol','interval','startTime','endTime','limit'}
+    async def page(self,params,before_wire,*,bootstrap=False,sweep_subset=False,direct_quarter=False,response_witness=None):
+        if direct_quarter is True:
+            a,b,n=(params.get(k) for k in ('startTime','endTime','limit'))
+            if (set(params)!={'symbol','interval','startTime','endTime','limit'} or params['interval']!='15m'
+                    or bootstrap or sweep_subset or any(type(x) is not int for x in (a,b,n))
+                    or not 0<a<=b or a%900000 or (b+1)%900000 or not 1<=n<=495 or b+1-a!=n*900000):
+                raise ValueError('C11_ASYNC_QUARTER_SHAPE')
+        elif direct_quarter is not False or (set(params)!={'symbol','interval','startTime','endTime','limit'}
             or params['interval']!='1m' or type(params['limit']) is not int
             or type(bootstrap) is not bool or type(sweep_subset) is not bool or (sweep_subset and not bootstrap)
             or not (1<=params['limit']<=495 if bootstrap else
@@ -89,7 +95,9 @@ class SharedNativeAsync:
                 rows=await self.exchange.fapiPublicGetKlines(params)
                 if not (stamp.entered and stamp.status==200 and type(stamp.weight) is int and 0<=stamp.weight<=50000):
                     return stamp,()
-                if sweep_subset:
+                if direct_quarter:
+                    rows=sanitize_sweep_subset(rows,params['startTime'],params['endTime']+1,stamp.sent,width=900000)
+                elif sweep_subset:
                     rows=sanitize_sweep_subset(rows,params['startTime'],params['endTime']+1,stamp.sent)
                 else:
                     rows=sanitize(rows,'1m',params['endTime']+1,params['limit'],stamp.sent,bootstrap=bootstrap)

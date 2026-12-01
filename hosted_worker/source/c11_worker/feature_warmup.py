@@ -61,7 +61,7 @@ class FeatureWarmup:
         self.next_attempt_ns=0
         self.last_symbol=None
 
-    def after_protection(self,bot,*,verified_cycle_rows=None,due_terminal=()):
+    def after_protection(self,bot,*,verified_cycle_rows=None,due_terminal=(),due_backup=None):
         from standalone_policy import INPUT_ERRORS
         # The data provider found an exact last-minute gap in this cycle.
         # Dispatch it only after protection, using the just-authenticated list.
@@ -81,6 +81,10 @@ class FeatureWarmup:
                     bot.policy.candles.refill_due_terminal_minute(bot,candidate,boundary)
                 except INPUT_ERRORS+(sqlite3.Error,):
                     continue
+        owned=getattr(bot,'_c11_owned_data_lane',None)
+        reconcile=getattr(owned,'reconcile_direct_quarters',None)
+        if callable(reconcile) and verified_cycle_rows is not None:
+            reconcile(bot,verified_cycle_rows,due_backup or {})
         if verified_cycle_rows is not None:
             # The installed history owner already receives this batch through
             # its native scheduler. Do not send a second synchronous 5m/15m
