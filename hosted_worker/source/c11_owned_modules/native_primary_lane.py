@@ -86,6 +86,7 @@ class NativePrimaryLane:
             return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
+                and (not j.exact_partial or getattr(witness,'rpd_refill',False) is True)
                 and self.current(f,s,self.owner.run.wall()))
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
@@ -152,10 +153,13 @@ class NativePrimaryLane:
                     # The raw bootstrap owns earlier minutes; a native
                     # terminal request still owns only the last quarter.
                     missing={t for t in missing if t>=end-QUARTER}
-                for start,stop in (*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol)):
-                    missing.difference_update(range(start,stop,QUARTER))
+                busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol))
+                if not rpd_refill:
+                    for start,stop in busy:
+                        missing.difference_update(range(start,stop,QUARTER))
                 if not missing:continue
-                pages=iter(all_missing_pages(end,missing))
+                pages=(self.exact_rpd_pages(f.symbol,end,now,missing,busy) if rpd_refill
+                       else ((start,stop,False) for start,stop in all_missing_pages(end,missing)))
                 # A settled no-signal is not proof of stored 1m coverage.
                 # Restore missing raw minutes without reopening that verdict.
                 # Give decision-bearing candidates the whole tick first.
@@ -181,7 +185,8 @@ class NativePrimaryLane:
                 self.gate('NO_PID_HEADROOM',f.fact)
                 continue
             s=f.scope
-            j=PrimaryMinuteJob(f.symbol,f.fact.generation,end,s.expires,*req,token_hex(16))
+            start,stop,partial=req
+            j=PrimaryMinuteJob(f.symbol,f.fact.generation,end,s.expires,start,stop,token_hex(16),partial)
             self.audit(j,'PAGE_PLANNED')
             if self.pending.offer(j,f):
                 self.last=f.symbol
@@ -301,6 +306,34 @@ class NativePrimaryLane:
         except (Refused,ValueError,TypeError):
             self.audit(j,'PERSIST_REJECTED','SWEEP_NATIVE_BATCH_REFUSED',response_ms=received)
 
+    def exact_rpd_pages(self,symbol,end,now,missing,busy):
+        # The last quarter retains its original independently typed proof.
+        terminal=end-QUARTER
+        for left,right in all_missing_pages(end,missing-{terminal}):
+            present=tuple(r[0] for r in self.owner.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,left,right,now)))
+            for a,b in sweep_missing_minute_ranges(left,right,present,busy):
+                yield a,b,(a%QUARTER!=0 or b%QUARTER!=0)
+        if terminal in missing and not any(a<end and b>terminal for a,b in busy):
+            yield terminal,end,False
+
+    def partial_rpd_fives(self,symbol,new,now):
+        # Join the incoming gaps to exactly those already-admitted rows. A
+        # non-contiguous missing block cannot mint a premature wider candle.
+        store=self.owner.store
+        arrived={bar.open_ms:bar for bar in new}
+        def read(sym,width,start,stop,at):
+            rows=[]
+            for minute in range(start,stop,MINUTE):
+                hit=arrived.get(minute)
+                rows.extend((hit,) if hit is not None else store.range(sym,width,minute,minute+MINUTE,at))
+            return tuple(rows)
+        view=SimpleNamespace(range=read)
+        fields={bar.open_ms//FIVE*FIVE for bar in new}
+        return tuple(bar for t in sorted(fields) if not store.range(symbol,FIVE,t,t+FIVE,now)
+                     for bar in project_closed_minutes(view,symbol,FIVE,t,t+FIVE,now) or ())
+
     def missing_recent_rpd_minutes(self,f,s,now):
         # The 15m primary has already run. Reuse it and independently collect
         # only the 1m data needed for the original 5m warmup lower bound.
@@ -407,7 +440,7 @@ class NativePrimaryLane:
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
             return
         try:
-            ar=sanitize(raw,'1m',j.stop,j.n,sent)
+            ar=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=j.exact_partial)
             def bar(r):return ClosedBar(r[0],received,*(float(r[u]) for u in (1,2,3,4,5,7)))
             if getattr(witness,'projection_only',False):
                 # Data only: enrich the 1m basis, never rewrite older wider
@@ -417,8 +450,10 @@ class NativePrimaryLane:
                 retain_after_write()
                 return
             if getattr(witness,'rpd_refill',False):
-                five=tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5))
-                o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,five),(QUARTER,())),due)
+                incoming=tuple(map(bar,ar))
+                five=(self.partial_rpd_fives(j.symbol,incoming,o.run.wall()) if j.exact_partial
+                      else tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5)))
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
                 retain_after_write()
                 return

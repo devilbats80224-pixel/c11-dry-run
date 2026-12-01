@@ -37,19 +37,25 @@ class PrimaryMinuteJob:
     start:int
     stop:int
     ticket:str
+    exact_partial:bool=False
+    @property
+    def bootstrap(self):return self.exact_partial
     @property
     def n(self):return (self.stop-self.start)//M
     @property
     def weight(self):return 2 if self.n>=100 else 1
     def valid(self,now):
         return (type(now) is int and self.end<=now<self.expires<=self.end+M
-            and self.end%Q==self.start%Q==self.stop%Q==0
+            and self.end%Q==0 and type(self.exact_partial) is bool
+            and ((self.start%M==self.stop%M==0 and self.stop<=self.end-Q)
+                 if self.exact_partial else self.start%Q==self.stop%Q==0)
             and self.end-NW_WARM*Q<=self.start<self.stop<=self.end
             and self.stop-self.start<=PAGE and self.generation>0
             and type(self.symbol) is str and self.symbol.endswith('USDT')
             and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
-        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+        page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+        return page|{'bootstrap':True} if self.exact_partial else page
 
 
 def sweep_missing_minute_ranges(start,stop,persisted,occupied):
