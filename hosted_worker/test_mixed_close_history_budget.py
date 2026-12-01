@@ -126,8 +126,42 @@ def refill_uses_measured_ip_headroom_not_a_static_reserve():
     assert meter.last_history_hold=='HISTORY_BUDGET_PAUSED'
     print('C11_DATA_REFILL_HONORS_ACTUAL_IP_HEADROOM_AND_BACKOFF')
 
+
+def known_send_lost_response_does_not_freeze_other_candidates():
+    from public_meter import PublicWire
+    meter=make_meter(used=20)
+    wire=PublicWire(meter,lambda *_:None,lambda:clock,lambda:2400)
+    endpoint='https://fapi.binance.com/fapi/v1/time'
+    prepared=SimpleNamespace(url=endpoint,method='GET',headers={},body=None)
+    def lost_response(*args,**kwargs):
+        raise TimeoutError('offline fixture: no response')
+    try:
+        wire.wrap_sync_send(lost_response)(prepared,verify=True)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError('C11_KNOWN_DEBIT_FIXTURE_TIMEOUT_NOT_OBSERVED')
+    exact=SimpleNamespace(url=endpoint,status_code=200,history=[],
+                          headers={'X-MBX-USED-WEIGHT-1M':'30'})
+    assert wire.wrap_sync_send(lambda *a,**k:exact)(prepared,verify=True) is exact
+    assert meter.meta==(clock//60_000,30,2400)
+    assert meter._unreflected(clock//60_000)==1, 'C11_LOST_WIRE_DEBIT_MUST_STILL_COUNT'
+    direct=SimpleNamespace(native_task=None,ticket='ab'*16,deadline=E+60_000,
+                           weight=2,generation=GENERATION,end=E)
+    grant=meter.try_reserve(direct)
+    assert grant is not None and meter.claim_send(grant,direct), (
+        'C11_ACCOUNTED_OLD_TIMEOUT_FREEZES_CURRENT_CANDIDATES',meter.last_reserve_status)
+    denied=make_meter(used=20)
+    denied.account_incumbent_before_wire(None)
+    denied.note_authoritative_ip_header(clock,30,2400)
+    assert_reason('HISTORY_SHARED_METER_UNKNOWN',denied)
+    meter.optional_wire_fault(429,60_000)
+    assert_reason('HISTORY_BUDGET_PAUSED',meter)
+    print('C11_ACCOUNTED_TIMEOUT_RECOVERS_WITHOUT_WAIVING_UNKNOWN_OR_RATE_PAUSE')
+
 refill_uses_measured_ip_headroom_not_a_static_reserve()
 main()
+known_send_lost_response_does_not_freeze_other_candidates()
 
 
 def original_headroom_not_local_micro_budget():
