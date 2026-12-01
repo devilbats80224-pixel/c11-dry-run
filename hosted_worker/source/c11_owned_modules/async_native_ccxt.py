@@ -18,6 +18,7 @@ context=ContextVar('c11_kline_request',default=None)
 class Ticket:
     expected:dict
     before_wire:Callable
+    response_witness:Callable|None=None
     entered:bool=False
     sent:int|None=None
     received:int|None=None
@@ -46,6 +47,12 @@ class CandleSession:
             w=response.headers.get('x-mbx-used-weight-1m')
             if w is not None and w.isascii() and w.isdecimal() and len(w)<=5:
                 t.weight=int(w)
+            if (t.response_witness is not None and t.status==200
+                    and type(t.weight) is int and 0<=t.weight<=50000):
+                # We already received authentic HTTP headers. Unlike a
+                # reservation, GO, or on_request_headers_sent trace, this
+                # necessarily proves the request really left the child.
+                await t.response_witness(t.sent,time_ns()//1_000_000)
             length=response.content_length
             if type(length) is int and length>BODY_CAP:raise ValueError('C11_ASYNC_BODY_CAP')
             body=bytearray()
@@ -65,7 +72,7 @@ class SharedNativeAsync:
         if any(getattr(self.exchange,k,None) for k in ('apiKey','secret','password','uid','accountId','walletAddress','privateKey')):
             raise ValueError('C11_ASYNC_UNSIGNED_ONLY')
 
-    async def page(self,params,before_wire,*,bootstrap=False,sweep_subset=False):
+    async def page(self,params,before_wire,*,bootstrap=False,sweep_subset=False,response_witness=None):
         if (set(params)!={'symbol','interval','startTime','endTime','limit'}
             or params['interval']!='1m' or type(params['limit']) is not int
             or type(bootstrap) is not bool or type(sweep_subset) is not bool or (sweep_subset and not bootstrap)
@@ -75,7 +82,7 @@ class SharedNativeAsync:
                    or params['startTime']%60000 or (params['endTime']+1)%60000))
             or params['endTime']+1-params['startTime']!=params['limit']*60000):
             raise ValueError('C11_ASYNC_PAGE_SHAPE')
-        stamp=Ticket({k:str(v) for k,v in params.items()},before_wire)
+        stamp=Ticket({k:str(v) for k,v in params.items()},before_wire,response_witness)
         reset=context.set(stamp)
         try:
             try:

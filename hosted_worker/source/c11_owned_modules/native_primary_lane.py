@@ -33,6 +33,7 @@ class NativePrimaryLane:
         self.sweep_hints={}
         self._typed_evidence={}
         self._terminal_constituents={}
+        self._deferred_native={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -86,6 +87,54 @@ class NativePrimaryLane:
                 and (f.symbol,f.generation,f.boundary)==(s.symbol,s.generation,s.end)
                 and self.scope_current(f,s,now))
 
+    def resume_deferred_native(self,s):
+        key=(s.symbol,s.generation,s.end)
+        if key in self._deferred_native:
+            self.pending.drain(self.complete)
+
+    def defer_native_for_headers(self,s,*,original_until):
+        # Native caller already proved this exact strategy frame and that
+        # only the last quarter is additionally needed. Some (or all) of it
+        # may be on the shared child, but reservations do not count.
+        now=self.owner.run.wall()
+        if (get_ident()!=self.thread or not self.phase() or now>=original_until
+                or self.original_wire_pending(s)):
+            return False
+        key=(s.symbol,s.generation,s.end)
+        from typed_terminal_receipt import TerminalFragmentReceipt
+        want=set(range(s.end-QUARTER,s.end,MINUTE))
+        confirmed={r[0] for proof in self._terminal_constituents.get(key,{}).values()
+                   if type(proof) is TerminalFragmentReceipt and proof.matches(proof.job,s,now)
+                   for r in proof.raw}
+        times={}
+        for job,witness,lane in self.pending.pending.values():
+            if (job.symbol,getattr(job,'generation',None),getattr(job,'end',None))!=key:
+                continue
+            tag=getattr(lane,'tag',None)
+            wire=getattr(lane,'wire',None)
+            physical=getattr(wire,'physical',{}).get(tag)
+            if physical is None or physical[0] is not job or not self.receipt_authority(job,witness,physical[1]):
+                continue
+            limit=min(original_until,physical[2])
+            if now>=limit:
+                continue
+            for t in range(job.start,job.stop,MINUTE):
+                if t in want:
+                    times[t]=max(times.get(t,0),limit)
+        remaining=want-confirmed
+        if not remaining or not remaining<=times.keys():
+            self._deferred_native.pop(key,None)
+            return False
+        until=min(times[t] for t in remaining)
+        self._deferred_native[key]=min(self._deferred_native.get(key,until),until)
+        return now<self._deferred_native[key]
+
+    def _deferred_receipt_current(self,j,witness,grant):
+        s=witness.scope
+        now=self.owner.run.wall()
+        return (now<self._deferred_native.get((s.symbol,s.generation,s.end),0)
+                and not self.original_wire_pending(s) and self.receipt_authority(j,witness,grant))
+
     def typed_terminal_receipt(self,scope,now):
         if get_ident()!=self.thread:return None
         proof=self._typed_evidence.get(scope.symbol)
@@ -122,6 +171,7 @@ class NativePrimaryLane:
         if end!=self.marker:
             self._typed_evidence.clear()
             self._terminal_constituents.clear()
+            self._deferred_native.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()
@@ -446,8 +496,8 @@ class NativePrimaryLane:
         if type(j) is SweepMinuteJob:
             return self.complete_sweep_history(j,witness,data)
         o=self.owner; f,s=witness.fact,witness.scope
-        due=lambda:self.authority(j,witness)
         sent,received,raw=data
+        due=lambda:self.authority(j,witness) or self._deferred_receipt_current(j,witness,sent)
         retain_raw_only=not due() and self.receipt_authority(j,witness,sent)
         from typed_terminal_receipt import TerminalFragmentReceipt,TypedTerminalReceipt,terminal_fragment
         if retain_raw_only:
