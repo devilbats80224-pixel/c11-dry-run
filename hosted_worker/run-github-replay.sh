@@ -483,6 +483,15 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_protected_native_minute_custody.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 renewed same-close warm handoff' \
+                    '- Failed step: packaged native custody, canonical frame and once-only callback.' \
+                    '- Case: verified original 1m becomes visible, its rank expires, refreshed rank remains current and RPD warmup already completed the close.' \
+                    '- Expected: use saved exact anchor and second-generation authority, no new wire, callback once; absent anchor or removed rank remains refused.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_original_revisit_offer.py ]; then
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
