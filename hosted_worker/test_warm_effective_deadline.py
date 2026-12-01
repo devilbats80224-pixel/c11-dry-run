@@ -109,3 +109,29 @@ assert called==[E] and plan.ticket_counter==1 and tuple(capture.records)==(key,)
 now[0]=first.expires
 assert not warm.frame_current(first), 'C11_WARM_FIRST_DEADLINE_WAS_EXTENDED'
 print('C11_WARM_REVISIT_ACTUAL_DEADLINE_NOT_IMMUTABLE_TICKET_FIELD')
+
+# An older probe may have a broader still-current publication cap, yet the
+# actual native HOLD must bind the narrower observed lease before any wire.
+for drift_ms in (1,22,107):
+    now[0]=E+12000
+    drift[0]=0
+    late_plan=OriginalPlan(worker,clock,lambda:clock()*1_000_000+drift[0],lambda *args:E-Q)
+    probe=late_plan.provisional_scope(pair,E)
+    assert probe and probe.expires==E+40577
+    drift[0]=drift_ms*1_000_000
+    held=late_plan.provisional_scope(pair,E)
+    assert held and held.expires==E+40577-drift_ms
+    late_plan.remember_original_warm_offer(held)
+    drift[0]=0
+    late_plan.warm_prepare=lambda *_:True
+    changed=N(**(vars(facts)|{'received_at':'different source'}))
+    bot.feed.latest_owner_observation=(changed,)
+    assert not late_plan(bot)[2], 'C11_CHANGED_PUBLICATION_INHERITED_OLD_HOLD'
+    bot.feed.latest_owner_observation=(facts,)
+    late_task,late_scope,_=late_plan(bot)[2][0]
+    assert late_task.deadline==late_scope.expires==held.expires, (
+        'C11_DELAYED_ORIGINAL_WIRE_EXCEEDED_EXACT_FIRST_HOLD',late_scope.expires,held.expires)
+    assert late_plan.ticket_counter==1
+    now[0]=held.expires
+    assert not late_plan(bot)[2]
+print('C11_DELAYED_WARM_FIRST_HOLD_CEILING_PREVENTS_WIDER_ORIGINAL_WIRE')

@@ -329,6 +329,19 @@ class OriginalPlan:
             lease=min(end+60000,now+max(0,(row.expires_ns-self.mono())//1_000_000))
             if k in self.provisional_caps:lease=self._provisional_cap(k,row,lease,now)
             if lease<=now:continue
+            original=self.original_warm_offers.get(k)
+            if original is not None:
+                identity,held,_=original
+                if (identity!=self._id(row) or (held.pair,held.symbol,held.generation,held.end)
+                        !=(row.pair,row.symbol,g,end)):
+                    continue
+                if (held.expires>now or not self.can_rebind_provisional(
+                        held,Scope(row.pair,row.symbol,g,end,lease),now)):
+                    # The earlier actual HOLD is part of the original
+                    # authority. A later fresh observation may shorten the
+                    # first ticket, but clock jitter may not widen it.
+                    lease=min(lease,held.expires)
+                    if lease<=now:continue
             scope=Scope(row.pair,row.symbol,g,end,lease)
             prior=self.last.get(k)
             if prior is not None:
