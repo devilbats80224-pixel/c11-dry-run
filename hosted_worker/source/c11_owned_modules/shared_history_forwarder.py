@@ -45,8 +45,9 @@ def owner_may_receive(lane,job,granted):
     # data-only receipt authority. No effect on original strategy scopes.
     if granted is not None:
         from admission_minute_job import MinuteHistoryJob
+        from primary_only_route import PrimaryMinuteJob
         allowed=getattr(lane,'receipt_authority',None)
-        if type(job) is MinuteHistoryJob and callable(allowed) and allowed(job,granted) is True:
+        if type(job) in (MinuteHistoryJob,PrimaryMinuteJob) and callable(allowed) and allowed(job,granted) is True:
             return True
     return lane.authority(job)
 
