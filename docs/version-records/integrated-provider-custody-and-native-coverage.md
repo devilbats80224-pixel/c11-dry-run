@@ -51,3 +51,27 @@ GitHub main，含 #79。
 #142 5f9636c493f2edfb4ce1c23274369323c7d7776f，46595836923 exact 33/33，ARM64 142464599330。11/1 00:00 AIOT 用官方上市日、6,015 根暖機及末 15 根公開 1m，原生 RPD 和 ATR/ER 皆到收盤；缺分鐘、早讀、未收盤及錯誤上市時間的負例保留。兩支正式驗收案例都留在候選整合 CI，未改原始策略、帳本、主幹或 Mac。
 
 #144 73d07dc63149e1a2e96ddf3925260ba60ddacb01，GitHub 46600020214 exact 33/33。ARM64 142481297028 用原模式候選與核對過的公開成交 K 線，十月首日 288 時點、4,527 組、50 幣：1,503/1,503 到期有實際原生 NW15 回呼，其中 1,469 無訊號、20 訊號、14 原策略否決、0 未知；3,024 未到期。沒有原歷史發榜、原生下單或全月錢包主張。保留全部既有案例，最新整合版重跑驗收。
+
+### Continuous original-archive comparison and acceptance scope (2026-12-01)
+
+The delivered candidate entry proof ran the existing original Mac C11 VectorBT
+1.2.0 archive directly. Candidate NW15, NW5, Sweep pulse and rejected-break
+were separately recalculated on original historical inputs; the original
+wallet, position sizes, exits, fees and funding settlement were unchanged.
+Both windows produced seven byte-identical outputs including ordered fills,
+slot transitions and the equity trace. October: 191 exits, realized
+21970.48619802 USDT; November 1–16: 78 exits, realized 6630.835377689999 USDT.
+The direct run did not replace unavailable evidence or expand original input
+eligibility. Record fingerprints: October
+`bbf487264db058211fbb55f1720b235130e0b28e44ee537513b124bd772d72b2`, November
+`5c941cf62065fe595f3cee6b36129028f5d453e0d1a842836db0757ea88cdb91`.
+These are comparison receipts, not approval to switch the Mac or certification
+of the newest exact package's held/exit/order/account handoff.
+
+Integrated test-only #143/#147 NW15 plus NW5/Sweep modeled historical evidence
+(no real historical publisher rank or fills), #145 continuous ledger comparison
+guards, and #148 failure-only archived extra-request diagnostics. Child runs
+46603929863, 46611062881, 46604948168 and 46610813540 were all 33/33 on their
+exact child heads. The combined PR still requires its own full fresh Actions.
+An older sibling run 46608617728 had an occupied-custody extra-wire failure;
+a green sibling alone does not diagnose that intermittent observation.
