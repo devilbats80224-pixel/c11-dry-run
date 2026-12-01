@@ -38,16 +38,43 @@ class DirectQuarterLane:
     def __init__(self,wire,store,wall,mono,covers):
         self.wire,self.store,self.wall,self.mono,self.covers=wire,store,wall,mono,covers
         self.pending={}
+        self.last_terminal={}
 
     @staticmethod
     def _ranked(bot,c):
         return bot.observed_ranked(c) and any(row is c for row in bot.feed.latest_owner_observation)
 
+    def validated_terminal_inputs(self,bot,c,scope):
+        """Read data-only inputs, not a strategy authority or a fabricated minute."""
+        from causal_bars import MINUTE
+        from c11_nw15_primary_signal_port_v1.primary15 import IndependentBackupCandle15
+        now=self.wall()
+        proof=self.last_terminal.get(scope.symbol)
+        if (proof is None or proof[0] is not c or not self._ranked(bot,c)
+                or self.mono()>=c.expires_ns or (c.pair,c.symbol,c.generation)!=(scope.pair,scope.symbol,scope.generation)
+                or not scope.end<=now<scope.expires):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        _,job,row=proof
+        if (job.symbol,job.generation,job.end)!=(scope.symbol,scope.generation,scope.end) or not job.valid(now):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        end=scope.end
+        if self.store.range(scope.symbol,Q,end-Q,end,now)!=(row,):
+            return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        if not self.store.range(scope.symbol,MINUTE,end-10*MINUTE,end,now):
+            return 'MINUTE_SERIES_INCOMPLETE',None
+        bars,minutes,signal=self.store.recent_primary(scope.symbol,end,now)
+        if not bars or type(bars[-1]) is not IndependentBackupCandle15 or signal is None:
+            return 'DIRECT_15M_NOT_SELECTED',None
+        return 'DIRECT_15M_WITH_AUTHENTIC_FINAL_TEN',(bars,minutes,signal)
+
     def cycle(self,bot,candidates,due):
         from closed_minute_basis import project_closed_minutes
         from causal_bars import MINUTE,ClosedBar
         self.wire.pump()
-        for symbol,(lane,job) in tuple(self.pending.items()):
+        for symbol,(candidate,job,row) in tuple(self.last_terminal.items()):
+            if not job.valid(self.wall()) or not self._ranked(bot,candidate):
+                del self.last_terminal[symbol]
+        for symbol,(lane,job,candidate) in tuple(self.pending.items()):
             if not lane.authority(job):
                 lane.close()
                 del self.pending[symbol]
@@ -65,6 +92,9 @@ class DirectQuarterLane:
             if bars and lane.authority(job):
                 self.store.record_owner_primary_batch(symbol,((MINUTE,()),(300_000,()),(Q,bars)),
                                                       lambda:lane.authority(job))
+                terminal=next((bar for bar in bars if bar.open_ms==job.end-Q),None)
+                if terminal is not None and lane.authority(job):
+                    self.last_terminal[symbol]=(candidate,job,terminal)
         now=self.wall()
         end=now//Q*Q
         deadline=getattr(bot,'_owned_original_cycle_deadline_ns',None)
@@ -100,5 +130,5 @@ class DirectQuarterLane:
             lane=self.wire.lane(lambda j,c=c,job=job:j is job and job.valid(self.wall())
                 and self.mono()<c.expires_ns and self._ranked(bot,c))
             if lane.offer(job):
-                self.pending[c.symbol]=(lane,job)
+                self.pending[c.symbol]=(lane,job,c)
         self.wire.pump()
