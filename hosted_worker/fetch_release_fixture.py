@@ -13,7 +13,9 @@ ROOT = ('https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/'
         'c11-ci-replay-fixtures-v1/')
 REVIEWED = frozenset(ROOT+name for name in ('c11-ci-paper-replay-v1.tar.gz',
                                             'c11-ci-warm-replay-v1.tar.gz',
-                                            'october-opening-public-tape.json.gz'))
+                                            'october-opening-public-tape.json.gz',
+                                            'october-contiguous-8h.json.gz',
+                                            'october-modeled-roster-v1.json.gz'))
 RELEASE_REDIRECTS = frozenset(('release-assets.githubusercontent.com','objects.githubusercontent.com'))
 TRANSIENT = frozenset(('429','500','502','503','504'))
 ATTEMPTS = 3
