@@ -379,6 +379,11 @@ class OriginalPlan:
             jobs.extend(group)
         return g,end,tuple(jobs)
 
+def _no_terminal_anchor(_bot,_candidate,_end):
+    # Other builders have no custody of an exact saved anchor; fail closed.
+    return None
+
+
 @dataclass(frozen=True)
 class BuildInputs:
     wall:object
@@ -392,7 +397,7 @@ class BuildInputs:
     protection_due:object
     original_protection_remaining:object
     record:object
-    recover_terminal_anchor:object=None
+    recover_terminal_anchor:object=_no_terminal_anchor
 
 def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink=None,prior_seed_factory=None,history_review=None,prepared_history_review=False,reviewed_revision=None):
     """Pure construction of an explicit binder; does not connect or run here."""
