@@ -63,8 +63,14 @@ class PendingHistoryPages:
             del self.pending[key]
             lane.close()
             if reply_job is job and payload is not None:
-                persistent=(self.receipt_authority is not None and type(payload) is tuple
-                            and len(payload)==3 and self.receipt_authority(job,fact,payload[0]))
+                persistent=False
+                if self.receipt_authority is not None:
+                    if type(payload) is tuple and len(payload)==3:
+                        persistent=self.receipt_authority(job,fact,payload[0])
+                    elif type(payload) is not tuple:
+                        from typed_terminal_receipt import TypedTerminalReceipt
+                        if type(payload) is TypedTerminalReceipt:
+                            persistent=self.receipt_authority(job,fact,payload.grant_ms)
                 if persistent or self.authority(job, fact):
                     complete(job, fact, payload)
                 elif self.audit is not None:
