@@ -684,7 +684,19 @@ def main(outer):
         def observation():
             totals[0]+=1
             if in_post_dispatch[0]:totals[1]+=1
-            return actual_obs()
+            try:
+                return actual_obs()
+            except Exception as exc:
+                if custody_held:
+                    allowed={'C11_BRIDGE_SOURCE_EXPIRED','C11_DOCKER_OBSERVER_CAPTURE_EXPIRED',
+                         'C11_DOCKER_OBSERVER_CLASSIFICATION_UNKNOWN','C11_BINANCE_CLASSIFICATION_NOT_READY',
+                         'C11_DOCKER_OBSERVER_STORE_UNAVAILABLE','C11_BRIDGE_FRAME_IDENTITY',
+                         'C11_OBSERVER_OPENMARKET_LEASE','C11_OBSERVER_GENERATION_REWRITE',
+                         'C11_CUSTODY_FIXTURE_OLD_PUBLICATION_OUTSIDE_LEASE'}
+                    reason=str(exc)
+                    print('C11_CUSTODY_READ_REFUSAL',reason if reason in allowed else 'OTHER_SOURCE_REFUSAL',
+                          clock[0]-E,flush=True)
+                raise
         def logged_offer(bot):
             x=actual_offer(bot)
             in_post_dispatch[0]=True
@@ -895,6 +907,9 @@ def main(outer):
                 known={'HOLD_UNPROVEN_ORIGINAL_PLAN','HOLD_ORIGINAL_BOUNDARY_AUTHORITY',
                        'HOLD_STALE_PHYSICAL_DRAIN','HOLD_BOUNDARY_CAPTURE_NOT_ROTATED',
                        'HOLD_CAPTURE_REBIND_CONTENDED','HOLD_QUEUE_CONTENDED','OWNER_PUBLIC_PLAN_DRAINED'}
+                latest=w.freqtrade.feed.latest_owner_observation
+                print('C11_CUSTODY_OLD_RANK_COUNTS', len(latest),
+                      sum(row.expires_ns>sc.plan.mono() for row in latest),flush=True)
                 print('C11_CUSTODY_OLD_OFFER',status if status in known else 'UNRECOGNIZED_OFFER',
                     int(bot._owned_revisit_reconciled is True),int(bot._owned_revisit_protection_completed is True),
                     int(any(at==now and t==peer.id for at,t in peer_checks)),int(boundary==E),
@@ -969,8 +984,13 @@ def main(outer):
                 with os.fdopen(readfd,'rb') as reader:
                     for line in reader:
                         retained_rows.append(json.loads(line))
+        # Independent occupied control has time to execute existing real
+        # position protection before the unchanged +26.715s publisher cutoff.
+        # The exact incident clock remains the pre-existing flat case.
+        held_old_offset=23_000
         for i in range(3):
-          clock[0]=E+((2000,26428,31462)[i] if custody_case else 2000+5000*i)
+          clock[0]=E+((2000,held_old_offset if custody_held else 26_428,31_462)[i]
+                       if custody_case else 2000+5000*i)
           if custody_held and i==1:
             custody_stage('SEED_RECONCILED_HELD_PEER')
             peer=seed_held_peer()
@@ -1200,7 +1220,7 @@ def main(outer):
                 (remaining,)=Trade.get_trades().all()
                 assert remaining.id==peer.id and remaining.pair==UNKNOWN_PAIR and remaining.is_open
                 assert len(remaining.orders)==1 and policy.slots.owns(remaining)
-                assert (E+26_428,peer.id) in peer_checks and (E+31_462,peer.id) in peer_checks
+                assert (E+held_old_offset,peer.id) in peer_checks and (E+31_462,peer.id) in peer_checks
                 assert held_book_receipts, 'C11_CUSTODY_HELD_PEER_PUBLIC_PROTECTION_OBSERVATION_MISSING'
                 assert protection_negatives==[E+31_462], 'C11_CUSTODY_WITHHELD_HELD_PROTECTION_NOT_PROBED'
                 print('C11_CUSTODY_HELD_PEER_NATIVE_PROTECTION_THEN_ONE_FRESH_CALLBACK',flush=True)

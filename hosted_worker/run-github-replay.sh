@@ -266,7 +266,8 @@ warm() {
 '
                 grep -E '^C11_CUSTODY_(STAGE [A-Z_]{4,50}|FAILURE [A-Za-z]{4,30} [0-9]{1,5}( C11_[A-Z0-9_]{4,85}){0,4})$' "$out/warm-runtime.log" | tail -4 || :
                 { grep -E '^C11_CUSTODY_OLD_INGRESS_COUNTS( [0-9]{1,3}){9}$' "$out/warm-runtime.log" | tail -4; } || :
-                { grep -E '^C11_CUSTODY_OLD_(HOOK_COUNTS( [0-9]{1,3}){2}|OFFER [A-Z_]{5,42}( [0-9]{1,3}){7})$' "$out/warm-runtime.log" | tail -4; } || :
+                { grep -E '^C11_CUSTODY_OLD_((HOOK_COUNTS|RANK_COUNTS)( [0-9]{1,3}){2}|OFFER [A-Z_]{5,42}( [0-9]{1,3}){7})$' "$out/warm-runtime.log" | tail -4; } || :
+                { grep -E '^C11_CUSTODY_READ_REFUSAL [A-Z_]{5,70} -?[0-9]{1,6}$' "$out/warm-runtime.log" | tail -4; } || :
                 printf '%s\n' 'Old offer fields: result, reconciled, protected, native peer handled, exact boundary, eligible rank count, target authenticated, custody hook calls.'
                 printf '%s\n' 'Old ingress fields: reconciled, protected, peer handler completed, covered, verified, selected, current, time reserve available, custody created.'
                 printf 'Last completed setup: verified artifact, then the stages listed above.
