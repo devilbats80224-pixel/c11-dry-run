@@ -86,6 +86,12 @@ class OwnedWrapper:
         match=getattr(self.scheduler,'covers_native_minute_interval',None)
         return callable(match) and match(symbol,start,stop) is True
 
+    def covers_native_interval(self,symbol,width,start,stop):
+        if get_ident()!=self.owner or not self.yielded:
+            return False
+        match=getattr(self.scheduler,'covers_native_interval',None)
+        return callable(match) and match(symbol,width,start,stop) is True
+
     def close(self):
         if get_ident()!=self.owner:raise RuntimeError('NATIVE_SINGLE_WORKER_OWNER')
         if self.yielded:

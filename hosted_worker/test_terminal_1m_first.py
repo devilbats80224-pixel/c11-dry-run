@@ -42,7 +42,7 @@ def replay(reserved=False, older_gap=False):
         assert calls==[],('C11_WAITING_FOR_OWNED_MINUTE_REQUEST_STARTED_WIDE',calls)
     else:
         expected=[('1m',END-MINUTE,1)]
-        if older_gap:expected.append(('15m',START,260))
+        if older_gap:expected.append(('15m',START,1))
         assert calls==expected,('C11_TERMINAL_MINUTE_WAS_NOT_REFILLED_BEFORE_WIDE',calls)
         assert len(store.range(SYMBOL,QUARTER,START,END,END+1000))==260
         assert len(store.range(SYMBOL,MINUTE,END-30*MINUTE,END,END+1000))==30
