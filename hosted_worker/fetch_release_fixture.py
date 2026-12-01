@@ -15,7 +15,8 @@ REVIEWED = frozenset(ROOT+name for name in ('c11-ci-paper-replay-v1.tar.gz',
                                             'c11-ci-warm-replay-v1.tar.gz',
                                             'october-opening-public-tape.json.gz',
                                             'october-contiguous-8h.json.gz',
-                                            'october-modeled-roster-v1.json.gz'))
+                                            'october-modeled-roster-v1.json.gz',
+                                            'november-opening-public-tape.json.gz'))
 RELEASE_REDIRECTS = frozenset(('release-assets.githubusercontent.com','objects.githubusercontent.com'))
 TRANSIENT = frozenset(('429','500','502','503','504'))
 ATTEMPTS = 3
