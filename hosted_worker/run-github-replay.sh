@@ -951,7 +951,6 @@ case "$2" in package-entry)
     oct_night_native_settlement
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
-    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge"
     ;;
     warm-missing-analysis)
         warm "$@"
@@ -959,3 +958,20 @@ case "$2" in package-entry)
         sh "$0" "$1-renewed-custody-held" warm-renewed-custody-held "$3"
         ;;
     warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+
+# Cross-symbol-independent NW15 diagnostics, each with all sixteen days.
+# Keep existing gate tests above; normal case failure remains terminal.
+nov_partition=
+case "$2" in
+    cached-blank) nov_partition=0;;
+    pinned-remote-stale) nov_partition=1;;
+    auto-stale) nov_partition=2;;
+    prepared-return) nov_partition=3;;
+    early-roster-return) nov_partition=4;;
+    mixed-blank) nov_partition=5;;
+    mixed-unusable) nov_partition=6;;
+    warm-terminal-gap) nov_partition=7;;
+esac
+if [ -n "$nov_partition" ]; then
+    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition"
+fi
