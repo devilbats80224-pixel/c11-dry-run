@@ -79,6 +79,7 @@ DIRECT_CONFLICT=MIXED=='advanced-direct-conflict'
 ADVANCED=MIXED in ('advanced','advanced-direct-conflict')
 THIN_RANK=MIXED=='retained-thin-classifier'
 RETAINED=MIXED=='retained-blank' or THIN_RANK
+TYPED_SOURCE_PROBE=MIXED=='retained-blank'
 assert not MIXED or (AUTO_MODE and not (HAN_MODE or INIT_MODE or REVIEWED_PARTIAL or AUTO_STALE))
 EXACT_CALLBACK_CLOCK = bool(MIXED) or REVIEWED_PARTIAL or AUTO_STALE or EARLY_ROSTER or PREPARED_CHECKPOINT or BACKGROUND_REVIEWED
 LEASE_CLOCK = EXACT_CALLBACK_CLOCK or EARLY_ROSTER
@@ -221,6 +222,9 @@ def main():
     mixed_reads=[]
     mixed_callbacks=[]
     mixed_shared=[]
+    typed_source={}
+    original_source={}
+    original_wire_witness={}
     mixed_old=None
     mixed_direct=None
     original_enter=PaperState.__enter__
@@ -392,7 +396,30 @@ else:
         # Fail closed before network. Unexpected public requests are visible without URL/parameters.
         raise AssertionError('UNSUPPORTED_FIXTURE_FAPI_PATH:'+u.path)
 
-    def sync_send(_session,prepared,**_):
+    def sync_send(_session,prepared,**opts):
+        assert prepared.method=='GET'
+        parsed=urlsplit(prepared.url)
+        if parsed.path=='/futures/data/openInterestHist':
+            # Offline-only rows; never treat this mock USD value as market proof.
+            # Keep this endpoint separate from the candle-count contract.
+            fields=parse_qs(parsed.query)
+            assert (parsed.scheme=='https' and parsed.netloc=='fapi.binance.com'
+                    and not prepared.body and not prepared.headers.get('Authorization')
+                    and not prepared.headers.get('X-MBX-APIKEY') and opts.get('verify') is True
+                    and opts.get('allow_redirects') is False
+                    and set(fields)=={'symbol','period','startTime','endTime','limit'}
+                    and fields['symbol'] in ([SYMBOL],)
+                    and fields['period']==['5m'] and fields['limit']==['1']
+                    and fields['startTime']==fields['endTime']), 'C11_OFFLINE_PUBLIC_OI_SCOPE'
+            stamp=int(fields['endTime'][0])
+            assert 0<stamp<=now and stamp%300_000==0, 'C11_OFFLINE_PUBLIC_OI_CLOCK'
+            r=requests.Response()
+            r.status_code=200
+            r.url=prepared.url
+            r._content=json.dumps([dict(symbol=fields['symbol'][0],timestamp=stamp,
+                                        sumOpenInterestValue='100')]).encode()
+            r._content_consumed=True
+            return r
         response=requests.Response()
         response.status_code=200
         response.headers.update({'Content-Type':'application/json','x-mbx-used-weight-1m':'40'})
@@ -792,6 +819,10 @@ else:
             print('C11_MIXED_STAGE NEXT_SAME_CLOSE_ROSTER_PUBLISHED',flush=True)
         cycle_wall_start=real_mono()
         scheduler=self._c11_owned_scheduler.scheduler
+        if TYPED_SOURCE_PROBE:
+            for ticket,job in original_source.items():
+                if ticket not in original_wire_witness and scheduler.queue.limiter.charged_for_diagnostic(ticket) is True:
+                    original_wire_witness[ticket]=(job.generation,now)
         if history is None:
             history=attach(scheduler)
         early_final=None
@@ -891,6 +922,27 @@ else:
                             assert history.store.range(SYMBOL,Q,mixed_direct.open_ms,mixed_direct.open_ms+Q,now)==(mixed_direct,), (
                                 'C11_DIRECT_OVERLAP_RAW_NOT_PRESERVED')
                         old_archived=True
+                    if TYPED_SOURCE_PROBE:
+                        for ticket,job in original_source.items():
+                            if ticket not in original_wire_witness and scheduler.queue.limiter.charged_for_diagnostic(ticket) is True:
+                                original_wire_witness[ticket]=(job.generation,now)
+                        target_generation=mixed_callbacks[0]['generation']
+                        relevant=tuple(m for m in typed_source.values() if m['generation']==target_generation)
+                        replies=tuple(m['reply_at'] for m in relevant if 'reply_at' in m)
+                        persisted=tuple(m['persisted_at'] for m in relevant if 'persisted_at' in m)
+                        original_admitted=tuple(job for job in original_source.values() if job.generation==target_generation)
+                        original_paid=tuple(pair[1] for pair in original_wire_witness.values() if pair[0]==target_generation)
+                        strategy_at=mixed_reads[0]['read_at']
+                        print('C11_JCT_TYPED_SOURCE_PRECEDENCE',
+                            len(relevant),len(replies),len(persisted),len(original_admitted),len(original_paid),
+                            min(replies,default=END)-END,min(persisted,default=END)-END,
+                            min(original_paid,default=END)-END,strategy_at-END,flush=True)
+                        assert len(relevant)==len(replies)==len(persisted)==1, 'C11_JCT_TAPE_DID_NOT_PROVE_EXACT_TYPED_RECEIPT'
+                        assert not original_admitted and not original_paid, 'C11_JCT_TYPED_ADOPT_READY_ISSUES_DUPLICATE'
+                        assert mixed_callbacks[0]['typed_source'] is True, 'C11_JCT_TYPED_NOT_IN_NATIVE_CALLBACK'
+                        assert (mixed_reads[0]['status'],mixed_reads[0]['rpd'])==(
+                            'NW15_PRIMARY_SIGNAL','VETO'), 'C11_JCT_TYPED_CHANGED_ORIGINAL_SIGNAL_OR_REASON'
+                        assert replies[0]<=persisted[0]<=strategy_at
                     print(json.dumps(dict(status='C11_FINAL_MIXED_PACKAGED_PASS',variant=MIXED,
                         callback_count=len(mixed_callbacks),read_count=len(mixed_reads),
                         original_status=mixed_reads[0]['status'],rpd=mixed_reads[0]['rpd'],generation=selected_generation,
@@ -1155,7 +1207,13 @@ else:
             nonlocal in_target_callback
             in_target_callback=True
             if MIXED:
-                mixed_callbacks.append(dict(end_ms=end,generation=generation,read_at=now,called=True))
+                event=dict(end_ms=end,generation=generation,read_at=now,called=True)
+                if TYPED_SOURCE_PROBE:
+                    from typed_terminal_receipt import TypedTerminalReceipt
+                    proof=getattr(self.warm,'data_typed_proof',None)
+                    event['typed_source']=type(proof) is TypedTerminalReceipt and (
+                        proof.job.symbol,proof.job.generation,proof.job.end)==(SYMBOL,generation,end)
+                mixed_callbacks.append(event)
             try:return callback()
             finally:in_target_callback=False
         result=actual_consume(self,pair,end,frame,witness_original if EXACT_CALLBACK_CLOCK else callback)
@@ -1234,6 +1292,24 @@ else:
 
     clock=Clock()
     import feature_warmup
+    from dedicated_queue import WorkerOwnedPublicQueue
+    from primary_only_route import PrimaryMinuteJob
+    source_audit=SharedHistoryForwarder.audit
+    def observe_source(wire,job,stage,*args,**values):
+        if (TYPED_SOURCE_PROBE and type(job) is PrimaryMinuteJob
+                and (job.symbol,job.start,job.stop,job.end)==(SYMBOL,END-Q,END,END)):
+            row=typed_source.setdefault(job.ticket,{'generation':job.generation})
+            if stage=='REPLY_ACCEPTED':row['reply_at']=values.get('response_ms',now)
+            if stage=='PERSISTED':row['persisted_at']=now
+        return source_audit(wire,job,stage,*args,**values)
+    source_submit=WorkerOwnedPublicQueue.submit
+    def observe_original_source(queue,job):
+        admitted=source_submit(queue,job)
+        if TYPED_SOURCE_PROBE and admitted and (job.symbol,job.tf,job.end)==(SYMBOL,'1m',END):
+            original_source[job.ticket]=job
+            if queue.limiter.charged_for_diagnostic(job.ticket) is True:
+                original_wire_witness[job.ticket]=(job.generation,now)
+        return admitted
     import native_candles
     import native_refresh_cycle
     factory=installed.installed_site_factory(RUNTIME_SHA,lambda *_:None)
@@ -1266,6 +1342,8 @@ else:
                 *(([(native_candles,'time',clock),(feature_warmup,'time',clock),
                     (native_refresh_cycle,'time',clock)]) if EXACT_CALLBACK_CLOCK else []),
                 (UnifiedScheduler,'consume_ready_only',observe_consume),
+                *(([(SharedHistoryForwarder,'audit',observe_source),(WorkerOwnedPublicQueue,'submit',observe_original_source)])
+                  if TYPED_SOURCE_PROBE else []),
                 (causal_bars.CausalBars,'inputs',observe_inputs),
                 (NativePrimaryLane,'record_verified_veto',observed_veto),
                 (shared_history_child,'millis',lambda:now),(async_native_ccxt,'time_ns',clock.time_ns),

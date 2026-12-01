@@ -30,7 +30,8 @@ def weight(headers):
     w=headers.get('x-mbx-used-weight-1m')
     return int(w) if type(w) is str and re.fullmatch('[0-9]{1,9}',w) else None
 def retry_ms(headers,now):
-    r=headers.get('retry-after')
+    values=[v for k,v in headers.items() if type(k) is str and k.casefold()=='retry-after']
+    r=values[0] if len(values)==1 else None
     if type(r) is not str or len(r)>100:return None
     if re.fullmatch('[0-9]{1,10}',r):return int(r)*1000
     try:return max(0,math.ceil(email.utils.parsedate_to_datetime(r).timestamp()*1000)-now)

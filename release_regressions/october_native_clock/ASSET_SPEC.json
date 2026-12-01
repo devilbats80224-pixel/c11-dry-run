@@ -1,0 +1,24 @@
+{
+  "schema": "c11-october-modeled-source-asset-spec-v1",
+  "clock_scope_ms_end_exclusive": [1790784000000, 1793462400000],
+  "assets": [
+    {
+      "filename": "october-modeled-roster-v1.json.gz",
+      "gzip_sha256": "82d8416cd1bbd3f96b1e98be7a9ad1ad2c8c5cfff3cdc7139a0b8a8a1f85c715",
+      "gzip_bytes": 54907,
+      "json_sha256": "9b535dca23342f19b3e19b093e4c959e0a763bf54aaba2ba0d973e2efc41c260",
+      "json_bytes": 1560028,
+      "allowlist": ["UTC Unix-ms key at 5m clock", "array of exact public USDT or USDC contract identifiers"],
+      "forbidden": ["rank", "publisher lease", "account", "private path", "credential", "strategy verdict"]
+    },
+    {
+      "filename": "october-opening-public-tape.json.gz",
+      "gzip_sha256": "0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9",
+      "gzip_bytes": 270148,
+      "json_sha256": "e0f76ae3dcff84844040158130566cda2d7a02c45f01b43b4ce60e0dc1353978",
+      "json_bytes": 786029,
+      "allowlist": ["schema", "opening close_ms", "source claim", "cases keyed by exact public contracts", "per-case exact source type", "public dataset SHA-256", "modeled USD OI time and value", "1m/5m/15m public OHLCV and quote volume", "pre-roll validity and available bar counts"],
+      "forbidden": ["rank", "publisher lease", "order book", "wallet state", "private path", "credential", "strategy verdict", "position size", "expected signal"]
+    }
+  ]
+}

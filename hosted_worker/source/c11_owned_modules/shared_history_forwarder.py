@@ -196,7 +196,13 @@ class SharedHistoryForwarder:
         elif count!=job.n: reason='ROW_COUNT'
         else:
             self.audit(job,'REPLY_ACCEPTED',**evidence)
-            self.finish(tag,(sent,received,x['rows']));return
+            from primary_only_route import PrimaryMinuteJob
+            proof=None
+            if type(job) is PrimaryMinuteJob:
+                from typed_terminal_receipt import received_terminal
+                proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+            self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
+            return
         # A rejected result with a witnessed request may use independently
         # verified archived data. Budget refusal, stale scope, malformed IPC
         # and rate enforcement are not evidence that the endpoint is short.

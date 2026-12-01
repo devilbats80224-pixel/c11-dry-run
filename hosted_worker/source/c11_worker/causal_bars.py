@@ -9,7 +9,7 @@ import sqlite3
 from bridge_protocol import Refused, need
 from c11_primary_decision_seam_v1.primary_seam import Scope, Candle15, MinuteInput, ClosedMinute
 from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
-from c11_primary_decision_seam_v1.exact_rpd5_join import join
+from c11_primary_decision_seam_v1.exact_rpd5_join import ClosedRpdState, join
 from rpd_checkpoint import RpdState
 
 MINUTE = 60_000
@@ -63,6 +63,11 @@ class CausalBars:
             CREATE TABLE IF NOT EXISTS rpd_quarter_anchor (
                 symbol TEXT NOT NULL, origin INTEGER NOT NULL, clock INTEGER NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(symbol,origin,clock)
+            );
+            CREATE TABLE IF NOT EXISTS rpd_closed_sample (
+                symbol TEXT NOT NULL, origin INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+                observed_ms INTEGER NOT NULL, active INTEGER NOT NULL, score REAL,
+                PRIMARY KEY(symbol,origin,end_ms,observed_ms)
             );
             CREATE TABLE IF NOT EXISTS feature_status (
                 symbol TEXT NOT NULL, feature TEXT NOT NULL, end_ms INTEGER NOT NULL,
@@ -602,6 +607,41 @@ class CausalBars:
             start = boundary
         return tuple(out)
 
+    def rpd_sample(self, symbol, end, as_of):
+        """Return already-proved state for this exact close, without a rewind."""
+        if type(end) is not int or type(as_of) is not int or end%FIVE or end>as_of:
+            return None
+        proof=self.segment(symbol)
+        if proof is None or proof.proven_at_ms>as_of or end<=proof.open_ms:
+            return None
+        # Keep pre-upgrade read-only copies usable. The newest checkpoint can
+        # stand for its own terminal clock, never for a missing older one.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rpd_closed_sample'").fetchone():
+            row=self.db.execute(
+                'SELECT observed_ms,active,score FROM rpd_closed_sample '
+                'WHERE symbol=? AND origin=? AND end_ms=? AND observed_ms<=? '
+                'ORDER BY observed_ms DESC LIMIT 1', (symbol,proof.open_ms,end,as_of),
+            ).fetchone()
+        else:
+            row=None
+        current=self.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(symbol,)).fetchone()
+        if current:
+            state=RpdState.restore(current[0])
+            need((state.symbol,state.origin)==(symbol,proof.open_ms),'C11_RPD_CHECKPOINT_BINDING')
+            if state.next_open==end and proof.proven_at_ms<=state.observed<=as_of:
+                closed=state.closed()
+                if closed.known and (row is None or closed.observed_ms>=row[0]):
+                    return closed
+        return ClosedRpdState(Scope(symbol,end),row[0],True,bool(row[1]),row[2]) if row else None
+
+    @staticmethod
+    def _rpd_closed_row(state):
+        closed=state.closed()
+        if closed.known:
+            return (state.symbol,state.origin,state.next_open,state.observed,
+                    int(closed.active_long),closed.last_long_score)
+        return None
+
     def rpd_progress(self, symbol, end, as_of, *, budget=499, authority=None, selected_fives=None):
         proof=self.segment(symbol)
         if proof is None or proof.proven_at_ms>as_of or end%FIVE or end>as_of:
@@ -617,6 +657,8 @@ class CausalBars:
                 return None
             initial=state.next_open
             first=initial
+            previous_sample=self._rpd_closed_row(state)
+            samples=[previous_sample] if previous_sample else []
             selected={}
             if selected_fives is not None:
                 anchor=end-QUARTER
@@ -656,6 +698,13 @@ class CausalBars:
                     self.db.execute('INSERT OR IGNORE INTO rpd_quarter_anchor VALUES (?,?,?,?)',
                                     (symbol,proof.open_ms,bar.open_ms,state.pack()))
                 state.advance(bar,as_of)
+                if bar.open_ms in selected:
+                    # A pinned terminal selection can revise earlier raw
+                    # input; the revision is available only when committed.
+                    state.observed=max(state.observed,as_of)
+                row=self._rpd_closed_row(state)
+                if row:
+                    samples.append(row)
             if state.next_open!=first:
                 need(first==initial or state.next_open==end,'C11_RPD_CHECKPOINT_BINDING')
                 if selected and state.next_open==end:
@@ -663,6 +712,7 @@ class CausalBars:
                 self.db.execute(
                     'INSERT INTO rpd_checkpoint VALUES (?,?) ON CONFLICT(symbol) '
                     'DO UPDATE SET payload=excluded.payload',(symbol,state.pack()))
+                self.db.executemany('INSERT OR IGNORE INTO rpd_closed_sample VALUES (?,?,?,?,?,?)',samples)
             need(authority is None or authority() is True,'C11_RPD_PREP_AUTHORITY')
             return state
 

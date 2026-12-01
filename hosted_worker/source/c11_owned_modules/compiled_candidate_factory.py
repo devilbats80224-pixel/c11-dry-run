@@ -407,6 +407,7 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
         executor=None
         seed=None
         classifier=None
+        public_oi=None
         try:
             if not callable(current_meters) or current_meters() is not True:
                 raise ValueError('NATIVE_METER_ROUTE_NOT_CURRENT')
@@ -461,6 +462,16 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
             if prior_seed_factory is not None:
                 seed=prior_seed_factory(worker,plan)
                 run.isolated_prior_seed_loader=seed
+            # This owner already writes the independent observer DB; the
+            # data-only lane must not open or write the trade ledger.
+            from public_oi_cycle import make_public_oi_acquisition
+            store=b.position_observer.store
+            if not all(callable(getattr(store,name,None)) for name in ('usd_oi_as_of','record_usd_oi')):
+                raise ValueError('C11_PUBLIC_OI_ORIGINAL_OBSERVER_STORE_REQUIRED')
+            public_oi=make_public_oi_acquisition(store=store,wall=inputs.wall,monotonic=inputs.mono,
+                budget=budget,authorized=b.observed_ranked,
+                protection_due=lambda:fence.due() or not current_meters() or inputs.protection_due())
+            run.public_oi=public_oi
             original_close=run.stop_and_join
             def close():
                 plan.closed=True
@@ -479,8 +490,11 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
                 if executor is not None:executor.stop_and_join()
             finally:
                 try:
-                    if 'run' in locals() and run.isolated_history is not None:run.isolated_history.close()
-                    if seed is not None:seed.close()
+                    try:
+                        if public_oi is not None:public_oi.close()
+                    finally:
+                        if 'run' in locals() and run.isolated_history is not None:run.isolated_history.close()
+                        if seed is not None:seed.close()
                 finally:
                     if classifier is not None and b.feed._reviewed_metaclass_fetch is classifier:
                         b.feed._reviewed_metaclass_fetch=None

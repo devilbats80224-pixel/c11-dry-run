@@ -10,7 +10,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 STORE_DIR=HERE.parent/'c11_observer_state_v1'
 STORE_FILE=STORE_DIR/'observer_state/observations.sqlite'
-STORE_SHA='cedbbfd776d9b3dffcc78e57c934ece82c0b852f55bc5583de9e02742db69bf2'
+STORE_SHA='d455a9776bc67e41971a01aa5937d570cfb8d47a8d9dbb6c475ffa3f80b047ef'
 V2_FILE=HERE.parent/'c11_v2_paper_startup_v1/v2_source.py'
 
 from bridge_protocol import need

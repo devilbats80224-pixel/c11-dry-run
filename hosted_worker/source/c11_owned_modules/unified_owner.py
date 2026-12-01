@@ -35,6 +35,7 @@ class UnifiedScheduler:
         self.pending_roster=PendingRoster()
         self.closed=False
         self.isolated_history=None
+        self.public_oi=None
         self.reconfirm=reconfirm
         self.nw_without_rpd=MissingCheckpointNWObservation(wall,self.plan.mono)
         self.nw_observation_last_status=None
@@ -121,6 +122,46 @@ class UnifiedScheduler:
                     self.first_gate.note(owner_scope.generation,owner_scope.symbol,'normalization_refusal',status,self.wall())
         return len(self.queue.inflight)<before
 
+    def _preserve_verified_warm_minutes(self):
+        """After protection, keep data only; old proof may never authorize orders."""
+        warm=getattr(self,'warm',None)
+        bot=self.worker.freqtrade
+        if (warm is None or getattr(bot,'config',{}).get('dry_run') is not True
+                or getattr(bot,'_owned_revisit_reconciled',False) is not True
+                or not (getattr(bot,'_owned_revisit_no_positions',False) is True
+                     or getattr(bot,'_owned_revisit_protection_completed',False) is True)):
+            return
+        from bridge_protocol import Refused
+        from native_minute_custody import retain
+        done=getattr(self,'_owned_terminal_custody',None)
+        if done is None:
+            done=self._owned_terminal_custody=set()
+        marker=self.marker
+        done.intersection_update({k for k in done if k[1]==marker[1]})
+        for key in self.verified:
+            scope=self.covers.get(key)
+            if scope is None or key[1]!=60_000 or scope not in warm.selected:
+                continue
+            identity=(scope.symbol,scope.end)
+            if identity in done:
+                continue
+            request_id=self.tickets.get(key)
+            proof=self.adapter.verified_owned_minute(scope,request_id)
+            if proof is None:
+                continue
+            def current():
+                now=self.wall()
+                return (self.marker==marker==(scope.generation,scope.end)
+                        and min(scope.expires-now,self.commit_and_decide.remaining())>
+                            self.adapter.ready.latency_budget
+                        and self.adapter.ready.authority(scope,now))
+            try:
+                if retain(self.adapter.ready.store,proof,scope,current,self.wall,
+                          capture=self.adapter.capture.records.get(request_id)):
+                    done.add(identity)
+            except Refused:
+                continue
+
     def _submit_with_ready_reclaim(self, job):
         if self.queue.submit(job):
             return True
@@ -157,6 +198,11 @@ class UnifiedScheduler:
 
     def offer_after_protection(self,bot):
         result=self._offer_after_protection(bot)
+        lane=getattr(self,'public_oi',None)
+        if lane is not None:
+            # Current verified publication, not the entry plan's warmup or
+            # active-position state; the acquisition rechecks each lease.
+            lane.cycle(getattr(bot.feed,'latest_owner_observation',()))
         if self.isolated_history is not None:self.isolated_history.after_protection(bot)
         return result
 
@@ -220,6 +266,7 @@ class UnifiedScheduler:
                 if self.queue.limiter.charged_for_diagnostic(t) is True:
                     self.first_gate.note(ss.generation,ss.symbol,'wire',{60000:'1m',300000:'5m',900000:'15m'}[k[1]])
         self._drain_owner_public_queue()
+        self._preserve_verified_warm_minutes()
         # No failed/cancelled receipt may hold the original path hostage.
         # Capture retains immutable outcome records even for unsent tickets.
         # Retire every attempted ticket here; never delete proof, reuse its
@@ -261,6 +308,10 @@ class UnifiedScheduler:
             q=query_for(task)
             key=(scope.symbol,{'1m':60000,'5m':300000,'15m':900000}[task.tf],
                  int(q['startTime']),scope.end,int(q['limit']))
+            if (task.tf=='1m' and scope in self.warm.selected
+                    and self.warm.typed_submission_can_wait(scope)):
+                self._transition(scope,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
+                continue  # no retirement: if readiness changes, original remains eligible
             if key in self.covers or reqid in self.retired:
                 self.pending_roster.retire(reqid)
                 continue
@@ -336,6 +387,17 @@ class UnifiedScheduler:
             offered+=1
         return offered
 
+    def typed_warm_terminal(self,scope,now):
+        primary=getattr(getattr(self,'isolated_history',None),'primary_admission',None)
+        load=getattr(primary,'typed_terminal_receipt',None)
+        return load(scope,now) if callable(load) else None
+
+    def typed_warm_planned_scope(self,pair,end):
+        if self.marker is None or self.marker[1]!=end:return None
+        items=getattr(self.plan,'last',{}).get((self.marker[0],end,pair),())
+        if len(items)!=1 or items[0][0].tf!='1m':return None
+        return items[0][1]
+
     def has_visible_warm_minute(self,pair,end):
         # Freqtrade's same-close cache is no evidence that the native warm
         # path used our validated reply. Only an exact current owner receipt
@@ -352,7 +414,23 @@ class UnifiedScheduler:
                     receipt.ticket.lane=='1m' and receipt.ticket.request_id==ticket and
                     self.warm._current(scope)):
                 return True
-        return False
+        # Availability hint only: not wire ownership and not readiness.
+        # The native entry owner retains and rechecks its original HOLD
+        # before it can use the separately current data-only route.
+        from native_minute_custody import load_renewed_source
+        fresh=self.plan.provisional_scope(pair,end)
+        bot=self.worker.freqtrade
+        def still():
+            return (fresh is not None and self.marker==(fresh.generation,end)
+                    and self.plan.current(fresh,self.wall())
+                    and bot.config.get('dry_run') is True and bot.native_paper_exchange()
+                    and getattr(bot,'_owned_revisit_reconciled',False) is True
+                    and (getattr(bot,'_owned_revisit_no_positions',False) is True or
+                         getattr(bot,'_owned_revisit_protection_completed',False) is True)
+                    and self.commit_and_decide.remaining()>self.adapter.ready.latency_budget)
+        typed=self.typed_warm_planned_scope(pair,end)
+        if typed is not None and self.warm.typed_submission_can_wait(typed):return True
+        return (still() and load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None)
 
     def requires_staged_revisit_frame(self,proof):
         # The warm route installs exact reconstructed input. Ordinary and
@@ -386,6 +464,8 @@ class UnifiedScheduler:
     def discard_revisit_frame(self):
         self.warm.clear_late()
         self.warm.prepared=None
+        self.warm.data_scope=None
+        self.warm.data_typed_proof=None
         self._owned_prepared_analysis=None
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -424,11 +504,16 @@ class UnifiedScheduler:
                          else fresh.generation>first.generation and self.plan.current(fresh,now))):
                 warm=self.warm.revisit(first,pair,end,fresh_source=fresh)
                 if warm is not None:return warm
+                if self.warm.prepare_archived(first,fresh):return True
         if not end<=now<first.expires:
             self._transition(first,'REVISIT_ORIGINAL_LEASE_EXPIRED')
             return False
         warm=self.warm.revisit(first,pair,end)
         if warm is not None:return warm
+        typed=self.typed_warm_planned_scope(pair,end)
+        if typed is not None and self.warm.prepare_typed(first,typed):
+            self._transition(typed,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
+            return True
         # Match first original proof and the already-owned triad. A later
         # source epoch or extension may not turn an earlier HOLD into entry.
         s=next((r for r in self.covers.values() if r.pair==pair and r.end==end),None)
@@ -524,7 +609,13 @@ class UnifiedScheduler:
             return late
         if (pair,end) in self.warm.renewal_only:
             return 'HOLD_NOT_READY',None
-        scope=next((s for s in self.covers.values() if s.pair==pair and s.end==end),None)
+        prepared=self.warm.prepared
+        staged=self.warm.data_scope
+        if (staged is not None and prepared is not None and prepared[1] is staged
+                and (staged.pair,staged.end)==(pair,end)):
+            scope=staged
+        else:
+            scope=next((s for s in self.covers.values() if s.pair==pair and s.end==end),None)
         if scope is None or self.marker!=(scope.generation,end) or self.wall()>=scope.expires:
             self._count('entry_no_scope')
             return 'HOLD_NO_OWNED_SCOPE',None
@@ -612,4 +703,8 @@ class UnifiedScheduler:
         if self.reconfirm is not None:self.reconfirm.release()
         try:self.queue.stop_and_join()
         finally:
-            if self.isolated_history is not None:self.isolated_history.close()
+            try:
+                lane=getattr(self,'public_oi',None)
+                if lane is not None:lane.close()
+            finally:
+                if self.isolated_history is not None:self.isolated_history.close()

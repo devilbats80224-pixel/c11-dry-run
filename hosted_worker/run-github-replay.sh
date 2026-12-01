@@ -1,25 +1,30 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
-fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-curl -fsSL --retry 2 --max-time 180 -o "$out/input.tgz" "$fixture_url"
-printf '%s  %s\n' "$fixture_sha" "$out/input.tgz" | sha256sum -c -
+if [ "$2" = build ]; then
+    python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
+    python3 -I -B "$d/../release_regressions/test_c11_profit_acceptance.py"
+    fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
+    warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
+    python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$warm_url" "$warm_sha" "$out/warm-input.tgz"
+else
+    effective_merge=$(git -C "$d" rev-parse HEAD)
+    python3 -I -B "$d/replay_artifact_envelope.py" "$artifact" "$effective_merge" "$fixture_sha" "$warm_sha" "$out"
+fi
 mkdir -m 700 "$out/fixture"
 tar -xzf "$out/input.tgz" --directory "$out/fixture" --no-same-owner --no-same-permissions
 # Only make the reviewed fixture mounts readable to UID 1000, not the run log folder.
 find "$out/fixture" -type d -exec chmod 0755 '{}' +
 find "$out/fixture" -type f -exec chmod 0444 '{}' +
-warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
-warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
-curl -fsSL --retry 2 --max-time 180 -o "$out/warm-input.tgz" "$warm_url"
-printf '%s  %s\n' "$warm_sha" "$out/warm-input.tgz" | sha256sum -c -
 mkdir -m 755 "$out/warm"
 tar -xzf "$out/warm-input.tgz" --directory "$out/warm" --no-same-owner --no-same-permissions
 find "$out/warm" -type d -exec chmod 0755 '{}' +
@@ -33,6 +38,37 @@ done
 if [ "$2" = build ]; then
     # Public closed-minute input only; pin before any isolated processing.
     # No exchange access is permitted from the candidate container itself.
+    # First hosted transport proof for the historical inputs, never order outcomes.
+    mkdir -m 755 "$out/c11-history-public"
+    data_root=https://data.binance.vision/data/futures/um/daily
+    for day in 2026-10-30 2026-10-31 2026-11-01; do
+        file=AKEUSDT-metrics-$day.zip
+        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/metrics/AKEUSDT/$file"; then
+            echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance metrics; failed archive $file." >&2
+            exit 2
+        fi
+    done
+    file=AKEUSDT-1m-2026-11-01.zip
+    if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
+        echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance closed minutes; failed archive $file." >&2
+        exit 2
+    fi
+    for interval in 1m 5m 15m 1h; do
+        file=AKEUSDT-$interval-2026-10-31.zip
+        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/$interval/$file"; then
+            echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance candles; failed archive $file." >&2
+            exit 2
+        fi
+    done
+    for day in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+        file=AKEUSDT-1m-2026-10-$day.zip
+        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
+            echo "C11_HISTORICAL_WARM_DOWNLOAD_FAILED: expected pinned Binance warmup minutes; failed archive $file." >&2
+            exit 2
+        fi
+    done
+    python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
+    PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public"
     mkdir -m 755 "$out/lista-public"
     for day in 19 20 21 22 23; do
         file=LISTAUSDT-1m-2026-11-$day.zip
@@ -66,10 +102,12 @@ if [ "$2" = build ]; then
     docker save -o "$out/image.tar" "$image"
     gzip -1c "$out/image.tar" >"$artifact/image.tar.gz"
     rm "$out/image.tar"
-    (cd "$artifact" && sha256sum image.tar.gz image.iid runtime.sha source.sha >SHA256SUMS)
+    cp "$out/input.tgz" "$artifact/input.tgz"
+    cp "$out/warm-input.tgz" "$artifact/warm-input.tgz"
+    (cd "$artifact" &&
+        printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
+        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
 else
-    (cd "$artifact" && test "$(wc -l <SHA256SUMS)" = 4 && sha256sum -c SHA256SUMS)
-    test "$(git -C "$d" rev-parse HEAD)" = "$(cat "$artifact/source.sha")"
     docker load -i "$artifact/image.tar.gz"
     image=$(cat "$artifact/image.iid")
 fi
@@ -110,6 +148,241 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
 if [ "$2" = build ]; then
+    oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-opening-public-tape.json.gz" \
+        0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9 "$out/october-opening.json.gz"
+    gzip -dc "$out/october-opening.json.gz" >"$out/october-opening.json"
+    chmod 0444 "$out/october-opening.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_opening_primary.py,dst=/oct-opening-test.py,readonly" \
+        --mount "type=bind,src=$out/october-opening.json,dst=/oct-opening-input.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+sys.argv=["/oct-opening-test.py","/oct-opening-input.json"]
+runpy.run_path(sys.argv[0], run_name="__main__")' >"$out/oct-opening-test.log" 2>&1; then
+        cat "$out/oct-opening-test.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 October opening native probe' \
+              '- Failed step: packaged NW15 callback on the 17 modeled opening candidates.' \
+              '- Expected: preserve verified inputs and produce explicit per-candidate outcomes without treating unknown as no signal.' \
+              '- Actual: packaged probe failed; its first exception is in the ARM64 build step.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/oct-opening-test.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-contiguous-8h.json.gz" \
+        9f75ba11cb58b5ce41121856b02799c68f63011bb757db4085daebab322c1f20 "$out/oct-contiguous.json.gz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-modeled-roster-v1.json.gz" \
+        82d8416cd1bbd3f96b1e98be7a9ad1ad2c8c5cfff3cdc7139a0b8a8a1f85c715 "$out/oct-roster.json.gz"
+    gzip -dc "$out/oct-contiguous.json.gz" >"$out/oct-contiguous.json"
+    gzip -dc "$out/oct-roster.json.gz" >"$out/oct-roster.json"
+    chmod 0444 "$out/oct-contiguous.json" "$out/oct-roster.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/oct-contiguous-test.py,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_native_clock/contiguous_receipts.py,dst=/oct-diagnostics.py,readonly" \
+        --mount "type=bind,src=$out/oct-contiguous.json,dst=/oct-contiguous-data.json,readonly" \
+        --mount "type=bind,src=$out/oct-roster.json,dst=/oct-roster.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+sys.argv=["/oct-contiguous-test.py","/oct-contiguous-data.json","/oct-roster.json","/tmp/oct-trace.jsonl"]
+runpy.run_path(sys.argv[0], run_name="__main__")
+with open("/oct-contiguous-data.json") as src, open(sys.argv[-1]) as view:
+    status=runpy.run_path("/oct-diagnostics.py")["validate"](view,json.load(src)["clocks"])
+    print("C11_OCT_CONTIGUOUS_INDEPENDENT_COVERAGE",json.dumps(status,sort_keys=True),flush=True)
+' >"$out/oct-contiguous.log" 2>&1; then
+        cat "$out/oct-contiguous.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 October continuous native probe' \
+              '- Failed case: October Taipei 00:00–08:00, modeled candidate replay.' \
+              '- Expected: 96 ordered clocks and one explicit row per candidate and route without fabricating unknown verdicts.' \
+              '- Actual: replay or independent trace validation failed; inspect the first failing predicate in the ARM64 build.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/oct-contiguous.log"
+    if ! (
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-8h-route-oi.json.gz" \
+            0fd4237b8545aaa157d3c5353b3adedf76594a819516d27ff74be0ae1fc09c61 "$out/oct-route-oi.json.gz" &&
+        gzip -dc "$out/oct-route-oi.json.gz" >"$out/oct-route-oi.json" &&
+        chmod 0444 "$out/oct-route-oi.json"
+    ) >"$out/oct-route-transport.log" 2>&1; then
+        cat "$out/oct-route-transport.log"
+        printf '%s\n' '### Required October modeled route evidence' \
+          '- Failed step: fetch and verify the public baseline OI fixture.' \
+          '- Expected: approved gzip bytes matching recorded digest.' \
+          '- Actual / first cause: asset download, hash verification, or decode failed; see transport log.' \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_routes.py,dst=/oct-routes/october_contiguous_routes.py,readonly" \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/oct-routes/october_contiguous_primary.py,readonly" \
+        --mount "type=bind,src=$out/oct-contiguous.json,dst=/oct-contiguous-data.json,readonly" \
+        --mount "type=bind,src=$out/oct-roster.json,dst=/oct-roster.json,readonly" \
+        --mount "type=bind,src=$out/oct-route-oi.json,dst=/oct-route-oi.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy","/oct-routes"]
+sys.argv=["/oct-routes/october_contiguous_routes.py","/oct-contiguous-data.json","/oct-roster.json","/oct-route-oi.json","/tmp/oct-route-trace.jsonl"]
+runpy.run_path(sys.argv[0],run_name="__main__")
+with open(sys.argv[-1]) as src:
+    status=json.loads(src.readline())
+    assert status["rows"]==status["actual_callbacks"]==2758, ("C11_OCT_ROUTE_SCOPE",status)
+    assert status["orders"]==status["original_publisher_receipts"]==0, ("C11_OCT_ROUTE_SCOPE_PROMOTION",status)
+    for route in ("c11_nw5","c11_supplement"):
+        tally={reason:n for name,reason,n in status["outcomes"] if name==route}
+        want={"PRIOR_NEGATIVE_OI_BOUNDARY_MISSING":1068,"NATIVE_LISTING_OR_RETAINED_RPD_LINEAGE_UNAVAILABLE":311}
+        assert tally==want, ("C11_OCT_BASELINE_ROUTE_BOUNDARIES",route,want,tally)
+    assert status["analytical_callbacks"]==311, ("C11_OCT_NW5_ANALYTICAL_KEY_COUNT",status)
+    print("C11_OCT_ROUTE_BASELINE_REQUIRED_STRUCTURAL_COVERAGE_PASS",flush=True)
+' >"$out/oct-route.log" 2>&1; then
+        cat "$out/oct-route.log"
+        actual="$(grep -E 'C11_OCT|Traceback' "$out/oct-route.log" | tail -1)"
+        printf '%s\n' '### Required October modeled route evidence' \
+          '- Failed step: actual packaged NW5 and supplement historical evidence readers.' \
+          '- Case: baseline frozen 00:00–08:00; both routes across all 1,379 modeled keys.' \
+          '- Expected: 2,758 reader attempts, zero publisher receipts/orders, exact unavailable source counts, separate NW5 analytical core.' \
+          "- Actual / first confirmed error: ${actual:-see first failure in packaged route log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/oct-route.log"
+    grep -Fx 'C11_OCT_ROUTE_BASELINE_REQUIRED_STRUCTURAL_COVERAGE_PASS' "$out/oct-route.log"
+    if ! (
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-retained-prefix-v1.json.gz" \
+            a31c3c803a98a81d7442b9671a703bad12fe78d5871193b3bd24151d6e72e168 "$out/oct-retained-prefix.json.gz" &&
+        chmod 0444 "$out/oct-retained-prefix.json.gz" &&
+        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+          --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+          --mount "type=bind,src=$d/test_october_retained_prefix.py,dst=/oct-retained-test.py,readonly" \
+          --mount "type=bind,src=$out/oct-retained-prefix.json.gz,dst=/oct-retained.json.gz,readonly" \
+          --mount "type=bind,src=$out/oct-contiguous.json.gz,dst=/oct-carry.json.gz,readonly" \
+          --entrypoint python "$image" -B -c '
+import runpy,sys
+from inspect import getfile
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports"]
+t=runpy.run_path("/oct-retained-test.py")
+for name, root in (("CausalBars","/opt/c11_worker"),("ColdPrefixAdmission","/opt/c11_owned_modules"),("retained_minute_prefix","/opt/c11_owned_modules")):
+    assert Path(getfile(t[name])).is_relative_to(root), ("C11_OCT_RETAINED_WRONG_PACKAGE",name)
+t["main"]("/oct-retained.json.gz","/oct-carry.json.gz")
+' &&
+        grep -Fqx 'C11_OCT_RETAINED_DIAGNOSTIC markets=14 exact_seed_1m_per_market=6015 known_five_rpd_window=1344 known_five_rpd_including_prewindow=2841 last_required=1790812500000 stop_exclusive=1790812800000 basis=closed_archive_only' "$out/oct-retained.log"
+    ) >>"$out/oct-retained.log" 2>&1; then
+        cat "$out/oct-retained.log"
+        first="$(grep -E 'AssertionError|Error:|C11_FIXTURE_' "$out/oct-retained.log" | head -1)"
+        printf '%s\n' '### October retained-state candidate regression' \
+          '- Failed step: verified history import and exact packaged retained-state installation.' \
+          '- Expected: fourteen 6,015-minute seeds, 1,344 consecutive RPD state observations, last 07:55 Taipei.' \
+          "- Actual / first confirmed failure: ${first:-expected aggregate receipt absent; inspect the packaged step output}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/oct-retained.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-opening-public-tape.json.gz" \
+        f721dcb691ebf22d80dcd80e661bdcf97054af1c7e7f0de555a462301b4f4031 "$out/nov-opening.json.gz"
+    gzip -dc "$out/nov-opening.json.gz" >"$out/nov-opening.json"
+    chmod 0444 "$out/nov-opening.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_opening_primary.py,dst=/archived-opening.py,readonly" \
+        --mount "type=bind,src=$out/nov-opening.json,dst=/nov-opening.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+from pathlib import Path
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+data=runpy.run_path("/archived-opening.py")["run"](
+    Path("/nov-opening.json"), E=1793462400000,
+    expected_symbols=tuple("AIOTUSDT COWUSDT ESPORTSUSDT GWEIUSDT HANAUSDT HOTUSDT HYPERUSDT LSKUSDT REDUSDT RSRUSDT RUNEUSDT SLPUSDT SWARMSUSDT TURTLEUSDT UAIUSDT WETUSDT".split()),
+    pin="d47a23c014cd5ec77b8b5204c5831ee482a8f080cf65ea87d3ca8bc305af6d62",
+    schema="c11-nov-open-primary-input-v1",
+    input_source="MODELED_BINANCE_USD_OI_NO_OPENMARKET_PUBLICATION")
+assert len(data["rows"])==16 and data["routes"]==("c11_primary",) and data["complete_month"] is False
+print("C11_NOV_OPENING_PACKAGED",json.dumps(data,ensure_ascii=False,sort_keys=True),flush=True)
+' >"$out/nov-opening.log" 2>&1; then
+        cat "$out/nov-opening.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 November opening native probe' \
+              '- Failed case: first November modeled close, all 16 candidates.' \
+              '- Expected: independently pinned OHLCV plus OI results from the packaged primary callback.' \
+              '- Actual: primary probe failed; exact first failed predicate in ARM64 build output.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/nov-opening.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-contiguous-8h.json.gz" \
+        c4ea37bd148ef4ce7bf2fbaf0a3e15efc7fcac572f4b5fb2e1aae98256e88d20 "$out/nov-contiguous.json.gz"
+    chmod 0444 "$out/nov-contiguous.json.gz"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/october_contiguous_primary.py,readonly" \
+        --mount "type=bind,src=$d/nov_eight_hour_primary.py,dst=/nov-eighth-test.py,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_native_clock/contiguous_receipts.py,dst=/nov-diagnostics.py,readonly" \
+        --mount "type=bind,src=$out/nov-contiguous.json.gz,dst=/nov-contiguous.json.gz,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+from pathlib import Path
+sys.path[:0] = ["/","/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+tester=runpy.run_path("/nov-eighth-test.py")
+tape=Path("/nov-contiguous.json.gz")
+output=Path("/tmp/nov-trace.jsonl")
+tester["run"](tape,output)
+with output.open() as view:
+    status=runpy.run_path("/nov-diagnostics.py")["validate"](view,tester["read_tape"](tape)["clocks"])
+    print("C11_NOV_CONTIGUOUS_INDEPENDENT_COVERAGE",json.dumps(status,sort_keys=True),flush=True)
+' >"$out/nov-contiguous.log" 2>&1; then
+        cat "$out/nov-contiguous.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 November continuous native probe' \
+              '- Failed case: November 1 Taipei 00:00–08:00 modeled opening candidate replay.' \
+              '- Expected: all 96 ordered clocks and a trace per candidate and route.' \
+              '- Actual: replay or trace validation failed; inspect the first failed predicate in the ARM64 log.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/nov-contiguous.log"
+    if ! (
+        mkdir -m 755 "$out/nov-aiot-listing" &&
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-aiot-retained-v1.json.gz" \
+          677f2ce71bf27c9332b375e44472b8ecc6ef3ee5c24ae6f1067e51bd56d90206 "$out/nov-aiot-source.json.gz" &&
+        name=AIOTUSDT-1m-2025-04-30.zip &&
+        url="https://data.binance.vision/data/futures/um/daily/klines/AIOTUSDT/1m/$name" &&
+        curl -fsS --proto '=https' --max-time 30 --retry 2 -o "$out/nov-aiot-listing/$name" "$url" &&
+        curl -fsS --proto '=https' --max-time 30 --retry 2 -o "$out/nov-aiot-listing/$name.CHECKSUM" "$url.CHECKSUM" &&
+        chmod 0444 "$out/nov-aiot-source.json.gz" "$out/nov-aiot-listing/$name" "$out/nov-aiot-listing/$name.CHECKSUM" &&
+        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+          --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+          --mount "type=bind,src=$d/test_nov_aiot_retained_terminal.py,dst=/nov-aiot-test.py,readonly" \
+          --mount "type=bind,src=$d/../release_regressions,dst=/ci-public,readonly" \
+          --mount "type=bind,src=$out/nov-aiot-source.json.gz,dst=/nov-aiot.json.gz,readonly" \
+          --mount "type=bind,src=$out/nov-aiot-listing,dst=/listing,readonly" \
+          --entrypoint python "$image" -B -c '
+import runpy,sys
+from inspect import getfile
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/ci-public"]
+t=runpy.run_path("/nov-aiot-test.py")
+for name, root in (("CausalBars","/opt/c11_worker"),("AutoColdAdmission","/opt/c11_owned_modules")):
+    assert Path(getfile(t[name])).is_relative_to(root), ("C11_NOV_AIOT_WRONG_PACKAGE",name)
+t["exercise"](t["inputs"](Path("/nov-aiot.json.gz"), Path("/listing/AIOTUSDT-1m-2025-04-30.zip"), Path("/listing/AIOTUSDT-1m-2025-04-30.zip.CHECKSUM")))
+' &&
+        grep -Fqx 'C11_NOV_AIOT_NATIVE_RETAINED_RPD_ATR_TERMINAL_NO_RANK 1793462400000 6015 15' "$out/nov-aiot.log"
+    ) >>"$out/nov-aiot.log" 2>&1; then
+        cat "$out/nov-aiot.log"
+        first="$(grep -E 'ValueError|AssertionError|Error:|curl:|C11_FIXTURE_' "$out/nov-aiot.log" | head -1)"
+        printf '%s\n' '### November AIOT retained-state terminal' \
+          '- Failed step: public-source verification or exact packaged native reconstruction.' \
+          '- Expected: 6,015 retained 1m bars plus 15 terminal bars, RPD and ATR/ER at the first November close, zero fabricated rank.' \
+          "- Actual / first confirmed failure: ${first:-expected exact terminal receipt absent; see test output}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/nov-aiot.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -140,16 +413,79 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_kava_venue_history_alignment.py; do
-        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    for test_name in test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+        set --
+        case "$test_name" in
+          test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
+            set -- --mount "type=bind,src=$out/c11-history-public,dst=/c11-history-public,readonly" \
+                --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/ake-input-tools/historical_public_inputs.py,readonly" \
+                --mount "type=bind,src=$d/ake_native_archive_tape.py,dst=/ake-input-tools/ake_native_archive_tape.py,readonly" \
+                --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly" \
+                --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
+                --mount "type=bind,src=$d/nov01_gwei_warm_peer.py,dst=/ake-input-tools/nov01_gwei_warm_peer.py,readonly"
+            ;;
+          test_nov01_native_ingress.py|test_nov01_native_peer.py|test_nov01_q_native_sweep.py|test_nov01_rsr_native_primary.py|test_nov01_powr_native_primary.py|test_nov01_la_native_primary.py)
+            set -- --mount "type=bind,src=$d/nov01_native_ingress.py,dst=/nov01-input-tools/nov01_native_ingress.py,readonly" \
+                --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
+                --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/nov01-input-tools/historical_public_inputs.py,readonly" \
+                --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/nov01-input-tools/nov01_la_native_order.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_la_native_primary.py,dst=/nov01-input-tools/test_nov01_la_native_primary.py,readonly"
+            ;;
+        esac
+        if [ "$test_name" = test_ake_unseeded_route.py ]; then
+            mkdir -m 755 "$out/ake-q-integrated"
+            set -- "$@" \
+                --mount "type=bind,src=$out/ake-q-integrated,dst=/ake-q-integrated,readonly" \
+                --mount "type=bind,src=$d/native_wallet_entry_evidence.py,dst=/ake-input-tools/native_wallet_entry_evidence.py,readonly" \
+                --mount "type=bind,src=$d/nov01_ake_q_wallet.py,dst=/ake-input-tools/nov01_ake_q_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_q_hold_for_rsr.py,dst=/ake-input-tools/nov01_q_hold_for_rsr.py,readonly" \
+                --mount "type=bind,src=$d/nov01_rsr_same_wallet.py,dst=/ake-input-tools/nov01_rsr_same_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_red_tagged_wallet.py,dst=/ake-input-tools/nov01_red_tagged_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_red_native_fill.py,dst=/ake-input-tools/nov01_red_native_fill.py,readonly" \
+                --mount "type=bind,src=$d/nov01_rsr_native_exit.py,dst=/ake-input-tools/nov01_rsr_native_exit.py,readonly" \
+                --mount "type=bind,src=$d/nov01_q_rsr_settlement.py,dst=/ake-input-tools/nov01_q_rsr_settlement.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_powr_native_primary.py,dst=/ake-input-tools/test_nov01_powr_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/nov01_powr_native_order.py,dst=/ake-input-tools/nov01_powr_native_order.py,readonly" \
+                --mount "type=bind,src=$d/nov01_powr_same_wallet.py,dst=/ake-input-tools/nov01_powr_same_wallet.py,readonly" \
+                --mount "type=bind,src=$d/fixtures/nov01-la-public/REDUSDT-funding-before-la.json,dst=/ake-input-tools/REDUSDT-funding-before-la.json,readonly" \
+                --mount "type=bind,src=$d/nov01_la_same_wallet_handoff.py,dst=/ake-input-tools/nov01_la_same_wallet_handoff.py,readonly" \
+                --mount "type=bind,src=$d/nov01_la_same_wallet_settlement.py,dst=/ake-input-tools/nov01_la_same_wallet_settlement.py,readonly" \
+                --mount "type=bind,src=$d/fixtures/nov01-la-public/LAUSDT-funding-exit-bracket.json,dst=/ake-input-tools/LAUSDT-funding-exit-bracket.json,readonly" \
+                --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/ake-input-tools/nov01_la_native_order.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_la_native_primary.py,dst=/ake-input-tools/test_nov01_la_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_red_native_primary.py,dst=/ake-input-tools/test_nov01_red_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_rsr_native_primary.py,dst=/ake-input-tools/test_nov01_rsr_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_q_native_sweep.py,dst=/ake-input-tools/test_nov01_q_native_sweep.py,readonly"
+        fi
+        provenance_log="$out/provenance-test.log"
+        if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+            "$@" \
             --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \
             --entrypoint python "$image" -B -c '
 import runpy,sys
 # Fixtures are mounted outside the sealed package; the actual entry
 # already receives this script directory from Python.
 sys.path.insert(0, "/opt/c11_owned_modules")
-runpy.run_path("/provenance-test.py", run_name="__main__")'
+from pathlib import Path
+if Path("/ake-input-tools").is_dir():
+    sys.path.append("/ake-input-tools")
+if Path("/nov01-input-tools").is_dir():
+    sys.path.append("/nov01-input-tools")
+runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
+            cat "$provenance_log"
+            if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
+                failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; see packaged fixture traceback}"
+                printf '%s\n' '### C11 retained-history owner install' \
+                    '- Failed step: packaged native retained-history install.' \
+                    '- Case: advanced stale RPD; BLESS or MANTRA-shaped same-close publication rotation; unrelated holdings.' \
+                    '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            exit 2
+        fi
+        cat "$provenance_log"
     done
     exit 0
 fi
@@ -181,6 +517,10 @@ warm() {
     missing=no
     renewal_race=no
     unicode=no
+    custody=no
+    custody_held=no
+    if [ "$2" = warm-renewed-custody ] || [ "$2" = warm-renewed-custody-held ]; then custody=yes; fi
+    if [ "$2" = warm-renewed-custody-held ]; then custody_held=yes; fi
     ready_basis=no
     terminal_gap=no
     divergent_fallback=no
@@ -193,7 +533,8 @@ warm() {
     if [ "$2" = warm-ready-basis ]; then ready_basis=yes; fi
     if [ "$2" = warm-terminal-gap ]; then terminal_gap=yes; fi
     if [ "$2" = warm-unicode ]; then unicode=yes; fi
-    if [ "$2" = warm-missing-analysis ]; then missing=yes; fi
+    renewal_budget=no
+    if [ "$2" = warm-missing-analysis ]; then missing=yes; renewal_budget=yes; fi
     if [ "$2" = warm-primary-renewal-race ]; then renewal_race=yes; fi
     docker run --rm --pull never --network none --read-only --user 1000:2000 \
       --cpus 1 --memory 768m --pids-limit 64 --cap-drop ALL --security-opt=no-new-privileges \
@@ -201,10 +542,30 @@ warm() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/fixture,readonly" \
       --mount "type=bind,src=$out/warm,dst=/proof,readonly" \
-      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
+      -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_CI_DURABLE_FILL_RESTART="${C11_CI_DURABLE_FILL_RESTART:-no}" -e C11_WARM_PAPER_LIFECYCLE_CASE="$lifecycle" -e C11_WARM_MISSING_ANALYSIS_CASE="$missing" -e C11_WARM_PRIMARY_RENEWAL_RACE="$renewal_race" -e C11_WARM_RENEWAL_SHARED_BUDGET="$renewal_budget" -e C11_WARM_RENEWED_CUSTODY="$custody" -e C11_WARM_RENEWED_CUSTODY_HELD="$custody_held" -e C11_WARM_UNICODE_CASE="$unicode" -e C11_WARM_READY_BASIS_CASE="$ready_basis" -e C11_WARM_TERMINAL_GAP_CASE="$terminal_gap" -e C11_WARM_DIVERGENT_FALLBACK_CASE="$divergent_fallback" -e C11_MIXED_HISTORY_PRESSURE="$mixed_history_pressure" -e C11_EXACT_FINAL_RUNTIME_SHA="$pin" \
       -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 -e C11_OFFLINE_EXPECT_BAKED_SCOPE=no -e C11_FUNCTIONAL_TRIAL=yes -e C11_INTENT_CASE=flat \
       --entrypoint python "$image" -B /proof/warm_acceptance.py >"$out/warm-runtime.log" 2>&1 || {
-        if [ "$terminal_gap" = yes ]; then
+        if [ "$custody" = yes ]; then
+            echo C11_HOSTED_WORKER_CASE_FAILED "$2"
+            {
+                echo '### Renewed protected staged-data Worker'
+                echo 'Expected: a genuine old HOLD, fenced raw custody and one native retained decision at the exact fresh close with no extra wire.'
+                printf 'Actual: verified original callback receipt absent.
+'
+                grep -E '^C11_CUSTODY_(STAGE [A-Z_]{4,50}|FAILURE [A-Za-z]{4,30} [0-9]{1,5}( C11_[A-Z0-9_]{4,85}){0,4})$' "$out/warm-runtime.log" | tail -4 || :
+                { grep -E '^C11_CUSTODY_OLD_INGRESS_COUNTS( [0-9]{1,3}){9}$' "$out/warm-runtime.log" | tail -4; } || :
+                { grep -E '^C11_CUSTODY_OLD_((HOOK_COUNTS|RANK_COUNTS)( [0-9]{1,3}){2}|OFFER [A-Z_]{5,42}( [0-9]{1,3}){7})$' "$out/warm-runtime.log" | tail -4; } || :
+                { grep -E '^C11_CUSTODY_READ_REFUSAL [A-Z_]{5,70} -?[0-9]{1,6}$' "$out/warm-runtime.log" | tail -4; } || :
+                extra_wire="$(grep -E '^C11_CUSTODY_FRESH_EXTRA_WIRE_COUNTS( [0-9]{1,4}){4}$' "$out/warm-runtime.log" | tail -1 || :)"
+                if [ -n "$extra_wire" ]; then
+                    printf '%s\n' 'Fresh archived fixture request counts (total, 1m, 5m, 15m):' "$extra_wire"
+                fi
+                printf '%s\n' 'Old offer fields: result, reconciled, protected, native peer handled, exact boundary, eligible rank count, target authenticated, custody hook calls.'
+                printf '%s\n' 'Old ingress fields: reconciled, protected, peer handler completed, covered, verified, selected, current, time reserve available, custody created.'
+                printf 'Last completed setup: verified artifact, then the stages listed above.
+'
+            } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+        elif [ "$terminal_gap" = yes ]; then
             echo C11_HOSTED_WORKER_CASE_FAILED warm-terminal-gap
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
                 printf '### C11 terminal-minute refresh
@@ -297,6 +658,13 @@ PYFAIL
         grep -Fx C11_PACKAGED_OCCUPIED_WITH_ROOM_ORIGINAL_ENTRY_PERSISTS_BUY "$out/warm-runtime.log" || return 1
         grep -Fx C11_PACKAGED_PAPER_FILL_AND_FIRST_RISK_WITH_DIFFERENT_ASK "$out/warm-runtime.log" || return 1
     fi
+    if [ "$custody" = yes ]; then
+        if [ "$custody_held" = yes ]; then
+            grep -Fx C11_CUSTODY_HELD_PEER_NATIVE_PROTECTION_THEN_ONE_FRESH_CALLBACK "$out/warm-runtime.log" || return 1
+        fi
+        grep -Fx C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE "$out/warm-runtime.log"
+        return
+    fi
     if [ "$renewal_race" = yes ]; then
         grep -Fx C11_PACKAGED_WARM_RENEWAL_RACE_ONE_READ_NO_NEW_WIRE_OR_INTENT "$out/warm-runtime.log"
         return
@@ -313,11 +681,14 @@ PYFAIL
       grep -Fx NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK "$out/warm-runtime.log" &&
       grep -E '^C11_UNREADY_PEER_DOES_NOT_DELAY_ORIGINAL_CALLBACK [0-9]+$' "$out/warm-runtime.log" ||
       { echo C11_HOSTED_WORKER_CASE_FAILED warm-original-callback; return 1; }
+    if [ "$renewal_budget" = yes ]; then
+      test "$(grep -Fxc C11_WARM_BUDGET_FRESH_SCOPE_ONE_CALLBACK_WITHOUT_EXTRA_WIRE "$out/warm-runtime.log")" = 1
+    fi
     if [ "$missing" = yes ]; then
       count="$(grep -E -c '^C11_LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)$' "$out/warm-runtime.log" || :)"
-      if [ "$count" != 2 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
+      if [ "$count" != 3 ] || ! grep -Fxq 'C11_FRESH_READY_OFFSET_MS 62000' "$out/warm-runtime.log" ||
           ! awk '/^C11_FRESH_READY_OFFSET_MS / && $2>0 && $2<60000 { ok=1 } END { exit !ok }' "$out/warm-runtime.log"; then
-          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: two known original results, one before the previous nominal expiry and one at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          { echo 'C11_FRESH_DELIVERY_RECEIPT_MISSING'; echo 'Expected: known original results before previous nominal expiry, under exhausted shared budget at +31462ms and at +62000ms.'; echo "Actual: $count recognized known-result receipts. Last successful stage: original Worker fixture process."; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           return 1
       fi
       grep -E '^C11_(LATE_ORIGINAL_RESULT (NW15_PRIMARY_SIGNAL|NO_SIGNAL) (PASS|VETO)|FRESH_READY_OFFSET_MS [0-9]+)$' "$out/warm-runtime.log"
@@ -390,7 +761,12 @@ assert e['callback_count']==e['read_count']==1
 assert e['original_status'] in ('NO_SIGNAL','NW15_PRIMARY_SIGNAL') and e['rpd'] in ('PASS','VETO')
 print('C11_FINAL_MIXED_PACKAGED_PASS',e['variant'],e['original_status'],e['rpd'])
 PY_MIXED
-        then return 0; fi
+        then
+            if [ "$1" = mixed-retained-blank ]; then
+                grep -Ex 'C11_JCT_TYPED_SOURCE_PRECEDENCE( [0-9]{1,9}){9}' "$out/mixed.log" || return 1
+            fi
+            return 0
+        fi
     fi
     printf '%s\n' "C11_FINAL_MIXED_PACKAGED_FAIL $1"
     # Never expose fixture rows, user data, URLs, or database values. Print
@@ -401,6 +777,9 @@ import json
 import re
 import sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
+typed_note=[r for r in rows if re.fullmatch(r'C11_JCT_TYPED_SOURCE_PRECEDENCE( [0-9]{1,9}){9}',r)]
+if typed_note:
+    print('- Typed source chronology: '+typed_note[-1])
 where=re.compile(r'^  File "(?:/fixture-driver/|/opt/c11_owned_modules/)([a-z0-9_]+\.py)", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 error=re.compile(r'^([a-zA-Z_.]*(?:Error|Exception|Refused|Hold))(?::|$)')
 known=re.compile(r'\bC11_[A-Z0-9_]{5,80}\b')
@@ -504,9 +883,112 @@ PY_COLD_FAILURE
     fi
     return 1
 }
+oct_night_historical() {
+    log="$out/oct-night.log"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/test_night_archived_decision.py,dst=/night-test.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-causal.json,dst=/night-public.json,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_source_coverage,dst=/oct-source-tools,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys,unittest
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+import C11NativePaperCandidate
+assert Path(C11NativePaperCandidate.__file__).is_relative_to("/opt/c11_worker/strategy")
+suite=unittest.defaultTestLoader.discover("/oct-source-tools")
+assert unittest.TextTestRunner().run(suite).wasSuccessful()
+sys.argv=["/night-test.py","/night-public.json"]
+runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
+        actual="$(grep -E 'AssertionError: C11_OCT_NIGHT_' "$log" | tail -1)"
+        printf '%s\n' '### Archived NIGHT entry decisions' \
+          '- Step: actual packaged Freqtrade callback with pinned October OHLCV and OI inputs.' \
+          '- Cases: same-symbol flat VETO 17:45, flat KEEP 18:45, and unavailable/future minute controls.' \
+          '- Expected: exact original strategy rejection or one native allow receipt, never a receipt from missing/future input.' \
+          "- Actual / first confirmed reason: ${actual:-runner or import stopped before an assertion; see case log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$log"
+        return 1
+    fi
+    cat "$log"
+    grep -F 'C11_OCT_NIGHT_ARCHIVE_DECISION flat_veto ' "$log"
+    grep -F 'C11_OCT_NIGHT_ARCHIVE_DECISION flat_keep ' "$log"
+    grep -Fx 'C11_OCT_NIGHT_MISSING_AND_FUTURE_MINUTES_STAY_UNKNOWN' "$log"
+}
+oct_night_native_settlement() {
+    log="$out/oct-night-settlement.log"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/test_night_native_settlement.py,dst=/night-test/settlement.py,readonly" \
+        --mount "type=bind,src=$d/test_night_archived_decision.py,dst=/night-test/test_night_archived_decision.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-causal.json,dst=/night-public.json,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-paper-entry.json,dst=/night-entry.json,readonly" \
+        --mount "type=bind,src=$d/verify_night_retained_public.py,dst=/night-test/verify_night_retained_public.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-retained-1m.json,dst=/night-retained.json,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-retained-source.json,dst=/night-retained-source.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/night-test"]
+import native_worker
+assert Path(native_worker.__file__)==Path("/opt/c11_worker/native_worker.py")
+sys.argv=["/night-test/settlement.py","/night-public.json","/night-entry.json","/night-retained-source.json","/night-retained.json"]
+runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
+        actual="$(grep -E 'AssertionError:|OperationalException:|C11_NIGHT_' "$log" | tail -1)"
+        printf '%s\n' '### NIGHT isolated native paper order' \
+          '- Step: packaged original Freqtrade callback to SQLite trades and journal.' \
+          '- Cases: unbound ATR source refusal first; archived ATR downstream control; real retained ATR reconstruction and historical 1m-open quote proxy.' \
+          '- Expected: first candidate refused without an order; downstream case one actual simulated fill and exact persisted quantity/stake.' \
+          "- Actual / first confirmed reason: ${actual:-runner/import without a stable decision; see fixture log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$log"
+        return 1
+    fi
+    cat "$log"
+    grep -F 'C11_NIGHT_REAL_ORDER_PATH_REJECTS_UNBOUND_ATR_ORIGIN ' "$log"
+    grep -Fx 'C11_NIGHT_NATIVE_ATR_RECONSTRUCTED_BEFORE_ENTRY ATR_ER_KNOWN 1791024300000' "$log"
+    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED ARCHIVED_ATR ' "$log"
+    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED RECONSTRUCTED_ATR ' "$log"
+}
 case "$2" in package-entry)
     package_entry
+    oct_night_historical
+    oct_night_native_settlement
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
     ;;
-    warm|warm-clean-restart|warm-missing-analysis|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+    warm-missing-analysis)
+        warm "$@"
+        sh "$0" "$1-renewed-custody" warm-renewed-custody "$3"
+        sh "$0" "$1-renewed-custody-held" warm-renewed-custody-held "$3"
+        ;;
+    cached-stale)
+        cold "$2"
+        sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        ;;
+    warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+
+# Cross-symbol-independent NW15 diagnostics, each with all sixteen days.
+# Keep existing gate tests above; normal case failure remains terminal.
+nov_partition=
+case "$2" in
+    cached-blank) nov_partition=0;;
+    pinned-remote-stale) nov_partition=1;;
+    auto-stale) nov_partition=2;;
+    prepared-return) nov_partition=3;;
+    early-roster-return) nov_partition=4;;
+    mixed-blank) nov_partition=5;;
+    mixed-unusable) nov_partition=6;;
+    warm-terminal-gap) nov_partition=7;;
+esac
+if [ -n "$nov_partition" ]; then
+    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
+    primary_pid=$!
+    sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" &
+    route_pid=$!
+    primary_rc=0
+    route_rc=0
+    wait "$primary_pid" || primary_rc=$?
+    wait "$route_pid" || route_rc=$?
+    test "$primary_rc" = 0 && test "$route_rc" = 0
+fi

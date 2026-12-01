@@ -10,16 +10,21 @@ PATHS = frozenset('/fapi/' + version + '/' + name for version, name in (
     ('v1', 'indexPriceKlines'), ('v1', 'premiumIndex'), ('v1', 'fundingRate'),
     ('v1', 'aggTrades'), ('v2', 'ticker/price'), ('v1', 'fundingInfo'),
 ))
+OI_HISTORY_PATH = '/futures/data/openInterestHist'
 CCXT_KEYS = ('apiKey', 'secret', 'password', 'uid', 'accountId', 'walletAddress', 'privateKey')
 
 
 def check_request(url, method='GET', headers=None, body=None):
     u = urlsplit(url)
     if (method != 'GET' or body is not None or u.scheme != 'https'
-            or u.netloc != 'fapi.binance.com' or u.path not in PATHS or u.fragment
+            or u.netloc != 'fapi.binance.com' or (u.path not in PATHS and u.path != OI_HISTORY_PATH) or u.fragment
             or any(k.lower() in ('authorization', 'x-mbx-apikey') for k in (headers or {}))
             or any(k.lower() in ('signature', 'apikey') for k, _ in parse_qsl(u.query))):
         raise OperationalException('C11_BINANCE_PUBLIC_GET_ONLY')
+    if u.path == OI_HISTORY_PATH:
+        from weight_catalog import classify_official
+        if classify_official(url).oi_requests_5m != 1:
+            raise OperationalException('C11_BINANCE_PUBLIC_GET_ONLY')
 
 
 def guard_client(client):

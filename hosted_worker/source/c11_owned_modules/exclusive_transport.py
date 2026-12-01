@@ -38,7 +38,7 @@ class ExclusiveUnsignedTransport:
         self.client.session.send=once
         if type(boundary_end) is not int or boundary_end%900_000 or boundary_end<=0:
             raise ValueError('STRICT_ONE_BOUNDARY_HANDLE_REQUIRED')
-        self.capture=Capture(boundary_end,wall)
+        self.capture=Capture(boundary_end,wall,archive_shape=False)
         self.endpoint=PrivateCCXTEndpoint(self.client,wall,mono)
         self.capture.install(self.endpoint,self.capture_for_physical_task.get)
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='c11-owned-unsigned')
@@ -76,7 +76,7 @@ class ExclusiveUnsignedTransport:
                 or any(not f.done() for f in self.physical) or authorized(end) is not True):
             return False
         self.physical.clear()
-        self.capture=Capture(end,self.wall)
+        self.capture=Capture(end,self.wall,archive_shape=False)
         return True
 
     def owned_proof_matches(self,j,result):

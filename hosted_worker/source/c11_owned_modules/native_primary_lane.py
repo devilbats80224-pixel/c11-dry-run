@@ -14,7 +14,9 @@ from rpd_checkpoint import RpdState,WARM
 from c11_primary_decision_seam_v1.exact_rpd5_join import Scope, join
 from minute_rollup import roll
 from parallel_history_pages import PendingHistoryPages
-from primary_only_route import all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM
+from native_cold_minute_page import PAGE
+from primary_only_route import (all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM,
+                                SweepMinuteJob,sweep_missing_minute_ranges)
 
 class NativePrimaryLane:
     def __init__(self,owner,make_forwarder):
@@ -26,6 +28,9 @@ class NativePrimaryLane:
         self.vetoed=set()
         self.marker=None
         self.last=None
+        self.sweep_marker=None
+        self.sweep_hints={}
+        self._typed_evidence={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -64,7 +69,21 @@ class NativePrimaryLane:
                 and o.tap.current(f) and o.run.plan.current(s,now)
                 and (s.generation,s.end,s.pair) not in o.run.plan.last)
 
+    def typed_terminal_receipt(self,scope,now):
+        if get_ident()!=self.thread:return None
+        proof=self._typed_evidence.get(scope.symbol)
+        if proof is None:
+            return None
+        if now>=proof.job.expires or (scope.end,scope.generation)>(proof.job.end,proof.job.generation):
+            # Do not preserve an expired in-memory route claim. Durable raw
+            # data remains ordinary data and grants no new-scope ownership.
+            del self._typed_evidence[scope.symbol]
+            return None
+        return proof if proof.matches(proof.job,scope,now) else None
+
     def authority(self,j,witness):
+        if type(j) is SweepMinuteJob:
+            return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
                 and self.current(f,s,self.owner.run.wall()))
@@ -81,6 +100,7 @@ class NativePrimaryLane:
             self.gate(hold)
             return
         if end!=self.marker:
+            self._typed_evidence.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()
@@ -168,6 +188,118 @@ class NativePrimaryLane:
             # A held page stays missing. Its siblings still get this round;
             # next owner tick replans only missing quarters not already in flight.
             queued.append((f,pages))
+
+    def sweep_authority(self,j,witness):
+        o=self.owner
+        f,proof=witness.fact,witness.proof
+        now=o.run.wall()
+        return (j.valid(now) and (j.symbol,j.generation,j.end,j.listing,j.origin)
+                ==(f.symbol,f.generation,f.boundary,f.origin,proof.open_ms)
+                and j.span==witness.deficit
+                and self.phase() and o.tap.current(f)
+                and o.store.contract_segment(j.symbol,j.listing,now)==proof
+                and not any(job.symbol==j.symbol and job.end==j.end
+                            for job,_,_ in o.run.queue.inflight.values()))
+
+    def tick_sweep_history(self,facts,headroom,*,occupied_ranges=lambda _:()):
+        # No position, stake or strategy gate here. This only repairs prior
+        # public data for an authenticated positive OI episode.
+        if not self.phase():return
+        from live_signal_evidence import sweep_quarter_deficit
+        from oi_deficit import read_owned_oi_tape
+        from observer_store import ObserverStore
+        o=self.owner;now=o.run.wall();end=now//QUARTER*QUARTER
+        # OI and candles belong to different original native databases.
+        # An observer-less replay has no OI evidence and cannot grant data work.
+        observer=getattr(o.worker.freqtrade,'position_observer',None)
+        oi_store=getattr(observer,'store',None)
+        if type(oi_store) is not ObserverStore:
+            return
+        if self.sweep_marker!=end:
+            self.sweep_hints.clear()
+            self.sweep_marker=end
+        for f in facts:
+            if not self.phase() or not headroom():return
+            if f.boundary!=end or not o.tap.current(f):continue
+            try:
+                now=o.run.wall()
+                proof=o.store.contract_segment(f.symbol,f.origin,now)
+                if proof is None or not f.origin<proof.open_ms:continue
+                # At a quarter boundary the live episode can include a new
+                # decision close, but the data-only recovery only adds history.
+                # Cache an evaluated slice until a genuine receipt fills it.
+                key=f.symbol
+                cached=self.sweep_hints.get(key)
+                if cached is not None and cached[0]==proof:
+                    gap=cached[1]
+                    if gap is None:continue
+                    if (o.store.strategy_quarters(f.symbol,*gap,now)
+                            or project_closed_minutes(o.store,f.symbol,QUARTER,*gap,now)):
+                        cached=None
+                else:cached=None
+                if cached is None:
+                    tape,missing=read_owned_oi_tape(oi_store,f.symbol,end,now)
+                    onset=tape.episode(end) if not missing else None
+                    if onset is None:continue
+                    first=((onset+QUARTER-1)//QUARTER)*QUARTER
+                    required=tuple(range(first,end+QUARTER,QUARTER))
+                    gap=sweep_quarter_deficit(o.store,f.symbol,f.origin,proof,end,now,required)
+                    self.sweep_hints[key]=(proof,gap)
+                if gap is None or gap[1]>end-QUARTER:
+                    # Normal foreground NW15 still owns the terminal quarter.
+                    # Reevaluate later if foreground adds it.
+                    if gap is not None:self.sweep_hints.pop(key,None)
+                    continue
+                # The strategy has proven the newest missing quarter is
+                # needed. Extend only across adjacent uncovered quarters,
+                # without re-reading a valid quarter or crossing the existing
+                # request-size limit. The next tick reevaluates convergence.
+                left,right=gap
+                floor=max(((f.origin+QUARTER-1)//QUARTER)*QUARTER,right-PAGE)
+                while left>floor:
+                    earlier=left-QUARTER
+                    if (o.store.strategy_quarters(f.symbol,earlier,left,now)
+                            or project_closed_minutes(o.store,f.symbol,QUARTER,earlier,left,now)):
+                        break
+                    left=earlier
+                gap=(left,right)
+                stored=tuple(row[0] for row in o.store.db.execute(
+                    'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                    'AND open_ms<? AND received_ms<=?',(f.symbol,MINUTE,*gap,now)))
+                busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol))
+                witness=SimpleNamespace(symbol=f.symbol,fact=f,proof=proof,deficit=gap)
+                for left,right in sweep_missing_minute_ranges(*gap,stored,busy):
+                    if not self.phase():return
+                    j=SweepMinuteJob(f.symbol,f.generation,end,f.origin,proof.open_ms,
+                                     gap[0],left,right,token_hex(16),gap_stop=gap[1])
+                    self.audit(j,'SWEEP_PAGE_PLANNED')
+                    self.pending.offer(j,witness)
+            except (Refused,ValueError):
+                self.gate('SWEEP_HISTORY_PREPARATION_REFUSED',f)
+
+    def complete_sweep_history(self,j,witness,data):
+        o=self.owner
+        due=lambda:self.sweep_authority(j,witness)
+        if not due():return
+        sent,received,raw=data
+        if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
+            self.audit(j,'PERSIST_REJECTED','SWEEP_INVALID_RECEIPT_CLOCK')
+            return
+        try:
+            rows=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=True)
+            bars=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7)))
+                       for r in rows)
+            # Concurrent owner paths may have filled some rows meanwhile.
+            # Keep those immutable and insert only previously missing minutes.
+            known={row[0] for row in o.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<?',
+                (j.symbol,MINUTE,j.start,j.stop))}
+            new=tuple(b for b in bars if b.open_ms not in known)
+            if new:
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,new),(FIVE,()),(QUARTER,())),due)
+                self.audit(j,'SWEEP_MINUTES_PERSISTED',response_ms=received)
+        except (Refused,ValueError,TypeError):
+            self.audit(j,'PERSIST_REJECTED','SWEEP_NATIVE_BATCH_REFUSED',response_ms=received)
 
     def missing_recent_rpd_minutes(self,f,s,now):
         # The 15m primary has already run. Reuse it and independently collect
@@ -258,11 +390,18 @@ class NativePrimaryLane:
             return
 
     def complete(self,j,witness,data):
+        if type(j) is SweepMinuteJob:
+            return self.complete_sweep_history(j,witness,data)
         o=self.owner; f,s=witness.fact,witness.scope
         due=lambda:self.authority(j,witness)
         if not due():
             self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
+        from typed_terminal_receipt import TypedTerminalReceipt
+        typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
+        def retain_after_write():
+            if typed and due():
+                self._typed_evidence[j.symbol]=data
         sent,received,raw=data
         if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
@@ -275,11 +414,13 @@ class NativePrimaryLane:
                 # bars or revise the already recorded original verdict.
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
+                retain_after_write()
                 return
             if getattr(witness,'rpd_refill',False):
                 five=tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5))
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
+                retain_after_write()
                 return
             hist=[];terminal=[]
             for i in range(0,len(ar),15):
@@ -305,6 +446,7 @@ class NativePrimaryLane:
                 self.audit(j,'PERSIST_REJECTED','SQLITE_BUSY',response_ms=received)
             raise
         self.audit(j,'PERSISTED',response_ms=received)
+        retain_after_write()
         try:
             if due() and terminal:
                 raw=ar[-30:]

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from threading import Lock
 from collections import deque
+from contextvars import ContextVar
 
 @dataclass(frozen=True)
 class Token:
@@ -18,10 +19,14 @@ class SharedNativeBudget:
         self.costs=(0,0)
         self.history_costs=(0,0)
         self.meta=None
+        self.wire_debits={}
+        self.wire_clock=ContextVar("c11_exact_before_wire_debit",default=None)
         self.optional_pause_until=0
         self.optional_banned=False
         self.unknown_incumbent=False
         self.funding_5m=deque()
+        self.oi_5m=deque()
+        self.oi_high_water=None
         self.pending={}
         self.sent={}
         self.escrow=0
@@ -49,11 +54,36 @@ class SharedNativeBudget:
                 self.escrow_scope=None
             self.marker=(generation,end)
 
-    def note_authoritative_ip_header(self,actual_at,used,limit):
+    def _record_wire(self,at,weight):
+        minute=at//60_000
+        self.wire_debits={k:v for k,v in self.wire_debits.items() if k[0]>=minute-1}
+        self.wire_clock.set(None)
+        if weight:
+            key=(minute,object())
+            self.wire_debits[key]=weight
+            self.wire_clock.set(key)
+
+    def _unreflected(self,minute):
+        # Carry outstanding requests across a minute boundary until an exact
+        # response attributes them. A later request's header does not settle
+        # another request which could still reach the provider afterwards.
+        return sum(w for key,w in self.wire_debits.items() if key[0]>=minute-1)
+
+    def note_authoritative_ip_header(self,actual_at,used,limit,*,own_receipt=False):
         with self.lock:
-            if not(type(actual_at) is type(used) is type(limit) is int and 0<=used<=limit<=50000 and actual_at<=self.wall()):
+            if not(type(actual_at) is type(used) is type(limit) is int and 0<=used<=limit and limit>0 and actual_at<=self.wall()):
                 self.meta=None;return
             minute=actual_at//60000
+            key=self.wire_clock.get() if own_receipt else None
+            if key is not None:
+                self.wire_clock.set(None)
+                charged=self.wire_debits.get(key)
+                if key[0]!=minute:
+                    # A previous-minute response cannot replenish the
+                    # current minute; do not discard an unsettled cost.
+                    return
+                if charged is not None and used>=charged:
+                    self.wire_debits.pop(key)
             if self.meta is not None and minute<self.meta[0]:return
             previous=self.meta[1] if self.meta and self.meta[0]==minute else 0
             self.meta=(minute,max(previous,used),limit)
@@ -83,6 +113,19 @@ class SharedNativeBudget:
         self.costs=(n+calls,w+weight)
         self.unknown_incumbent=self.unknown_incumbent or unknown or end<self.marker[1]
 
+    def claim_public_oi_before_wire(self):
+        """Charge the venue's rolling USD-M OI request pool, not candle weight."""
+        with self.lock:
+            at=self.wall()
+            if self.oi_high_water is not None and at<self.oi_high_water:
+                raise RuntimeError('C11_PUBLIC_OI_IP_CLOCK_ROLLBACK')
+            self.oi_high_water=at
+            if self.optional_banned or at<self.optional_pause_until:
+                raise RuntimeError('C11_PUBLIC_OI_IP_WIRE_PAUSED')
+            while self.oi_5m and self.oi_5m[0]<=at-300_000:
+                self.oi_5m.popleft()
+            self.oi_5m.append(at)
+
     def account_incumbent_before_wire(self,weight,*,funding_requests=0):
         # Never disallow existing protection here; upcoming optional claims
         # account these original exposed costs and may subsequently hold.
@@ -95,7 +138,19 @@ class SharedNativeBudget:
                 self.meta=None
                 self._charge_incumbent_at(at,1,0,True)
                 return
+            self._record_wire(at,weight)
             self._charge_incumbent_at(at,1,weight,False)
+
+    def retain_debited_timeout(self):
+        """Keep a known send charged when it has no attributable response."""
+        with self.lock:
+            key=self.wire_clock.get()
+            self.wire_clock.set(None)
+            if key is None or key not in self.wire_debits:
+                return False
+            # The timed-out request may still reach the venue. A different
+            # request's authenticated receipt must not settle this debit.
+            return True
 
     def mark_unaccounted(self):
         with self.lock:
@@ -106,45 +161,32 @@ class SharedNativeBudget:
         at=self.wall()
         with self.lock:
             self.meta=None
-            if status==418:self.optional_banned=True
-            elif status==429:self.optional_pause_until=max(self.optional_pause_until,at+max(60_000,retry_ms))
+            if status==418:
+                if type(retry_ms) is int and retry_ms>0:
+                    self.optional_pause_until=max(self.optional_pause_until,at+retry_ms)
+                else:
+                    # A verified ban without a known expiry is not a guessed
+                    # retry schedule. Retain the existing fail-closed state.
+                    self.optional_banned=True
+            elif status==429:
+                # Honor actual Retry-After; without that header do not
+                # resume until a fresh provider-minute bucket can be known.
+                until=at+retry_ms if type(retry_ms) is int and retry_ms>0 else (at//60_000+1)*60_000
+                self.optional_pause_until=max(self.optional_pause_until,until)
 
-    def _denial(self,weight,count=1,*,cold_end=None,history_detail=False,data_only=False):
+    def _denial(self,_weight,_count=1,*,cold_end=None,history_detail=False,data_only=False):
         now=self.wall()
         end=now//900_000*900_000
         if cold_end is None:
-            n,w=self.costs
-            history_n,history_w=self.history_costs
-            unknown=self.unknown_incumbent
             ready=self.marker is not None and self.marker[1]==end
         else:
-            # Native incumbent protection already charged this exact off-window
-            # calendar bucket even if no hot strategy plan was ever observed.
-            n,w,unknown=self.pre_scope_incumbent.get(cold_end,(0,0,False))
-            history_n,history_w=self.pre_scope_history.get(cold_end,(0,0))
             ready=cold_end==end and (self.marker is None or self.marker[1]<end)
-        pending=tuple(self.pending.values())
-        extra=sum(t.weight for t in pending)
-        direct=tuple(t for t in pending if not t.data_only)
-        def rate(reason):
-            return reason if history_detail else 'submit_rate'
-        if not ready:return rate('HISTORY_BUDGET_WINDOW_NOT_READY')
-        if self.optional_banned or now<self.optional_pause_until:return rate('HISTORY_BUDGET_PAUSED')
-        if unknown:return 'submit_incumbent_unknown'
-        if self.meta is None or self.meta[0]!=now//60000:return 'submit_rate_header_missing'
-        # Direct strategy/reconfirmation keeps its independently bounded lane.
-        # A typed data-only refill is charged to the same verified IP meter
-        # but does not consume direct strategy's per-round bookkeeping cap.
-        if not data_only:
-            if n-history_n+len(direct)+self.escrow+count>96:return rate('HISTORY_BUDGET_REQUEST_COUNT')
-            if w-history_w+sum(t.weight for t in direct)+self.escrow+weight>144:
-                return rate('HISTORY_BUDGET_WEIGHT_COUNT')
-        # Data-only refill uses the same fresh external ceiling and actual
-        # debits, in-flight reservations and claimed protection escrow.
-        # The incumbent native entry/reconfirmation limit is separate.
-        incumbent_reserve=0 if data_only else 1200
-        if self.meta[1]+w+extra+self.escrow+weight+incumbent_reserve>self.meta[2]:
-            return rate('HISTORY_BUDGET_IP_RESERVE')
+        if not ready:
+            return 'HISTORY_BUDGET_WINDOW_NOT_READY' if history_detail else 'submit_rate'
+        if self.optional_banned or now<self.optional_pause_until:
+            return 'HISTORY_BUDGET_PAUSED' if history_detail else 'submit_rate'
+        # The current IP header, known or unknown spend, and in-flight
+        # accounting describe observations, not an exchange refusal.
         return None
     def _allow(self,weight,count=1):
         return self._denial(weight,count) is None
@@ -157,17 +199,14 @@ class SharedNativeBudget:
     def reconfirm_limit(self,slots,latency):
         from triad_escrow import Limit
         with self.lock:
-            n,w=self.costs
+            n,_=self.costs
             at=self.wall()
-            ip=(self.meta if self.meta is not None and self.meta[0]==at//60_000
-                and self.marker is not None and self.marker[1]==at//900_000*900_000
-                and not self.unknown_incumbent and not self.optional_banned
-                and at>=self.optional_pause_until else (0,0,0))
-            hn,hw=self.history_costs
-            direct=tuple(t for t in self.pending.values() if not t.data_only)
-            data_reserved=sum(t.weight for t in self.pending.values() if t.data_only)
-            return Limit(n-hn,w-hw,len(direct),sum(t.weight for t in direct),
-                         ip[1]+hw+data_reserved,ip[2],slots,latency)
+            ip=self.meta if self.meta is not None and self.meta[0]==at//60_000 else (0,0,0)
+            open_for_provider=self._denial(0) is None
+            pending=tuple(self.pending.values())
+            return Limit(n,self._unreflected(at//60_000),len(pending),sum(t.weight for t in pending),
+                         ip[1],ip[2],slots,latency,provider_open=open_for_provider)
+
 
     def hold_reconfirm(self,scope):
         with self.lock:
@@ -208,10 +247,15 @@ class SharedNativeBudget:
             if self.marker!=t.marker or t.marker!=(j.generation,j.end) or t.ticket!=j.ticket or t.weight!=j.weight or not self._allow(t.weight):
                 return False
             n,w=self.costs;self.costs=(n+1,w+t.weight)
+            self._record_wire(self.wall(),t.weight)
             self.sent[t.ticket]=t
             return True
 
     def _history_admission(self,j,cold_current):
+        from primary_only_route import SweepMinuteJob
+        if type(j) is SweepMinuteJob and (cold_current is None or not j.valid(self.wall())
+                                          or cold_current(j) is not True):
+            return False,None
         if self.marker is not None and self.marker[1]==j.end:
             return True,None
         if self.marker is not None and self.marker[1]>=j.end:
@@ -224,7 +268,7 @@ class SharedNativeBudget:
         # Off-window data only, bound to the existing protected history owner.
         # A current ordinary Page needs no entry marker, just like OPG recovery;
         # both still use the same real, current-minute IP quota and accounting.
-        if (type(j) not in (RecoveryPage,Page,MinuteHistoryJob,PrimaryMinuteJob) or not j.valid(self.wall()) or
+        if (type(j) not in (RecoveryPage,Page,MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob) or not j.valid(self.wall()) or
                 self.wall()//900_000*900_000!=j.end or cold_current(j) is not True):
             return False,None
         return True,j.end
@@ -232,10 +276,10 @@ class SharedNativeBudget:
     @staticmethod
     def _data_only_history(job):
         from admission_minute_job import MinuteHistoryJob
-        from primary_only_route import PrimaryMinuteJob
+        from primary_only_route import PrimaryMinuteJob,SweepMinuteJob
         # Never derive this privilege from caller flags, ticket data, or
         # a fabricated object. Reviewed recovery jobs retain their old cap.
-        return type(job) in (MinuteHistoryJob,PrimaryMinuteJob)
+        return type(job) in (MinuteHistoryJob,PrimaryMinuteJob,SweepMinuteJob)
 
     @staticmethod
     def _history_reason(denial):
@@ -283,6 +327,7 @@ class SharedNativeBudget:
                     self.pre_scope_history={e:v for e,v in self.pre_scope_history.items() if e>=end-900_000}
                     hn,hw=self.pre_scope_history.get(end,(0,0))
                     self.pre_scope_history[end]=(hn+1,hw+t.weight)
+            self._record_wire(self.wall(),t.weight)
             self.sent[t.ticket]=t
             return True
 

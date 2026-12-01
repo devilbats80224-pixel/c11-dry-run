@@ -50,3 +50,58 @@ class PrimaryMinuteJob:
             and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
         return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+
+
+def sweep_missing_minute_ranges(start,stop,persisted,occupied):
+    """Split a bounded authenticated gap span into actual unowned minutes."""
+    if (type(start) is not int or type(stop) is not int
+            or start<=0 or start%Q or stop%Q or not 0<stop-start<=PAGE):
+        return
+    have=set(persisted)
+    begin=None
+    for t in range(start,stop+M,M):
+        missing=t<stop and t not in have and not any(a<=t<b for a,b in occupied)
+        if missing and begin is None:
+            begin=t
+        elif not missing and begin is not None:
+            yield begin,t
+            begin=None
+
+
+@dataclass(frozen=True)
+class SweepMinuteJob:
+    """Public candle data only, bound to a verified contiguous gap span."""
+    symbol:str
+    generation:int
+    end:int
+    listing:int
+    origin:int
+    gap:int
+    start:int
+    stop:int
+    ticket:str
+    gap_stop:int|None=None
+    @property
+    def span(self):return self.gap,(self.gap+Q if self.gap_stop is None else self.gap_stop)
+    @property
+    def n(self):return (self.stop-self.start)//M
+    @property
+    def weight(self):return 2 if self.n>=100 else 1
+    @property
+    def expires(self):return self.end+Q
+    @property
+    def bootstrap(self):return True  # exact-minute existing wire format and receipt
+    def valid(self,now):
+        left,right=self.span
+        return (all(type(v) is int for v in
+                    (now,self.generation,self.end,self.listing,self.origin,left,right,self.start,self.stop))
+                and self.generation>0 and self.end<=now<self.expires
+                and self.end%Q==self.origin%Q==left%Q==right%Q==0
+                and self.start%M==self.stop%M==0
+                and 0<self.listing<self.origin<=self.end
+                and self.listing<=left<=self.start<self.stop<=right<=self.end-Q
+                and right-left<=PAGE
+                and type(self.symbol) is str and self.symbol.endswith('USDT')
+                and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
+    def child(self):
+        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True)

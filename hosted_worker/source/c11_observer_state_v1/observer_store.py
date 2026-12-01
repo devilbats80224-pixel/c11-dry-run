@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 from bridge_protocol import need
+from usd_oi_store import UsdOiStore
 from oi20_rank_slots import bridge_slots
 
 SOURCE = 'paper-market-openmarket-oi20-v1'
@@ -48,7 +49,7 @@ def decimal_value(text):
     return val
 
 
-class ObserverStore:
+class ObserverStore(UsdOiStore):
     def __init__(self, path):
         self.db = sqlite3.connect(path, timeout=5)
         self.db.execute('PRAGMA synchronous=FULL')
@@ -81,6 +82,7 @@ class ObserverStore:
                 PRIMARY KEY(ledger,seen_ms)
             );
         """)
+        self._install_usd_oi()
 
     @classmethod
     def read_only(cls,path):

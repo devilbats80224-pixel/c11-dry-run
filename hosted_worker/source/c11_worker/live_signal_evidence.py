@@ -10,11 +10,13 @@ from archived_routes import SweepBasis
 from causal_exit_basis import NativeHoldingEvidence
 from bridge_protocol import Refused
 from causal_bars import FIVE,MINUTE,QUARTER
+from closed_minute_basis import project_closed_minutes
 from nw_signals import calculate as nw
 from archive_ewo import State
 from archive_zero import calculate as zero
 from archive_weak import archived_weak
 from observer_rpc import now_ms
+from oi_deficit import read_owned_oi_tape
 
 
 def array_clock(rows,width):
@@ -28,7 +30,30 @@ def prices(rows):
 def read_seeded(store,symbol,origin,width,end,as_of):
     if origin%width or (end-origin)//width<260:
         return ()
-    return store.listing_range(symbol,width,origin,end,as_of)
+    native=store.listing_range(symbol,width,origin,end,as_of)
+    if native or width!=FIVE or not 0<origin<end<=as_of or end%FIVE:
+        return native
+    # A native retained bootstrap intentionally installs the recurrent seed
+    # and its closed quarter proof, not duplicate 5m market rows.
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='retained_bootstrap_contract'").fetchone():
+        return ()
+    binding=store.db.execute('SELECT listing_ms FROM retained_bootstrap_contract '
+                             'WHERE symbol=? AND start_ms=? AND proven_ms<=?',
+                             (symbol,origin,as_of)).fetchone()
+    if binding is None or type(binding[0]) is not int or not 0<binding[0]<origin:
+        return ()
+    proof=store.contract_segment(symbol,binding[0],as_of)
+    if proof is None or proof.open_ms!=origin:
+        return ()
+    output=[]
+    for start in range(origin,end,260*QUARTER):
+        stop=min(end,start+260*QUARTER)
+        rows=project_closed_minutes(store,symbol,FIVE,start,stop,as_of)
+        if rows is None:
+            return ()
+        output.extend(rows)
+    return tuple(output)
 
 
 def nw_flags(rows,width):
@@ -91,6 +116,59 @@ def owned_priority(bot,trade):
     return 'NATIVE_HARD_CHECK_ONLY'
 
 
+def _sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
+    """Read until the archived predicates converge or a real hole is encountered."""
+    if (proof is None or type(listing) is not int or not 0<listing<proof.open_ms<=end<=as_of
+            or end%QUARTER or store.contract_segment(symbol,listing,as_of)!=proof
+            or not required or any(type(E) is not int or E%QUARTER or not listing<E<=end
+                                   for E in required)):
+        return (),None,None
+    floor=((listing+QUARTER-1)//QUARTER)*QUARTER
+    cursor=end
+    known=()
+    deficit=None
+    # 260 is the existing storage projection page size, not a strategy
+    # horizon. On each earlier page recheck the same archived convergence.
+    while cursor>floor:
+        start=max(floor,cursor-260*QUARTER)
+        chunk=store.strategy_quarters(symbol,start,cursor,as_of)
+        if not chunk:
+            chunk=project_closed_minutes(store,symbol,QUARTER,start,cursor,as_of)
+        stop_at_gap=False
+        if not chunk:
+            suffix=[]
+            for right in range(cursor,start,-QUARTER):
+                selected=store.strategy_quarters(symbol,right-QUARTER,right,as_of)
+                if not selected:
+                    selected=project_closed_minutes(store,symbol,QUARTER,right-QUARTER,right,as_of)
+                if not selected:
+                    deficit=(right-QUARTER,right)
+                    stop_at_gap=True
+                    break
+                suffix.append(selected[0])
+            chunk=tuple(reversed(suffix))
+        if not chunk:
+            break
+        known=(*chunk,*known)
+        alternate=alternate_events(known,required)
+        if alternate is not None:
+            return known,alternate,None
+        if stop_at_gap:
+            break
+        cursor=start
+    return known,None,deficit
+
+
+def read_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required):
+    rows,events,_=_sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required)
+    return rows,events
+
+
+def sweep_quarter_deficit(store,symbol,listing,proof,end,as_of,required):
+    """The next missing, closed quarter; not an order or a new warmup cap."""
+    return _sweep_quarter_seed(store,symbol,listing,proof,end,as_of,required)[2]
+
+
 class RuntimeRouteEvidence:
     def __init__(self,observer):
         self.observer=observer
@@ -102,33 +180,40 @@ class RuntimeRouteEvidence:
             return None
         market=bot.exchange.markets[pair]
         symbol=market['id']
-        start=self.observer.episode(symbol,end)
-        if start is None or self.observer.span(symbol,start,end) is None:
+        candidate=bot.feed.candidate(pair)
+        if candidate is None or candidate.symbol!=symbol or not bot.observed_ranked(candidate):
+            return None
+        tape,missing=read_owned_oi_tape(bot.position_observer.store,symbol,end,as_of)
+        start=tape.episode(end) if not missing else None
+        if start is None:
             return None
         # All prices and their receipts must already be in the native store.
         # Matching slices may not be downloaded now to backfill absence at E.
         store=bot.policy.bars
-        origin=store.segment(symbol)
+        listing=market['info'].get('onboardDate')
+        origin=store.contract_segment(symbol,listing,as_of) if type(listing) is int else None
         last15=end//QUARTER*QUARTER
-        if origin is None or origin.proven_at_ms>end or origin.open_ms!=market['info'].get('onboardDate'):
+        if origin is None:
             return None
         r5=read_seeded(store,symbol,origin.open_ms,FIVE,end,as_of)
-        r15=read_seeded(store,symbol,origin.open_ms,QUARTER,last15,as_of)
         r1=store.range(symbol,MINUTE,start-10*MINUTE,end,as_of)
-        if not r5 or not r15 or not r1:
+        if not r5 or not r1:
+            return None
+        eligible=tuple(range(start,end+FIVE,FIVE))
+        expected15=tuple(k for k in eligible if k%QUARTER==0)
+        if origin.open_ms!=listing and expected15:
+            r15,alternate=read_sweep_quarter_seed(store,symbol,listing,origin,last15,as_of,expected15)
+        else:
+            r15=read_seeded(store,symbol,origin.open_ms,QUARTER,last15,as_of)
+            alternate=alternate_events(r15,expected15)
+        if not r15 or alternate is None or alternate:
             return None
         e5,k5,raw5=nw_flags(r5,FIVE)
         e15,k15,long15=nw_flags(r15,QUARTER)
-        eligible=tuple(range(start,end+FIVE,FIVE))
-        expected15=tuple(k for k in eligible if k%QUARTER==0)
         if (not k5[(e5>=start)&(e5<=end)].all()
                 or not k15[(e15>=start)&(e15<=end)].all()):
             return None
         if any(t in raw5 or t in long15 for t in eligible):
-            return None
-        # The archive also excludes EWO and Zero Lag events at eligible 15m clocks.
-        alternate=alternate_events(r15,expected15)
-        if alternate is None or alternate:
             return None
         windows=dict(eligible=eligible,origin={t:start for t in eligible},r5=raw5,l15=long15,
                      t5=e5,t15=e15,k5=k5,k15=k15,t=array_clock(r1,MINUTE),p=np.asarray(prices(r1)))
@@ -142,10 +227,10 @@ class RuntimeRouteEvidence:
         _,_,sweep,*_=found[0]
         points={}
         for t in (start,sweep,end):
-            point=self.observer.point(symbol,t)
-            if point is None or point[2]<Decimal('.20'):
+            ratio=tape.ratio(t)
+            if ratio is None or ratio<Decimal('.20'):
                 return None
-            points[t]=point[2]*100
+            points[t]=ratio*100
         ten=tuple((r.open_ms+MINUTE,r.high,r.low,r.close) for r in r1[-10:])
         needed=store.range(symbol,FIVE,last15-6*FIVE,last15,as_of)
         quote=None

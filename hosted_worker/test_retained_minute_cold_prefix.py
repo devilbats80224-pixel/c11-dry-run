@@ -139,6 +139,157 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert reopened.contract_segment(SYMBOL,listing,WALL)==proof
             assert reopened.db.execute(
                 'SELECT count(*) FROM atr_er_checkpoint WHERE symbol=?',(SYMBOL,)).fetchone()==(2,)
+            from live_signal_evidence import read_seeded
+            assert reopened.range(SYMBOL,FIVE,earliest,CUTOFF,WALL)==()
+            actual=read_seeded(reopened,SYMBOL,proof.open_ms,FIVE,CUTOFF,WALL)
+            expected=(CUTOFF-earliest)//FIVE
+            assert len(actual)==expected, (
+                f'C11_RETAINED_ROUTE_FIVE_BASIS_NOT_READABLE expected={expected} actual={len(actual)}')
+            assert (actual[0].open_ms,actual[-1].open_ms+FIVE)==(earliest,CUTOFF)
+            assert all(row.received_ms==row.open_ms+FIVE and row.close==100 for row in actual)
+            assert read_seeded(reopened,SYMBOL,proof.open_ms,FIVE,CUTOFF,WALL-1)==()
+            assert read_seeded(reopened,SYMBOL,proof.open_ms+FIVE,FIVE,CUTOFF,WALL)==()
+            # Force more than one history page past the retained state.
+            # A deterministic convergence witness stands in for AKE's
+            # separately verified candles; assert no fixed warmup cap.
+            import live_signal_evidence as routes
+            from unittest.mock import patch
+            deep=CUTOFF-1900*QUARTER
+            reopened.record(SYMBOL,QUARTER,tuple(
+                ClosedBar(t,t+QUARTER,100,101,99,100,10,1000)
+                for t in range(deep,CUTOFF,QUARTER)
+                if not reopened.range(SYMBOL,QUARTER,t,t+QUARTER,WALL)))
+            reader=getattr(routes,'read_sweep_quarter_seed',lambda *_: ((),None))
+            tested=[]
+            def convergence(rows,_required):
+                tested.append(len(rows))
+                return () if len(rows)>=1820 else None
+            with patch.object(routes,'alternate_events',side_effect=convergence):
+                basis,alternate=reader(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))
+            assert alternate==() and len(basis)>=1820, (
+                f'C11_SWEEP_DYNAMIC_PREFIX_UNREADABLE expected=convergence_after_1820 actual={len(basis)} {tested}')
+            assert tested and tested[0]<1820 and tested[-1]>=1820
+            assert basis[-1].open_ms+QUARTER==CUTOFF
+            assert all(b.open_ms-a.open_ms==QUARTER for a,b in zip(basis,basis[1:]))
+            assert reader(reopened,SYMBOL,listing+QUARTER,proof,CUTOFF,WALL,(CUTOFF,))==((),None)
+            assert reader(reopened,SYMBOL,listing,proof,CUTOFF,WALL-1,(CUTOFF,))==((),None)
+            # A local bootstrap is not proof that older source candles exist.
+            # Store a real one-quarter hole well outside the NW15 lane and
+            # another earlier hole. Ask for only the first unmet interval.
+            gap=CUTOFF-800*QUARTER
+            older=gap-2*QUARTER
+            with reopened.db:
+                for t in (gap,older):
+                    reopened.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
+                                        (SYMBOL,QUARTER,t))
+            plan=getattr(routes,'sweep_quarter_deficit',lambda *_:None)
+            with patch.object(routes,'alternate_events',side_effect=convergence):
+                expected=(gap,gap+QUARTER)
+                actual=plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))
+                assert actual==expected, (
+                    f'C11_SWEEP_FIRST_MISSING_PAGE_NOT_PLANNED expected={expected} actual={actual}')
+                assert plan(reopened,SYMBOL,listing+QUARTER,proof,CUTOFF,WALL,(CUTOFF,)) is None
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL-1,(CUTOFF,)) is None
+                reopened.record(SYMBOL,QUARTER,(ClosedBar(gap,WALL,100,101,99,100,10,1000),))
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,))==(older,older+QUARTER)
+                reopened.record(SYMBOL,QUARTER,(ClosedBar(older,WALL,100,101,99,100,10,1000),))
+                assert plan(reopened,SYMBOL,listing,proof,CUTOFF,WALL,(CUTOFF,)) is None
+            # The ordinary NW15 lane must not be widened. The missing
+            # minute transport is independently typed and skips stored
+            # or in-flight minutes instead of downloading the full quarter.
+            import primary_only_route as primary
+            choose=getattr(primary,'sweep_missing_minute_ranges',lambda *_:())
+            persisted=(gap,gap+2*MINUTE)
+            busy=((gap+3*MINUTE,gap+5*MINUTE),)
+            wanted=((gap+MINUTE,gap+2*MINUTE),(gap+5*MINUTE,gap+QUARTER))
+            exact=tuple(choose(gap,gap+QUARTER,persisted,busy))
+            assert exact==wanted, (
+                f'C11_SWEEP_EXACT_MINUTE_TRANSPORT_UNAVAILABLE expected={wanted} actual={exact}')
+            j=primary.SweepMinuteJob(SYMBOL,11,END,listing,proof.open_ms,gap,*exact[0],'1'*32)
+            assert j.valid(WALL) and not j.valid(END-1) and not j.valid(END+QUARTER)
+            from dataclasses import replace
+            assert not replace(j,start=gap-MINUTE).valid(WALL)
+            assert not replace(j,stop=gap+QUARTER+MINUTE).valid(WALL)
+            assert not replace(j,listing=gap+MINUTE).valid(WALL)
+            span=replace(j,stop=gap+120*MINUTE,gap_stop=gap+120*MINUTE)
+            assert span.valid(WALL) and span.weight==2
+            assert not replace(span,gap_stop=gap+119*MINUTE).valid(WALL)
+            assert not replace(span,gap_stop=gap+510*MINUTE).valid(WALL)
+            assert not replace(span,gap_stop=END).valid(WALL)
+            assert j.child()==dict(symbol=SYMBOL,start=gap+MINUTE,stop=gap+2*MINUTE,
+                                   count=1,width=MINUTE,bootstrap=True)
+            from shared_history_child import decode_page
+            assert decode_page(j.child())==dict(symbol=SYMBOL,interval='1m',
+                                                startTime=j.start,endTime=j.stop-1,limit=1)
+            from shared_native_budget import SharedNativeBudget
+            assert SharedNativeBudget._data_only_history(j)
+            ordinary=primary.PrimaryMinuteJob(SYMBOL,11,END,END+MINUTE,
+                                              gap,gap+QUARTER,'2'*32)
+            assert not ordinary.valid(WALL)
+            # Exercise stock owner dispatch and atomic completion on the
+            # same native SQLite image. The wire reply and original indicator
+            # result are fixtures; the two native stores are real.
+            from native_primary_lane import NativePrimaryLane
+            from closed_minute_basis import project_closed_minutes
+            with reopened.db:
+                reopened.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
+                                    (SYMBOL,QUARTER,gap))
+            hole=gap+MINUTE
+            reopened.record(SYMBOL,MINUTE,tuple(
+                ClosedBar(t,t+MINUTE,100,101,99,100,10,1000)
+                for t in range(gap,gap+QUARTER,MINUTE) if t!=hole))
+            live=[False]
+            f=N(symbol=SYMBOL,generation=11,origin=listing,boundary=END)
+            wire=[]
+            class Wire:
+                def __init__(self,auth):self.auth=auth
+                def offer(self,job):
+                    assert self.auth(job)
+                    wire.append(job)
+                    self.job=job
+                    return True
+                def tick(self):
+                    r=[hole,'100','101','99','100','10',hole+MINUTE-1,'1000',1,'0','0','0']
+                    return self.job,(WALL-1,WALL,[r])
+                def close(self):pass
+            from observer_store import ObserverStore
+            from closed_oi_value import DAY
+            import json
+            oi=ObserverStore(':memory:')
+            points={END-FIVE:'121',END-FIVE-DAY:'100',
+                    END-2*FIVE:'110',END-2*FIVE-DAY:'100'}
+            blob=json.dumps([dict(symbol=SYMBOL,timestamp=t,sumOpenInterestValue=v)
+                             for t,v in points.items()]).encode()
+            assert oi.record_usd_oi(SYMBOL,min(points),max(points),WALL-2,WALL-1,blob)
+            fake_bot=N(config={'dry_run':True},position_observer=N(store=oi))
+            q=N(protection_due=lambda:False,inflight={})
+            w=N(store=reopened,run=N(wall=lambda:WALL,closed=False,queue=q),
+                worker=N(freqtrade=fake_bot),tap=N(current=lambda fact:fact is f and live[0]),
+                minute_admission=N(cycle_headroom=lambda:True))
+            owner_lane=NativePrimaryLane(w,Wire)
+            try:
+                def planner(*args):
+                    assert args[1:6]==(SYMBOL,listing,proof,END,WALL)
+                    return None if project_closed_minutes(reopened,SYMBOL,QUARTER,gap,gap+QUARTER,WALL) else (gap,gap+QUARTER)
+                with patch.object(routes,'sweep_quarter_deficit',side_effect=planner):
+                    owner_lane.tick_sweep_history((f,),lambda:True)
+                    assert not wire
+                    live[0]=True
+                    owner_lane.tick_sweep_history((f,),lambda:True)
+                    owner_lane.tick_sweep_history((f,),lambda:True)
+                    assert [(x.start,x.stop) for x in wire]==[(hole,hole+MINUTE)]
+                    assert not project_closed_minutes(reopened,SYMBOL,QUARTER,gap,gap+QUARTER,WALL)
+                    owner_lane.pending.drain(owner_lane.complete)
+                    assert not project_closed_minutes(reopened,SYMBOL,QUARTER,gap,gap+QUARTER,WALL-1)
+                    result=project_closed_minutes(reopened,SYMBOL,QUARTER,gap,gap+QUARTER,WALL)
+                    assert result and result[0].received_ms==WALL and result[0].volume==150
+                    assert reopened.range(SYMBOL,MINUTE,gap,gap+MINUTE,WALL)[0].received_ms==gap+MINUTE
+                    owner_lane.tick_sweep_history((f,),lambda:True)
+                    assert len(wire)==1
+            finally:
+                owner_lane.close()
+                oi.db.close()
+            print('C11_SWEEP_NATIVE_DATA_ONLY_EXACT_MINUTE_PERSISTED_AND_REPROJECTED')
         finally:
             reopened.db.close()
         print('C11_2020_LISTING_RECENT_LOCAL_RECONSTRUCTION_PASS')

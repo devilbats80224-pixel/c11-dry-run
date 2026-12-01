@@ -153,6 +153,28 @@ def valid(q):
     raise ValueError(f'NO_ARCHIVED_INTERVAL:{tf}')
 def send(self,request,**kwargs):
     assert request.method=='GET'
+    parsed=urlsplit(request.url)
+    if parsed.path=='/futures/data/openInterestHist':
+        # Offline-only rows; never treat this mock USD value as market proof.
+        # Keep this endpoint separate from the candle-count contract.
+        fields=parse_qs(parsed.query)
+        assert (parsed.scheme=='https' and parsed.netloc=='fapi.binance.com'
+                and not request.body and not request.headers.get('Authorization')
+                and not request.headers.get('X-MBX-APIKEY') and kwargs.get('verify') is True
+                and kwargs.get('allow_redirects') is False
+                and set(fields)=={'symbol','period','startTime','endTime','limit'}
+                and fields['symbol'] in (['OPGUSDT'],[MISSING])
+                and fields['period']==['5m'] and fields['limit']==['1']
+                and fields['startTime']==fields['endTime']), 'C11_OFFLINE_PUBLIC_OI_SCOPE'
+        stamp=int(fields['endTime'][0])
+        assert 0<stamp<=clock[0] and stamp%300_000==0, 'C11_OFFLINE_PUBLIC_OI_CLOCK'
+        r=requests.Response()
+        r.status_code=200
+        r.url=request.url
+        r._content=json.dumps([dict(symbol=fields['symbol'][0],timestamp=stamp,
+                                    sumOpenInterestValue='100')]).encode()
+        r._content_consumed=True
+        return r
     rows=valid(request.url)
     r=requests.Response(); r.status_code=200; r.headers['Content-Type']='application/json';r.headers['x-mbx-used-weight-1m']='12';r._content=json.dumps(rows).encode();r.url=request.url;r.request=request
     r.history=[]; return r

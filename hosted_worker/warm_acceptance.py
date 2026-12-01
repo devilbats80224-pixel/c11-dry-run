@@ -44,6 +44,19 @@ terminal_gap_case=os.environ.get('C11_WARM_TERMINAL_GAP_CASE')=='yes'
 ready_basis_case=terminal_gap_case or os.environ.get('C11_WARM_READY_BASIS_CASE')=='yes'
 divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes'
 divergent_fallback=[]
+custody_held=os.environ.get('C11_WARM_RENEWED_CUSTODY_HELD')=='yes'
+custody_case=custody_held or os.environ.get('C11_WARM_RENEWED_CUSTODY')=='yes'
+def replay_verified_provider_cooldown(meter, now):
+    from public_meter import PublicWire
+    endpoint='https://fapi.binance.com/fapi/v1/time'
+    PublicWire(meter,lambda *_:None,lambda:now,lambda:2400).optional_after(
+        N(url=endpoint),N(url=endpoint,history=[],status_code=429,
+                         headers={'Retry-After':'30'}),{'verify':True})
+
+
+def custody_stage(stage):
+    if custody_case:
+        print('C11_CUSTODY_STAGE',stage,flush=True)
 paper_lifecycle_case=os.environ.get('C11_WARM_PAPER_LIFECYCLE_CASE')=='yes'
 allow_native_simulation=[False]
 native_create_order=C11PaperExchange.create_order
@@ -117,11 +130,26 @@ MODE=os.environ.get('C11_ISOLATED_CASE','proof_then_revisit')
 assert MODE in {'proof_then_revisit','observe_default'}
 paths=[]
 exact_requests=[]
+held_book_price=[]
+held_book_receipts=[]
 def valid(q):
     p=urlsplit(str(q))
     assert p.scheme=='https' and p.hostname=='fapi.binance.com'
     paths.append(p.path)
     if p.path=='/fapi/v1/exchangeInfo':return {'timezone':'UTC','symbols':[]}
+    if custody_held and held_book_price and p.path=='/fapi/v1/depth':
+        params=parse_qs(p.query)
+        assert params['symbol']==[MISSING] and set(params)<= {'symbol','limit'}, (
+            'C11_CUSTODY_UNEXPECTED_PEER_PUBLIC_DEPTH_IDENTITY')
+        # Synthetic timely public orderbook observation. This is not tagged
+        # as archived current depth nor as an execution price.
+        at=clock[0]
+        price=held_book_price[0]
+        levels=max(1,int(params.get('limit',['5'])[0]))
+        held_book_receipts.append(at)
+        return dict(lastUpdateId=at, E=at, T=at,
+            bids=[[str(price-Decimal(i)*price/100_000),'10000'] for i in range(levels)],
+            asks=[[str(price+Decimal(i+1)*price/100_000),'10000'] for i in range(levels)])
     assert p.path=='/fapi/v1/klines',f'UNAVAILABLE_OFFLINE_PUBLIC_PATH:{p.path}'
     fields=parse_qs(p.query); tf=fields.get('interval',[''])[0]; start=int(fields.get('startTime',['0'])[0]); end=int(fields.get('endTime',[str(E-1)])[0]);lim=int(fields.get('limit',['500'])[0])
     assert fields['symbol'] in (['STBLUSDT'],[MISSING])
@@ -158,6 +186,28 @@ def valid(q):
     raise ValueError(f'NO_ARCHIVED_INTERVAL:{tf}')
 def send(self,request,**kwargs):
     assert request.method=='GET'
+    parsed=urlsplit(request.url)
+    if parsed.path=='/futures/data/openInterestHist':
+        # Offline-only rows; never treat this mock USD value as market proof.
+        # Keep this endpoint separate from the candle-count contract.
+        fields=parse_qs(parsed.query)
+        assert (parsed.scheme=='https' and parsed.netloc=='fapi.binance.com'
+                and not request.body and not request.headers.get('Authorization')
+                and not request.headers.get('X-MBX-APIKEY') and kwargs.get('verify') is True
+                and kwargs.get('allow_redirects') is False
+                and set(fields)=={'symbol','period','startTime','endTime','limit'}
+                and fields['symbol'] in (['STBLUSDT'],[MISSING])
+                and fields['period']==['5m'] and fields['limit']==['1']
+                and fields['startTime']==fields['endTime']), 'C11_OFFLINE_PUBLIC_OI_SCOPE'
+        stamp=int(fields['endTime'][0])
+        assert 0<stamp<=clock[0] and stamp%300_000==0, 'C11_OFFLINE_PUBLIC_OI_CLOCK'
+        r=requests.Response()
+        r.status_code=200
+        r.url=request.url
+        r._content=json.dumps([dict(symbol=fields['symbol'][0],timestamp=stamp,
+                                    sumOpenInterestValue='100')]).encode()
+        r._content_consumed=True
+        return r
     rows=valid(request.url)
     r=requests.Response(); r.status_code=200; r.headers['Content-Type']='application/json';r.headers['x-mbx-used-weight-1m']='12';r._content=json.dumps(rows).encode();r.url=request.url;r.request=request
     r.history=[]; return r
@@ -187,6 +237,17 @@ class ReplayPublication:
             fresh={**raw,'generation':self.late_fixture,'received_at':first.isoformat(),
                    'lease_until':(first+timedelta(seconds=60)).isoformat()}
             return {**fresh,'nonce':nonce,'status':'FRESH','left_ms':60_000}
+        if custody_case:
+            from datetime import datetime,timezone
+            cutoff=E+26715
+            # Scenario reconstructs when this roster was published, not the
+            # collector's TTL. Keep the real 60s provider lease and observe
+            # only the remaining part; don't backdate the observer receipt.
+            source=cutoff-60_000
+            assert source<=clock[0]<cutoff, 'C11_CUSTODY_FIXTURE_OLD_PUBLICATION_OUTSIDE_LEASE'
+            raw={**raw,'received_at':datetime.fromtimestamp(source/1000,timezone.utc).isoformat(),
+                 'lease_until':datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat()}
+            return {**raw,'nonce':nonce,'status':'FRESH','left_ms':cutoff-clock[0]}
         if unicode_case:
             # Synthetic contract alias only: reuse harmless fixture candles as
             # injected transport response; never claim historical Chinese data.
@@ -195,6 +256,7 @@ class ReplayPublication:
                                for x in raw['rows']]}
         return {**raw,'nonce':nonce,'status':'FRESH','left_ms':W['expiry']-clock[0]}
 def main(outer):
+    custody_stage('ENTER_WORKER')
     manifest=Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()
     h=sha256(manifest).hexdigest()
     assert h==os.environ['C11_EXACT_FINAL_RUNTIME_SHA']
@@ -236,6 +298,7 @@ def main(outer):
     import startup_status
     o=DockerObserver(ROOT/'docker-observer.sqlite',B)
     f=None
+    custody_stage('VERIFIED_RUNTIME_MANIFEST')
     publication=ReplayPublication()
     b=CaptureBridge(publication,o,B,lambda:f.classification)
     b.send(dict(op='C11_PAPER_BRIDGE_V1',nonce='0'*32));b.receive(2)
@@ -245,6 +308,7 @@ def main(outer):
     got=tuple(x.symbol for x in f.read())
     assert got==(MISSING,'STBLUSDT'),got
     assert f.tracking_pairs()==(UNKNOWN_PAIR,PAIR),f.tracking_pairs()
+    custody_stage('INITIAL_NATIVE_ROSTER_VERIFIED')
     cfg=config_for(1000.0,[UNKNOWN_PAIR,PAIR])
     assert cfg['dry_run'] and not cfg['exchange'].get('key')
     seal=sha256(Path('/opt/c11_owned_modules/compiled_candidate_factory.py').read_bytes()).hexdigest()
@@ -275,6 +339,32 @@ def main(outer):
         policy=w.freqtrade.policy
         native_inputs=policy.bars.inputs
         original_proof=sc.warm.readable[(PAIR,fresh.symbol,E)]
+        budget_case=(offset==31_462 and os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes')
+        if budget_case:
+            from shared_native_budget import SharedNativeBudget
+            from dedicated_queue import Job
+            # A fully exhausted external IP snapshot prevents a renewed
+            # native fetch. No authority or quota is increased for delivery.
+            meter=SharedNativeBudget(sc.wall)
+            meter.set_scope(fresh.generation,E)
+            replay_verified_provider_cooldown(meter,clock[0])
+            offer=Job('fixture-budget-check',fresh.symbol,fresh.generation,E,
+                      max(E+59_999,clock[0]+250),'1m',1,None,'fixture-budget-check')
+            assert meter.try_reserve(offer) is None and meter.last_reserve_status=='submit_rate', (
+                'C11_WARM_BUDGET_FRESH_WIRE_WAS_NOT_DENIED')
+            assert not meter.sent and not meter.pending and meter.costs==(0,0)
+            # Readable provenance must remain bound to the original pair/close.
+            assert not sc.warm.arm_late(first_hold,UNKNOWN_PAIR,E)
+            assert not sc.warm.arm_late(first_hold,PAIR,E+QUARTER)
+            key=(PAIR,fresh.symbol,E)
+            lost=sc.warm.readable.pop(key)
+            try:
+                assert not sc.warm.arm_late(first_hold,PAIR,E), 'C11_WARM_BUDGET_ABSENT_DATA_DELIVERED'
+            finally:
+                sc.warm.readable[key]=lost
+            with patch.object(w.freqtrade,'_owned_revisit_reconciled',False):
+                assert not sc.warm.arm_late(first_hold,PAIR,E), 'C11_WARM_BUDGET_UNREADY_PROTECTION_DELIVERED'
+            assert sc.warm.late is None
         from c11_primary_decision_seam_v1.exact_rpd5_join import join
         from contextlib import ExitStack
         from primary_coverage_gate import NativePrimaryHandoff
@@ -308,6 +398,10 @@ def main(outer):
             ):
                 witnesses.enter_context(patch.object(owner,name,wrapper(label,getattr(owner,name))))
             witnesses.enter_context(patch.object(policy.bars,'inputs',side_effect=observe_native_inputs))
+            if budget_case:
+                active_meter=sc.queue.limiter
+                witnesses.enter_context(patch.object(active_meter,'optional_pause_until',active_meter.optional_pause_until))
+                replay_verified_provider_cooldown(active_meter,clock[0])
             w.freqtrade.process()
             strategy.analyze_pair(PAIR)
         print('C11_LATE_DELIVERY_FLOW',*flow[:42],flush=True)
@@ -333,6 +427,8 @@ def main(outer):
         print('C11_FRESH_READY_OFFSET_MS',offset,flush=True)
         assert wire_scope()==baseline_wire and not Trade.get_trades().all()
         print('C11_LATE_ORIGINAL_WORKER_ONE_CALLBACK_VALID_INPUT_NO_WIRE',flush=True)
+        if budget_case:
+            print('C11_WARM_BUDGET_FRESH_SCOPE_ONE_CALLBACK_WITHOUT_EXTRA_WIRE',flush=True)
 
     def trace(pair,status):
         advice.append((clock[0]-E,pair,status))
@@ -398,6 +494,7 @@ def main(outer):
           pending.start()
       try:
           w=PaperWorker(cfg,policy,f,obs)
+          custody_stage('WORKER_CONSTRUCTED')
       finally:
           if pending is not None:pending.stop()
 
@@ -590,7 +687,19 @@ def main(outer):
         def observation():
             totals[0]+=1
             if in_post_dispatch[0]:totals[1]+=1
-            return actual_obs()
+            try:
+                return actual_obs()
+            except Exception as exc:
+                if custody_held:
+                    allowed={'C11_BRIDGE_SOURCE_EXPIRED','C11_DOCKER_OBSERVER_CAPTURE_EXPIRED',
+                         'C11_DOCKER_OBSERVER_CLASSIFICATION_UNKNOWN','C11_BINANCE_CLASSIFICATION_NOT_READY',
+                         'C11_DOCKER_OBSERVER_STORE_UNAVAILABLE','C11_BRIDGE_FRAME_IDENTITY',
+                         'C11_OBSERVER_OPENMARKET_LEASE','C11_OBSERVER_GENERATION_REWRITE',
+                         'C11_CUSTODY_FIXTURE_OLD_PUBLICATION_OUTSIDE_LEASE'}
+                    reason=str(exc)
+                    print('C11_CUSTODY_READ_REFUSAL',reason if reason in allowed else 'OTHER_SOURCE_REFUSAL',
+                          clock[0]-E,flush=True)
+                raise
         def logged_offer(bot):
             x=actual_offer(bot)
             in_post_dispatch[0]=True
@@ -735,8 +844,166 @@ def main(outer):
                 return result
             return exact_frame(binding,first)
         first_hold=None
+        retained_rows=[]
+        peer=None
+        peer_checks=[]
+        protection_negatives=[]
+        def seed_held_peer():
+            """Synthetic earlier paper fill; validate reconciliation with real ledgers."""
+            from datetime import datetime,timezone
+            from freqtrade.persistence import Order
+            prior=E-900_000
+            native_row,=policy.bars.range(MISSING,60_000,prior-60_000,prior,clock[0])
+            px=native_row.close  # prior archive execution proxy, not a current mark
+            held_book_price.append(Decimal(str(px))*Decimal('1.02'))
+            quantity=round(10./px,3)
+            assert quantity>0 and px>0
+            opened=datetime.fromtimestamp((prior+1_000)/1000,timezone.utc)
+            ref='dry_run_buy_CUSTODY_HELD_PEER'
+            held=Trade(exchange='binance',pair=UNKNOWN_PAIR,base_currency=unknown_base,
+                stake_currency='USDT',is_open=True,is_short=False,amount=quantity,
+                stake_amount=quantity*px/5,open_rate=px,fee_open=.0005,fee_close=.0005,
+                open_date=opened,stop_loss=.2*px,initial_stop_loss=.2*px,
+                leverage=5.,funding_fees=0.,enter_tag='c11_primary')
+            held.orders.append(Order(ft_order_side='buy',ft_pair=UNKNOWN_PAIR,ft_is_open=False,
+                ft_amount=quantity,ft_price=px,order_id=ref,status='closed',symbol=UNKNOWN_PAIR,
+                side='buy',order_type='market',price=px,average=px,amount=quantity,filled=quantity,
+                remaining=0.,cost=quantity*px,order_date=opened,order_filled_date=opened))
+            Trade.session.add(held)
+            Trade.commit()
+            with policy.slots.db:
+                policy.slots.db.execute("INSERT INTO intents VALUES ('entry',?,?,?,?)",
+                                        (UNKNOWN_PAIR,prior,quantity,ref))
+                policy.slots.db.execute('INSERT INTO c11_slot_claim VALUES (?,?,?,?,NULL,NULL,NULL)',
+                                        (UNKNOWN_PAIR,prior,MISSING,0))
+                policy.slots.db.execute('INSERT INTO c11_paper_buy_receipt VALUES (?,?,?,?,?,?,?)',
+                                        (UNKNOWN_PAIR,prior,ref,px,px,px,prior+1_000))
+            assert policy.reconcile_restart(w.freqtrade) is True and policy.slots.owns(held), (
+                'C11_CUSTODY_HELD_PEER_NOT_NATIVE_RECONCILED')
+            return held
+
+        @contextmanager
+        def observe_held_peer():
+            bot=w.freqtrade
+            real_handle=bot.handle_trade
+            def observed_handle(trade):
+                result=real_handle(trade)
+                if trade.id==peer.id and trade.pair==UNKNOWN_PAIR:
+                    assert policy.slots.owns(trade) and not result, (
+                        'C11_CUSTODY_PEER_NATIVE_PROTECTION_DID_NOT_PRESERVE_OWNED_POSITION')
+                    peer_checks.append((clock[0],trade.id))
+                return result
+            with patch.object(bot,'handle_trade',side_effect=observed_handle):
+                yield
+
+        @contextmanager
+        def observe_old_custody_ingress():
+            sc=learner.scheduler
+            original=sc._preserve_verified_warm_minutes
+            offer=sc._offer_after_protection
+            counts=[0,0]
+            def observed_offer(bot):
+                counts[0]+=1
+                now=sc.wall()
+                boundary,rows=sc.plan.entries()
+                status=offer(bot)
+                known={'HOLD_UNPROVEN_ORIGINAL_PLAN','HOLD_ORIGINAL_BOUNDARY_AUTHORITY',
+                       'HOLD_STALE_PHYSICAL_DRAIN','HOLD_BOUNDARY_CAPTURE_NOT_ROTATED',
+                       'HOLD_CAPTURE_REBIND_CONTENDED','HOLD_QUEUE_CONTENDED','OWNER_PUBLIC_PLAN_DRAINED'}
+                latest=w.freqtrade.feed.latest_owner_observation
+                print('C11_CUSTODY_OLD_RANK_COUNTS', len(latest),
+                      sum(row.expires_ns>sc.plan.mono() for row in latest),flush=True)
+                print('C11_CUSTODY_OLD_OFFER',status if status in known else 'UNRECOGNIZED_OFFER',
+                    int(bot._owned_revisit_reconciled is True),int(bot._owned_revisit_protection_completed is True),
+                    int(any(at==now and t==peer.id for at,t in peer_checks)),int(boundary==E),
+                    len(rows),int(any(r.pair==PAIR and bot.observed_ranked(r) for r in rows)),
+                    counts[1],flush=True)
+                return status
+            def witnessed():
+                counts[1]+=1
+                bot=w.freqtrade
+                now=sc.wall()
+                anchor=tuple((key,scope) for key,scope in sc.covers.items()
+                             if scope.pair==PAIR and scope.end==E and key[1]==60_000)
+                local=tuple((key,scope) for key,scope in anchor if key in sc.verified)
+                original()
+                exists=bool(policy.bars.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_closed_minute_custody'"
+                    ).fetchone())
+                print('C11_CUSTODY_OLD_INGRESS_COUNTS',
+                      int(bot._owned_revisit_reconciled is True),
+                      int(bot._owned_revisit_protection_completed is True),
+                      int(any(at==now and t==peer.id for at,t in peer_checks)),
+                      len(anchor),len(local),sum(scope in sc.warm.selected for _,scope in local),
+                      sum(sc.plan.current(scope,now) for _,scope in local),
+                      int(sc.commit_and_decide.remaining()>sc.adapter.ready.latency_budget),
+                      int(exists),flush=True)
+            with patch.object(sc,'_preserve_verified_warm_minutes',side_effect=witnessed), \
+                    patch.object(sc,'_offer_after_protection',side_effect=observed_offer):
+                yield
+            print('C11_CUSTODY_OLD_HOOK_COUNTS',*counts,flush=True)
+
+        @contextmanager
+        def deny_unprotected_fresh_probe():
+            sc=learner.scheduler
+            real_advise=sc.advise_managed_after_protection
+            def witnessed(bot):
+                assert bot._owned_revisit_no_positions is not True, 'C11_CUSTODY_HELD_RAN_AS_FLAT'
+                assert bot._owned_revisit_reconciled is True and bot._owned_revisit_protection_completed is True, (
+                    'C11_CUSTODY_NATIVE_PROTECTION_PHASE_UNPROVED')
+                assert any(at==clock[0] and trade_id==peer.id for at,trade_id in peer_checks), (
+                    'C11_CUSTODY_NATIVE_PEER_HANDLER_DID_NOT_COMPLETE')
+                with patch.object(bot,'_owned_revisit_protection_completed',False):
+                    assert not sc.revisit_ready(first_hold,PAIR,E), 'C11_CUSTODY_UNPROTECTED_FRESH_REVISIT_ARMED'
+                    assert not sc.has_visible_warm_minute(PAIR,E), 'C11_CUSTODY_UNPROTECTED_STAGED_DATA_VISIBLE'
+                    assert not policy.bars.range('STBLUSDT',60_000,E-900_000,E,clock[0]), (
+                        'C11_CUSTODY_UNPROTECTED_CANONICAL_ROWS_WRITTEN')
+                    protection_negatives.append(clock[0])
+                return real_advise(bot)
+            with patch.object(sc,'advise_managed_after_protection',side_effect=witnessed):
+                yield
+        @contextmanager
+        def production_verdict_pipe():
+            # Exercise the same nonblocking stderr redactor as release_stage.
+            # Only the fixture reader stands in for Docker's logging driver.
+            from retained_diagnostic import redacted_fd2_only
+            sys.stdout.flush()
+            sys.stderr.flush()
+            readfd,writefd=os.pipe()
+            stdout,stderr=os.dup(1),os.dup(2)
+            close=None
+            try:
+                os.dup2(writefd,2)
+                os.close(writefd)
+                _,close=redacted_fd2_only()
+                yield
+            finally:
+                if close is not None:
+                    close()
+                os.dup2(stdout,1)
+                os.dup2(stderr,2)
+                os.close(stdout)
+                os.close(stderr)
+                with os.fdopen(readfd,'rb') as reader:
+                    for line in reader:
+                        retained_rows.append(json.loads(line))
+        # Independent occupied control has time to execute existing real
+        # position protection before the unchanged +26.715s publisher cutoff.
+        # The exact incident clock remains the pre-existing flat case.
+        held_old_offset=23_000
         for i in range(3):
-          clock[0]=E+2000+5000*i
+          clock[0]=E+((2000,held_old_offset if custody_held else 26_428,31_462)[i]
+                       if custody_case else 2000+5000*i)
+          if custody_held and i==1:
+            custody_stage('SEED_RECONCILED_HELD_PEER')
+            peer=seed_held_peer()
+          if custody_case and i==2:
+            publication.late_fixture=first_hold.generation+1
+            fresh=f.read()
+            assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
+            replay_verified_provider_cooldown(observed,clock[0])
+            baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
+            baseline_request_offset=len(exact_requests)
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER
@@ -773,7 +1040,13 @@ def main(outer):
                 old_overlap=ClosedBar(at,old_seen,*(float(sample[j]) for j in (1,2,3,4,5)),float(sample[7])+1.)
                 policy.bars.record('STBLUSDT',MINUTE,(old_overlap,))
           if i==1:
-            assert not Trade.get_open_trades()
+            open_trades=Trade.get_open_trades()
+            if custody_held:
+                assert len(open_trades)==1 and open_trades[0].id==peer.id and policy.slots.owns(open_trades[0]), (
+                    'C11_CUSTODY_EXPECTED_ONE_RECONCILED_PEER_BEFORE_PROTECTION')
+                custody_stage('NATIVE_HELD_PEER_RECONCILED_BEFORE_PROTECTION')
+            else:
+                assert not open_trades, 'C11_CUSTODY_UNEXPECTED_OPEN_ENTRIES_IN_FLAT_CASE'
             if intent_case=='orphan_entry':
                 from c11_native_paper_runner import EntryJournal
                 assert EntryJournal.reserve(policy.slots,'entry',PAIR,E-900_000,1.0)
@@ -839,6 +1112,42 @@ def main(outer):
                 if i>=1:
                     strategy.analyze_pair(PAIR)
                     strategy.analyze_pair(PAIR)
+          elif custody_case and i==2:
+            custody_stage('RENEWED_NATIVE_PROCESS_AND_REDACTOR')
+            from contextlib import ExitStack
+            with ExitStack() as test_probes:
+                test_probes.enter_context(production_verdict_pipe())
+                if custody_held:
+                    test_probes.enter_context(observe_held_peer())
+                    test_probes.enter_context(deny_unprotected_fresh_probe())
+                w.freqtrade.process()
+                w.freqtrade.strategy.analyze_pair(PAIR)
+                w.freqtrade.strategy.analyze_pair(PAIR)
+          elif custody_case and i==1:
+            def old_frame_not_released(binding,first):
+                if first.pair==PAIR:
+                    # Explicitly delay ordinary frame release in the fixture;
+                    # custody and strategy remain real, with no fake decision.
+                    return ()
+                return exact_frame(binding,first)
+            from contextlib import ExitStack
+            with ExitStack() as test_probes:
+                test_probes.enter_context(patch.object(WarmReleaseBinding,'frame',old_frame_not_released))
+                if custody_held:
+                    test_probes.enter_context(observe_held_peer())
+                    test_probes.enter_context(observe_old_custody_ingress())
+                w.freqtrade.process()
+            custody_stage('OLD_PROTECTED_CUSTODY_CHECK')
+            assert not any(a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for a in advice), (
+                'C11_CUSTODY_OLD_UNEXPECTED_NATIVE_CALLBACK')
+            table=policy.bars.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_closed_minute_custody'"
+                ).fetchone()
+            assert table is not None, 'C11_CUSTODY_OLD_VALIDATED_CAPTURE_NOT_PRESERVED'
+            row=policy.bars.db.execute('SELECT observed FROM native_closed_minute_custody WHERE symbol=? AND boundary=?',
+                                      ('STBLUSDT',E)).fetchone()
+            assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'
+            assert policy.bars.range('STBLUSDT',60000,E-900000,E,clock[0])==()
           elif mixed_pressure and i==1:
             with patch.object(WarmReleaseBinding,'frame',frame_after_wait):
                 w.freqtrade.process()
@@ -857,7 +1166,7 @@ def main(outer):
           else:
             w.freqtrade.process()
           if i==1:
-            assert w.freqtrade._owned_revisit_no_positions is (intent_case not in ('orphan_entry','orphan_exit'))
+            assert w.freqtrade._owned_revisit_no_positions is (not custody_held and intent_case not in ('orphan_entry','orphan_exit'))
             assert w.freqtrade._owned_revisit_reconciled is (intent_case!='orphan_entry')
             print('EXACT_RECONCILED_FLAT_PROTECTION_SCOPE',intent_case,w.freqtrade._owned_revisit_no_positions,
                   w.freqtrade._owned_revisit_reconciled,flush=True)
@@ -874,7 +1183,12 @@ def main(outer):
           print('ORIGINAL_PAPERBOT_PROCESS_COMPLETED',i,clock[0],len(x),getattr(sc,'marker',None),
                 len(sc.queue.inflight) if sc else None, len(sc.covers) if sc else None,flush=True)
           if sc:
-            if i==0:
+            if i==0 and custody_case:
+                lane=w.freqtrade.strategy._c11_native_entry_owner
+                first_hold=lane.holds.get(PAIR)
+                custody_stage('NATIVE_FIRST_HOLD_CHECK')
+                assert first_hold is not None and first_hold.end==E, 'C11_CUSTODY_NATIVE_FIRST_HOLD_MISSING'
+            elif i==0:
                 # Isolate the later-first-analyzer scenario. The previous
                 # unscoped fixture analysis is not this scenario's first attempt.
                 lane=w.freqtrade.strategy._c11_native_entry_owner
@@ -892,6 +1206,44 @@ def main(outer):
             print('PROVEN',[(r.ticket.lane,len(r.raw))for r in sc.adapter._proven.values()],flush=True)
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
           if i<2: w._sleep(w._throttle_secs)
+        if custody_case:
+            custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
+            assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
+                'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
+            extra=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)-baseline_wires
+            if extra:
+                changed=tuple(tf for symbol,tf,_ in exact_requests[baseline_request_offset:] if symbol=='STBLUSDT')
+                assert len(changed)==extra, 'C11_CUSTODY_INCONSISTENT_WIRE_RECEIPT'
+                # Aggregate only the allowlisted timeframes of the fixed fixture.
+                kind_counts=tuple(changed.count(tf) for tf in ('1m','5m','15m'))
+                print('C11_CUSTODY_FRESH_EXTRA_WIRE_COUNTS',extra,*kind_counts,flush=True)
+            assert extra==0, 'C11_CUSTODY_RENEWED_WIRE_NOT_ZERO'
+            analyzed,_=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')
+            assert not analyzed.empty and int(analyzed.iloc[-1]['date'].timestamp()*1000)==E-900000
+            canonical=policy.bars.range('STBLUSDT',900000,E-900000,E,clock[0])
+            assert len(canonical)==1 and float(analyzed.iloc[-1]['close'])==canonical[0].close
+            assert (PAIR,E) in sc.warm.claimed
+            if custody_held:
+                (remaining,)=Trade.get_trades().all()
+                assert remaining.id==peer.id and remaining.pair==UNKNOWN_PAIR and remaining.is_open
+                assert len(remaining.orders)==1 and policy.slots.owns(remaining)
+                assert (E+held_old_offset,peer.id) in peer_checks and (E+31_462,peer.id) in peer_checks
+                assert held_book_receipts, 'C11_CUSTODY_HELD_PEER_PUBLIC_PROTECTION_OBSERVATION_MISSING'
+                assert protection_negatives==[E+31_462], 'C11_CUSTODY_WITHHELD_HELD_PROTECTION_NOT_PROBED'
+                print('C11_CUSTODY_HELD_PEER_NATIVE_PROTECTION_THEN_ONE_FRESH_CALLBACK',flush=True)
+            else:
+                assert not Trade.get_trades().all()
+            from entry_verdict_receipt import accepted_verdict_event
+            decisions=[event for event in retained_rows if (
+                event.get('schema'),event.get('symbol'),event.get('end_ms'),event.get('phase'),event.get('route')
+                )==('c11-entry-verdict-v1','STBLUSDT',E,'primary','c11_primary')]
+            assert len(decisions)==1 and accepted_verdict_event(decisions[0]) and (
+                decisions[0]['reason'] in ('NO_PRIMARY_SIGNAL','PRIMARY_SIGNAL_ONLY')), (
+                'C11_CUSTODY_RETAINED_NATIVE_DECISION_RECEIPT_MISSING_OR_NON_STRATEGY_DENIAL')
+            print('C11_CUSTODY_PRODUCTION_REDACTOR_READBACK', decisions[0]['symbol'],
+                  decisions[0]['end_ms'],1,decisions[0]['reason'],'retained_fd2',flush=True)
+            print('C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_AND_CANONICAL_FRAME_NO_WIRE',flush=True)
+            return
         if race_case:
             print('C11_RENEWAL_RACE_COUNTS',len(race_before),len(race_reads),len(race_verdicts),flush=True)
             print('C11_RENEWAL_RACE_LAST_STAGE',
@@ -996,6 +1348,8 @@ def main(outer):
             early=clock[0]-E+1
             assert E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,early)
+            if os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes':
+                verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,31_462)
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,62_000)
         print('NATIVE_FALLBACK_15M_WITH_DURABLE_1M_AND_ORIGINAL_CALLBACK',flush=True)
         print('PACKAGED_WARM_ROUTE_ORIGINAL_CALLBACK',json.dumps(exact_requests),flush=True)
@@ -1296,6 +1650,13 @@ if __name__=='__main__':
           else:
               main(outer)
     except BaseException as e:
+      if custody_case:
+          sites=[x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename==__file__]
+          kinds={'SystemExit','OSError','RuntimeError','AssertionError','AttributeError','OperationalException',
+                 'ValueError','KeyError','TypeError','UnboundLocalError','IndexError','FileNotFoundError','ImportError'}
+          codes=sorted(set(re.findall(r'\bC11_[A-Z0-9_]{4,85}\b',str(e))))
+          print('C11_CUSTODY_FAILURE',type(e).__name__ if type(e).__name__ in kinds else 'OtherFailure',
+                sites[-1] if sites else 0,*codes[:4],flush=True)
       print('EXACT_HOLD',type(e).__name__,str(e)[:180],[(Path(x.filename).name,x.name,x.lineno) for x in traceback.extract_tb(e.__traceback__)][-12:],flush=True)
       raise
     finally:
