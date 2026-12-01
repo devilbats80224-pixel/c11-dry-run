@@ -22,6 +22,7 @@ REVIEWED = frozenset(ROOT+name for name in ('c11-ci-paper-replay-v1.tar.gz',
                                             'october-retained-prefix-v1.json.gz',
                                             'november-aiot-retained-v1.json.gz',
                                             'c11-nov-16-source-shards-v1.tar',
+                                            'c11-nov-16-original-oi-inputs-v1.tar',
                                             'c11-october-primary-day-00-v1.tar'))
 RELEASE_REDIRECTS = frozenset(('release-assets.githubusercontent.com','objects.githubusercontent.com'))
 TRANSIENT = frozenset(('429','500','502','503','504'))
