@@ -201,15 +201,24 @@ def completed_checkpoint_reuses_same_close_saved_anchor():
         'SELECT count(*) FROM rpd_quarter_anchor WHERE symbol=? AND clock=?',(row.symbol,start)).fetchone()==(1,)
     inputs=installed_build_inputs(worker,native_entry_deadline_ns=lambda:clock*1_000_000,record=lambda *_:None)
     with patch('installed_build_inputs.time_ns',lambda:clock*1_000_000):
-        assert inputs.original_checkpoint_cursor(bot,row,end)==start, (
+        assert inputs.original_checkpoint_cursor(bot,row,end)==end
+        assert inputs.recover_terminal_anchor(bot,row,end)==start, (
             'C11_WARMUP_PREEMPTED_ORIGINAL_PLAN expected=verified_preterminal_anchor actual=terminal_cursor')
         planner=OriginalPlan(worker,lambda:clock,lambda:clock*1_000_000,inputs.original_checkpoint_cursor)
+        planner.recover_terminal_anchor=inputs.recover_terminal_anchor
         planner.warm_prepare=lambda scope,observed: observed==start
         original=planner(bot)
         assert original is not None and len(original[2])==1 and original[2][0][0].tf=='1m'
+        row.generation+=1
+        assert not planner(bot)[2], 'C11_SAME_CLOSE_RECOVERY_MUST_NOT_RESEND_AFTER_NEW_GENERATION'
+        already_ready=OriginalPlan(worker,lambda:clock,lambda:clock*1_000_000,inputs.original_checkpoint_cursor)
+        already_ready.recover_terminal_anchor=inputs.recover_terminal_anchor
+        already_ready.verified_readiness_at=lambda *_:clock
+        already_ready.warm_prepare=lambda scope,observed: observed==start
+        assert not already_ready(bot)[2], 'C11_SAME_CLOSE_READABLE_ROUTE_MUST_NOT_RESEND'
         with store.db:
             store.db.execute('DELETE FROM rpd_quarter_anchor WHERE symbol=?',(row.symbol,))
-        assert inputs.original_checkpoint_cursor(bot,row,end)==end, 'C11_MISSING_ANCHOR_MUST_NOT_INVENT_STATE'
+        assert inputs.recover_terminal_anchor(bot,row,end)==end, 'C11_MISSING_ANCHOR_MUST_NOT_INVENT_STATE'
     store.db.close()
     print('C11_SAME_CLOSE_COMPLETED_CHECKPOINT_AUTHENTIC_ANCHOR')
 

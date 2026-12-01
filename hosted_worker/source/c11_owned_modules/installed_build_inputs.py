@@ -81,7 +81,7 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
         cutoff=native_entry_deadline_ns()
         return type(cutoff) is not int or cutoff-monotonic_ns()<=30_000_000
 
-    def checkpoint(bot,row,end):
+    def checkpoint(bot,row,end,*,recover_anchor=False):
         if bot is not b or get_ident()!=owner:return None
         try:
             market=NativeCandles.market(bot,row.pair,row.symbol)
@@ -104,7 +104,8 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
                 # Recover only a persisted, same-lineage quarter anchor;
                 # never round a mutable state backward or manufacture one.
                 anchor=end-900_000
-                if cursor==end and end%900_000==0 and end<=state.observed<=now<end+60_000 and proof.open_ms<=anchor:
+                if (recover_anchor and cursor==end and end%900_000==0
+                        and end<=state.observed<=now<end+60_000 and proof.open_ms<=anchor):
                     saved=bars.db.execute(
                         'SELECT payload FROM rpd_quarter_anchor WHERE symbol=? AND origin=? AND clock=?',
                         (row.symbol,proof.open_ms,anchor)).fetchone()
@@ -122,7 +123,8 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
 
     return BuildInputs(wall,monotonic_ns,make_unsigned,check_request,verified_limit,
         lambda w,m:install_native_meter(w,m,C11PaperExchange) if w is worker else None,
-        attest,checkpoint,due,remaining,record)
+        attest,checkpoint,due,remaining,record,
+        lambda bot,row,end:checkpoint(bot,row,end,recover_anchor=True))
 
 def installed_site_factory(seal,record,*,diagnostic_sink=None,prior_seed_factory=None,history_review=None,history_startup=None,prepared_history_quarantine=None,archive_prep=None,reviewed_revision=None):
     """Build-only seam; no worker binding unless called by the exact owner."""
