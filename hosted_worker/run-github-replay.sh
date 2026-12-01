@@ -66,6 +66,7 @@ if [ "$2" = build ]; then
         fi
     done
     python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
+    PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public"
     mkdir -m 755 "$out/lista-public"
     for day in 19 20 21 22 23; do
         file=LISTAUSDT-1m-2026-11-$day.zip
@@ -175,16 +176,49 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
             set -- --mount "type=bind,src=$out/c11-history-public,dst=/c11-history-public,readonly" \
                 --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/ake-input-tools/historical_public_inputs.py,readonly" \
                 --mount "type=bind,src=$d/ake_native_archive_tape.py,dst=/ake-input-tools/ake_native_archive_tape.py,readonly" \
-                --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly"
+                --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly" \
+                --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
+                --mount "type=bind,src=$d/nov01_gwei_warm_peer.py,dst=/ake-input-tools/nov01_gwei_warm_peer.py,readonly"
+            ;;
+          test_nov01_native_ingress.py|test_nov01_native_peer.py|test_nov01_q_native_sweep.py|test_nov01_rsr_native_primary.py|test_nov01_powr_native_primary.py|test_nov01_la_native_primary.py)
+            set -- --mount "type=bind,src=$d/nov01_native_ingress.py,dst=/nov01-input-tools/nov01_native_ingress.py,readonly" \
+                --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
+                --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/nov01-input-tools/historical_public_inputs.py,readonly" \
+                --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/nov01-input-tools/nov01_la_native_order.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_la_native_primary.py,dst=/nov01-input-tools/test_nov01_la_native_primary.py,readonly"
             ;;
         esac
+        if [ "$test_name" = test_ake_unseeded_route.py ]; then
+            mkdir -m 755 "$out/ake-q-integrated"
+            set -- "$@" \
+                --mount "type=bind,src=$out/ake-q-integrated,dst=/ake-q-integrated,readonly" \
+                --mount "type=bind,src=$d/nov01_ake_q_wallet.py,dst=/ake-input-tools/nov01_ake_q_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_q_hold_for_rsr.py,dst=/ake-input-tools/nov01_q_hold_for_rsr.py,readonly" \
+                --mount "type=bind,src=$d/nov01_rsr_same_wallet.py,dst=/ake-input-tools/nov01_rsr_same_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_red_tagged_wallet.py,dst=/ake-input-tools/nov01_red_tagged_wallet.py,readonly" \
+                --mount "type=bind,src=$d/nov01_red_native_fill.py,dst=/ake-input-tools/nov01_red_native_fill.py,readonly" \
+                --mount "type=bind,src=$d/nov01_rsr_native_exit.py,dst=/ake-input-tools/nov01_rsr_native_exit.py,readonly" \
+                --mount "type=bind,src=$d/nov01_q_rsr_settlement.py,dst=/ake-input-tools/nov01_q_rsr_settlement.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_powr_native_primary.py,dst=/ake-input-tools/test_nov01_powr_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/nov01_powr_native_order.py,dst=/ake-input-tools/nov01_powr_native_order.py,readonly" \
+                --mount "type=bind,src=$d/nov01_powr_same_wallet.py,dst=/ake-input-tools/nov01_powr_same_wallet.py,readonly" \
+                --mount "type=bind,src=$d/fixtures/nov01-la-public/REDUSDT-funding-before-la.json,dst=/ake-input-tools/REDUSDT-funding-before-la.json,readonly" \
+                --mount "type=bind,src=$d/nov01_la_same_wallet_handoff.py,dst=/ake-input-tools/nov01_la_same_wallet_handoff.py,readonly" \
+                --mount "type=bind,src=$d/nov01_la_same_wallet_settlement.py,dst=/ake-input-tools/nov01_la_same_wallet_settlement.py,readonly" \
+                --mount "type=bind,src=$d/fixtures/nov01-la-public/LAUSDT-funding-exit-bracket.json,dst=/ake-input-tools/LAUSDT-funding-exit-bracket.json,readonly" \
+                --mount "type=bind,src=$d/nov01_la_native_order.py,dst=/ake-input-tools/nov01_la_native_order.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_la_native_primary.py,dst=/ake-input-tools/test_nov01_la_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_red_native_primary.py,dst=/ake-input-tools/test_nov01_red_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_rsr_native_primary.py,dst=/ake-input-tools/test_nov01_rsr_native_primary.py,readonly" \
+                --mount "type=bind,src=$d/test_nov01_q_native_sweep.py,dst=/ake-input-tools/test_nov01_q_native_sweep.py,readonly"
+        fi
         provenance_log="$out/provenance-test.log"
         if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
@@ -198,6 +232,8 @@ sys.path.insert(0, "/opt/c11_owned_modules")
 from pathlib import Path
 if Path("/ake-input-tools").is_dir():
     sys.path.append("/ake-input-tools")
+if Path("/nov01-input-tools").is_dir():
+    sys.path.append("/nov01-input-tools")
 runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
             cat "$provenance_log"
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then

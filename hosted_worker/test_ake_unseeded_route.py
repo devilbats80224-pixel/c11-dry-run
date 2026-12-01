@@ -268,12 +268,12 @@ def execute_discovered_buy(store, offer, now):
     with TemporaryDirectory(prefix='c11-archive-empty-wallet-') as root:
         database=Path(root)/'trades.sqlite'
         init_db('sqlite:///'+str(database))
-        journal=CampaignJournal(str(Path(root)/'intents.sqlite'))
+        bot.policy=StandalonePolicy(Path(root))
+        bot.policy.bars.db.close()
+        journal=bot.policy.slots
         journal.ready=True
         journal.pending_sweep=offer
         bot.entry_journal=bot.slots=journal
-        bot.policy=object.__new__(StandalonePolicy)
-        bot.policy.slots=journal
         bot.policy.bars=store
         bot.policy.candles=NativeCandles(store)
         bot.policy.facts=N(entry_clock=lambda *_:EntryClock(PAIR,end,offer.close,end+MINUTE,True))
@@ -282,6 +282,9 @@ def execute_discovered_buy(store, offer, now):
         assert bot.wallets.get_available_stake_amount()==1000.
         print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_READY',flush=True)
         try:
+            if Path('/nov01-public').is_dir():
+                from nov01_gwei_warm_peer import before_ake_entry
+                before_ake_entry(bot,store,explain_sweep)
             with patch('time.time_ns',return_value=now*1_000_000), \
                  patch('time.monotonic_ns',return_value=1), \
                  patch('freqtrade.freqtradebot.datetime',wraps=datetime) as ft_clock, \
@@ -303,7 +306,12 @@ def execute_discovered_buy(store, offer, now):
             assert len(book_calls)==1 and bot.wallets.get_available_stake_amount()<1000
             print('C11_AKE_ACTUAL_NATIVE_EMPTY_WALLET_FILL_PERSISTED',actual,flush=True)
             from test_approved_ake_weak_exit import exercise
-            exercise(mode='complete',continued=(bot,t))
+            integration = Path('/ake-q-integrated').is_dir()
+            trade_id = t.id
+            exercise(mode='complete',continued=(bot,t),historical_open_book=integration)
+            if integration:
+                from nov01_ake_q_wallet import after_ake_exit
+                after_ake_exit(bot,store,trade_id)
 
         finally:
             Trade.session.remove()
