@@ -352,16 +352,19 @@ class UnifiedScheduler:
                 (k in self.verified or self.queue.pending_or_proven(self.tickets[k])))
 
     def covers_native_minute_interval(self,symbol,start,stop):
+        return self.covers_native_interval(symbol,60_000,start,stop)
+
+    def covers_native_interval(self,symbol,width,start,stop):
         self._owner()
         now=self.wall()
-        if (type(start) is not int or type(stop) is not int
-                or not 0<=start<stop or start%60_000 or stop%60_000):
+        if (width not in (60_000,900_000) or type(start) is not int or type(stop) is not int
+                or not 0<=start<stop or start%width or stop%width):
             return False
         # Use the real owned ranges, even when earlier missing data widened
         # an original request. A neighboring symbol/range or retired marker
         # never owns the minute looked up by the foreground fallback.
         spans=sorted((a,b) for (sym,w,a,b,n),scope in self.covers.items()
-                     if sym==symbol and w==60_000 and a<stop and b>start
+                     if sym==symbol and w==width and a<stop and b>start
                      and self.marker==(scope.generation,scope.end) and now<scope.expires
                      and self.adapter.ready.authority(scope,now)
                      and ((sym,w,a,b,n) in self.verified
