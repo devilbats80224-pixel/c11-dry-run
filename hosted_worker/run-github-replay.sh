@@ -475,6 +475,9 @@ import json
 import re
 import sys
 rows=Path(sys.argv[1]).read_text(errors='replace').splitlines()
+typed_note=[r for r in rows if re.fullmatch(r'C11_JCT_TYPED_SOURCE_PRECEDENCE( [0-9]{1,9}){9}',r)]
+if typed_note:
+    print('- Typed source chronology: '+typed_note[-1])
 where=re.compile(r'^  File "(?:/fixture-driver/|/opt/c11_owned_modules/)([a-z0-9_]+\.py)", line ([0-9]{1,5}), in [A-Za-z_<>]+$')
 error=re.compile(r'^([a-zA-Z_.]*(?:Error|Exception|Refused|Hold))(?::|$)')
 known=re.compile(r'\bC11_[A-Z0-9_]{5,80}\b')

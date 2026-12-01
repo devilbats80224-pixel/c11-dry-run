@@ -937,6 +937,9 @@ else:
                             len(relevant),len(replies),len(persisted),len(original_admitted),len(original_paid),
                             min(replies,default=END)-END,min(persisted,default=END)-END,
                             min(original_paid,default=END)-END,strategy_at-END,flush=True)
+                        assert len(relevant)==len(replies)==len(persisted)==1, 'C11_JCT_TAPE_DID_NOT_PROVE_EXACT_TYPED_RECEIPT'
+                        assert not original_admitted and not original_paid, 'C11_JCT_TYPED_ADOPT_READY_ISSUES_DUPLICATE'
+                        assert replies[0]<=persisted[0]<=strategy_at
                     print(json.dumps(dict(status='C11_FINAL_MIXED_PACKAGED_PASS',variant=MIXED,
                         callback_count=len(mixed_callbacks),read_count=len(mixed_reads),
                         original_status=mixed_reads[0]['status'],rpd=mixed_reads[0]['rpd'],generation=selected_generation,
