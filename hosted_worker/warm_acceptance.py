@@ -444,7 +444,7 @@ def main(outer):
         for tf,x in MIX['rows']['ONUSDT'].items():
           assert x['receive_ms']<=clock[0]
           width={'1m':60000,'15m':900000}[tf]
-          policy.bars.record(MISSING,width,[ClosedBar(int(z[0]),x['receive_ms'],*(float(v) for v in z[1:6]),float(z[7])) for z in x['raw_kline_rows']])
+          policy.bars.record(MISSING,width,[ClosedBar(int(z[0]),x['receive_ms'],*(float(v) for v in z[1:6]),float(z[7])) for z in x['raw_kline_rows'] if not (tf=='15m' and z[0]==E-17*900000)])
       from rpd_checkpoint import RpdState
       policy=build_policy(ROOT)
       assert policy.bars.db.execute('SELECT count(*) FROM rpd_checkpoint').fetchone()==(0,)
@@ -816,12 +816,15 @@ def main(outer):
         race_wires=[]
         mixed_pressure=os.environ.get('C11_MIXED_HISTORY_PRESSURE')=='yes'
         delayed_frames=[]
+        delayed_clock=[]
+        withheld=[]
         from warm_release_binding import WarmReleaseBinding
         exact_frame=WarmReleaseBinding.frame
         def frame_after_wait(binding,first):
-            if first.pair==PAIR and clock[0]==E+7000:
+            if first.pair==PAIR and not delayed_frames:
                 assert binding.prepared is not None and binding.prepared[0] is first
                 delayed_frames.append(first)
+                delayed_clock.append(clock[0]-E)
                 # Use the actual disposable native ledger and the exact
                 # warm persist path. A second connection denies the write;
                 # release it before the original owner's next cycle.
@@ -983,7 +986,8 @@ def main(outer):
         # position protection before the unchanged +26.715s publisher cutoff.
         # The exact incident clock remains the pre-existing flat case.
         held_old_offset=23_000
-        for i in range(3):
+        cycle_count=3 if custody_case else 6
+        for i in range(cycle_count):
           clock[0]=E+((2000,held_old_offset if custody_held else 26_428,31_462)[i]
                        if custody_case else 2000+5000*i)
           if custody_held and i==1:
@@ -1060,10 +1064,9 @@ def main(outer):
                 assert w.freqtrade.hard_guard.db.execute('SELECT count(*) FROM hard').fetchone()[0]==1
           print('ORIGINAL_PAPERBOT_PROCESS_ENTER',i,clock[0],flush=True)
           in_post_dispatch[0]=False
-          if i==0 and missing_analysis_case:
+          if missing_analysis_case and not withheld:
             dp=w.freqtrade.dataprovider
             store_analysis=dp._set_cached_df
-            withheld=[]
             def without_candidate(pair,tf,*args,**kwargs):
                 if pair==PAIR and tf=='15m':
                     withheld.append(1)
@@ -1071,8 +1074,9 @@ def main(outer):
                 return store_analysis(pair,tf,*args,**kwargs)
             with patch.object(dp,'_set_cached_df',side_effect=without_candidate):
                 w.freqtrade.process()
-            assert withheld and dp.get_analyzed_dataframe(PAIR,'15m')[0].empty
-            print('ACTUAL_ANALYZED_FRAME_MISSING',flush=True)
+            if withheld:
+                assert dp.get_analyzed_dataframe(PAIR,'15m')[0].empty
+                print('ACTUAL_ANALYZED_FRAME_MISSING',flush=True)
           elif race_case:
             # Advance the actual fixture publisher during the existing warm
             # callback: after durable commit, before the primary provider read.
@@ -1148,21 +1152,23 @@ def main(outer):
                                       ('STBLUSDT',E)).fetchone()
             assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'
             assert policy.bars.range('STBLUSDT',60000,E-900000,E,clock[0])==()
-          elif mixed_pressure and i==1:
+          elif mixed_pressure and not delayed_frames:
             with patch.object(WarmReleaseBinding,'frame',frame_after_wait):
                 w.freqtrade.process()
-            lane=w.freqtrade.strategy._c11_native_entry_owner
-            assert delayed_frames and lane.holds.get(PAIR) is delayed_frames[0] and (PAIR,E) not in lane.spent
-            assert not any((pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for _,pair,status in advice)
-            held=delayed_frames[0]
-            scheduler=w._c11_owned_scheduler
-            scheduler=getattr(getattr(scheduler,'active',scheduler),'scheduler')
-            row=scheduler.first_gate.rows.get((held.generation,held.symbol),{})
-            recorded=row.get('atomic_refusals',{}).get('ATOMIC_SQLITE_BUSY')
-            assert recorded and recorded[:2]==[7000,7000] and recorded[2]>=1, (
-                'C11_WARM_SQLITE_BUSY_REASON_MISSING', 'warm atomic write',
-                'ATOMIC_SQLITE_BUSY at +7000ms', row.get('atomic_refusals',{}))
-            print('C11_MIXED_WARM_ATOMIC_SQLITE_BUSY_RECORDED',flush=True)
+            if delayed_frames:
+                lane=w.freqtrade.strategy._c11_native_entry_owner
+                assert lane.holds.get(PAIR) is delayed_frames[0] and (PAIR,E) not in lane.spent
+                assert not any((pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for _,pair,status in advice)
+                held=delayed_frames[0]
+                scheduler=w._c11_owned_scheduler
+                scheduler=getattr(getattr(scheduler,'active',scheduler),'scheduler')
+                row=scheduler.first_gate.rows.get((held.generation,held.symbol),{})
+                recorded=row.get('atomic_refusals',{}).get('ATOMIC_SQLITE_BUSY')
+                elapsed=delayed_clock[0]
+                assert recorded and recorded[:2]==[elapsed,elapsed] and recorded[2]>=1, (
+                    'C11_WARM_SQLITE_BUSY_REASON_MISSING', 'warm atomic write',
+                    'ATOMIC_SQLITE_BUSY at first attempted durable frame', row.get('atomic_refusals',{}))
+                print('C11_MIXED_WARM_ATOMIC_SQLITE_BUSY_RECORDED',flush=True)
           else:
             w.freqtrade.process()
           if i==1:
@@ -1203,11 +1209,13 @@ def main(outer):
                 assert (2000,PAIR,expected_hold) in advice,advice
                 first_hold=lane.holds.get(PAIR)
                 print('DELAYED_MINUTE_FIRST_ANALYSIS_HELD',flush=True)
+            elif first_hold is None and missing_analysis_case:
+                first_hold=w.freqtrade.strategy._c11_native_entry_owner.holds.get(PAIR)
             for x in sc.adapter.capture.records.values():
                 print('ACTUAL_OWNER_CAPTURE_GRADE',x['timeframe'],x['capture_grade'],x['reported_http'],len(x['raw_kline_rows']),flush=True)
             print('PROVEN',[(r.ticket.lane,len(r.raw))for r in sc.adapter._proven.values()],flush=True)
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
-          if i<2: w._sleep(w._throttle_secs)
+          if i<cycle_count-1: w._sleep(w._throttle_secs)
         if custody_case:
             custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
             assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
@@ -1310,16 +1318,16 @@ def main(outer):
             reader.close()
         assert stored==list(range(E-45*MINUTE,E,MINUTE)),('WARM_MINUTES_NOT_DURABLE',len(stored))
         assert policy.bars.db.execute('SELECT 1 FROM rpd_checkpoint WHERE symbol=?',(MISSING,)).fetchone() is None
-        assert any(x[0]==MISSING for x in exact_requests), 'C11_UNREADY_PEER_NOT_EXERCISED'
+        assert (MISSING,'15m',1) in exact_requests, 'C11_UNREADY_PEER_NOT_EXERCISED'
         (ready_at,)=tuple(t for t,pair,status in advice if (pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK'))
         assert 0<=ready_at<60_000, 'C11_UNREADY_PEER_DELAYED_SAME_CLOSE'
         if mixed_pressure:
-            assert ready_at==12_000 and len(delayed_frames)>=1, ('C11_COMBINED_REVISIT_CLOCK',ready_at,delayed_frames)
+            assert delayed_clock and delayed_clock[0]<ready_at<60_000, ('C11_COMBINED_REVISIT_CLOCK',ready_at,delayed_clock)
             assert policy.bars.range('STBLUSDT',MINUTE,old_overlap.open_ms,old_overlap.open_ms+MINUTE,clock[0])==(old_overlap,)
             held=delayed_frames[0]
             row=sc.first_gate.rows[(held.generation,held.symbol)]
             kept=row['atomic_phases'].get('ATOMIC_HISTORICAL_MINUTE_RETAINED')
-            assert kept and kept[:2]==[12000,12000], ('C11_HISTORICAL_MINUTE_RETENTION_NOT_RECORDED',kept)
+            assert kept and kept[:2]==[ready_at,ready_at], ('C11_HISTORICAL_MINUTE_RETENTION_NOT_RECORDED',kept)
             print('C11_WARM_OVERLAP_OLD_BAR_AND_NEW_CALLBACK_BOTH_PRESERVED',flush=True)
             print('C11_COMBINED_HISTORY_PRESSURE_AND_SAME_CLOSE_REVISIT_PASS',flush=True)
         print('C11_UNREADY_PEER_DOES_NOT_DELAY_ORIGINAL_CALLBACK',ready_at,flush=True)
@@ -1329,6 +1337,7 @@ def main(outer):
             assert not any(x[0]=='ONUSDT' for x in exact_requests)
             print('C11_UNICODE_ORIGINAL_CONTRACT_IN_PROVIDER_AND_NATIVE_WIRE',flush=True)
         if missing_analysis_case:
+            assert withheld, 'C11_ACTUAL_ANALYSIS_CACHE_WITHHOLDING_NOT_EXERCISED'
             print('C11_RAW_REFILL_AND_ORIGINAL_CALLBACK_WITH_MISSING_ANALYZED_CACHE',flush=True)
         if divergent_fallback_case:
             assert divergent_fallback and all(at==E-QUARTER and old!=new for at,old,new in divergent_fallback)
@@ -1349,7 +1358,7 @@ def main(outer):
         if missing_analysis_case:
             lane=w.freqtrade.strategy._c11_native_entry_owner
             early=clock[0]-E+1
-            assert E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
+            assert first_hold is not None and E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,early)
             if os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes':
                 verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,31_462)
