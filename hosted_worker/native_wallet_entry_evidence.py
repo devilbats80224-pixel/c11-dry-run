@@ -54,3 +54,65 @@ def export_entries(journal, trades):
                            actual_simulated_fill_ms=stamp,
                            clock_basis="ACTUAL_SIMULATED_FILL_TIME_NOT_ARCHIVED_PROXY"))
     return dict(scope="NATIVE_ISOLATED_PAPER_ENTRY_EVIDENCE_ONLY", events=events)
+
+
+def export_closes(journal, trades):
+    """Observe actual terminal orders; separate uncovered partial lifecycles."""
+    trades = tuple(trades)
+    entries = export_entries(journal, trades)["events"]
+    closed, not_projected = [], []
+    e_by_pair = {(x["symbol"], x["entry_E"]): x for x in entries}
+    for trade in trades:
+        if trade.is_open:
+            continue
+        pair = trade.pair
+        symbol = pair.split('/')[0] + 'USDT'
+        matching = [row[0] for order in trade.orders if order.ft_order_side == 'buy'
+                    for row in journal.db.execute(
+                        "SELECT end_ms FROM c11_paper_buy_receipt WHERE pair=? AND reference=?",
+                        (pair, order.order_id))]
+        expect(len(matching) == 1, "C11_NATIVE_EXIT_ENTRY_NOT_BOUND", pair)
+        entry_e, = matching
+        entry = e_by_pair[(symbol, entry_e)]
+        if getattr(trade, 'exit_order_status', None) == 'paper_history_adjusted':
+            not_projected.append((symbol, entry_e, 'HISTORICAL_CORRECTION_NOT_NATIVE_EXIT'))
+            continue
+        sells = [o for o in trade.orders if o.ft_order_side == 'sell' and o.status == 'closed'
+                 and o.ft_is_open is False and o.safe_filled > 0]
+        if len(sells) != 1:
+            not_projected.append((symbol, entry_e, 'PER_ORDER_PARTIAL_ECONOMICS_NOT_PROJECTED'))
+            continue
+        sell, = sells
+        expect(sell.ft_pair == pair and sold_ms(sell) > entry_e and
+               sell.order_id.startswith('dry_run_sell_') and
+               Decimal(str(sell.safe_filled)) == Decimal(entry["quantity"]) and
+               sell.average == trade.close_rate,
+               "C11_NATIVE_EXIT_ORDER_UNBOUND", pair)
+        slot = journal.db.execute(
+            "SELECT close_ms,close_reason FROM c11_slot_claim WHERE pair=? AND entry_ms=?",
+            (pair, entry_e)).fetchone()
+        expect(slot is not None and slot[0] is not None and slot[1] == trade.exit_reason,
+               "C11_NATIVE_EXIT_SLOT_NOT_RECONCILED", pair)
+        reason = trade.exit_reason
+        if reason != 'stop_loss':
+            expect(journal.settled_route(trade, sells) == slot,
+                   "C11_NATIVE_EXIT_ROUTE_UNBOUND", pair)
+        q, p, fee, funding, net = map(lambda x: Decimal(str(x)), (
+            sell.safe_filled, sell.average, trade.fee_close,
+            trade.funding_fees, trade.close_profit_abs))
+        expect(all(x.is_finite() for x in (q, p, fee, funding, net)) and min(q, p) > 0
+               and fee >= 0, "C11_NATIVE_EXIT_ECONOMICS", pair)
+        closed.append(dict(symbol=symbol, entry_E=entry_e, sequence=1, event="EXIT",
+                           reason=reason, quantity=str(q), price=str(p),
+                           fees=str(q*p*fee), funding=str(funding), realized=str(net),
+                           fee_basis="PERSISTED_TRADE_FEE_RATE", actual_simulated_fill_ms=sold_ms(sell),
+                           slot_release_ms=slot[0],
+                           clock_basis="ACTUAL_SIMULATED_FILL_TIME_NOT_ARCHIVED_PROXY"))
+    return dict(scope="NATIVE_ISOLATED_SINGLE_FILL_FULL_EXIT_EVIDENCE_ONLY",
+                events=sorted(closed, key=lambda r: (r["entry_E"], r["symbol"])),
+                not_projected=sorted(not_projected))
+
+
+def sold_ms(order):
+    stamp = order.order_filled_utc
+    return 0 if stamp is None else int(stamp.timestamp()*1000)
