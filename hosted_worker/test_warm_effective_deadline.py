@@ -80,6 +80,11 @@ drift[0]=0
 assert warm.revisit(first,pair,E) is False
 assert events==['WARM_REVISIT_SCOPE_NOT_OWNED'], ('C11_WARM_GENUINELY_WIDER_SCOPE_ADMITTED',events)
 events.clear()
+del owner.plan
+assert warm.revisit(first,pair,E) is False
+assert events==['WARM_REVISIT_SCOPE_NOT_OWNED'], ('C11_WARM_NO_PLAN_OWNERSHIP_NOT_FAIL_CLOSED',events)
+owner.plan=plan
+events.clear()
 plan.strict_retry[scope_key]=(identity,floor)
 drift[0]=1_000_000
 assert warm.revisit(first,pair,E) is True, ('C11_WARM_REVISIT_RAW_DEADLINE_IGNORED_STRICT_CAP',events)
