@@ -402,9 +402,12 @@ class WarmReleaseBinding:
         # Across a roster change, the fresh observed rank, selected native
         # scope, and witnessed terminal data must all be from the new rank.
         source=first if fresh_source is None else fresh_source
+        within=getattr(sc.plan,'strict_scope_within',None)
         if ((first.pair,first.symbol,first.end)!=(s.pair,s.symbol,s.end)
              or (source.pair,source.symbol,source.generation,source.end)!=(s.pair,s.symbol,s.generation,s.end)
-             or s.expires>source.expires or (pair,end) in self.claimed
+             or (s.expires>source.expires and not
+                 (callable(within) and within(s,source.expires,sc.wall())))
+             or (pair,end) in self.claimed
              or (fresh_source is not None and
                  not (sc.plan.can_rebind_provisional(first,source,sc.wall())
                       if callable(getattr(sc.plan,'can_rebind_provisional',None))
