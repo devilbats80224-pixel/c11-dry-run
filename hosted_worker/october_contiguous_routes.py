@@ -168,6 +168,11 @@ def trace_routes(archive, oi, output):
             rows=len(results), actual_callbacks=sum(r['actual_callbacks'] for r in results),
             analytical_callbacks=sum(r['analytical_callbacks'] for r in results),
             outcomes=[(*key, n) for key, n in sorted(totals.items())])
+        wanted = [(e, s, r) for e, names in archive['clocks'] for s in names
+                  for r in ('c11_nw5', 'c11_supplement')]
+        need([(a['bar_E'], a['symbol'], a['route']) for a in results] == wanted
+             and len(wanted) == 2758, 'ROUTE_KEY_COVERAGE', actual=len(results), expected=2758)
+
         with output.open('x') as f:
             f.write(json.dumps(report, sort_keys=True) + '\n')
             for row in results:

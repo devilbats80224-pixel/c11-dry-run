@@ -48,3 +48,17 @@ wallet, private source path, actual publisher receipt, rank, position, or
 expected signal is included. Reuse independently pinned eight-hour market
 and October roster assets. Src audit/unit tests are local; new installed
 route execution requires an exact candidate hosted run.
+
+The required package build invokes the baseline route probe in the same
+candidate image after the existing eight-hour NW15 probe. Exact asset pin,
+complete ordered route keys, source-boundary counts and no false promotion to
+publisher/order evidence are required. The seed sensitivity or sample strategy
+outcomes are not asserted as fabricated expected verdicts.
+
+The September 28 source follow-up is distinct from the frozen baseline test.
+Two checksum-verified official archives (MOVR and SOON) join exactly to
+the September 29 raw 5m grid. Explicit frozen-key alignment makes all
+1,379/1,379 source onsets known while leaving all preexisting frozen ratios
+and onsets unchanged. 1,059 of those episodes start before the October
+market slice, earliest 1790701500000; this requires longer predecessor
+minute/state history, not a reason to reinterpret the strict route result.
