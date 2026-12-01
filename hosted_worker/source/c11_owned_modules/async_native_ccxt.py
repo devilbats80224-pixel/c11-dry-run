@@ -9,7 +9,7 @@ from typing import Callable
 import aiohttp
 from ccxt import __version__
 from ccxt.async_support import binance
-from capture import sanitize,source_request
+from capture import sanitize,sanitize_sweep_subset,source_request
 
 BODY_CAP=512*1024
 context=ContextVar('c11_kline_request',default=None)
@@ -65,10 +65,10 @@ class SharedNativeAsync:
         if any(getattr(self.exchange,k,None) for k in ('apiKey','secret','password','uid','accountId','walletAddress','privateKey')):
             raise ValueError('C11_ASYNC_UNSIGNED_ONLY')
 
-    async def page(self,params,before_wire,*,bootstrap=False):
+    async def page(self,params,before_wire,*,bootstrap=False,sweep_subset=False):
         if (set(params)!={'symbol','interval','startTime','endTime','limit'}
             or params['interval']!='1m' or type(params['limit']) is not int
-            or type(bootstrap) is not bool
+            or type(bootstrap) is not bool or type(sweep_subset) is not bool or (sweep_subset and not bootstrap)
             or not (1<=params['limit']<=495 if bootstrap else
                     15<=params['limit']<=495 and params['limit']%15==0)
             or (bootstrap and (any(type(params[k]) is not int for k in ('startTime','endTime'))
@@ -82,7 +82,10 @@ class SharedNativeAsync:
                 rows=await self.exchange.fapiPublicGetKlines(params)
                 if not (stamp.entered and stamp.status==200 and type(stamp.weight) is int and 0<=stamp.weight<=50000):
                     return stamp,()
-                rows=sanitize(rows,'1m',params['endTime']+1,params['limit'],stamp.sent,bootstrap=bootstrap)
+                if sweep_subset:
+                    rows=sanitize_sweep_subset(rows,params['startTime'],params['endTime']+1,stamp.sent)
+                else:
+                    rows=sanitize(rows,'1m',params['endTime']+1,params['limit'],stamp.sent,bootstrap=bootstrap)
             except (ValueError,TypeError,ArithmeticError,aiohttp.ClientError):
                 return stamp,()
             except Exception as err:
