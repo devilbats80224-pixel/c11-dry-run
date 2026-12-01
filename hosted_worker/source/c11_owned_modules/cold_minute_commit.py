@@ -40,6 +40,35 @@ def commit(store,symbol,origin,start,stop,rows,sent,received,authority):
     return tuple(written)
 
 
+def commit_fragment(store,job,rows,sent,received,authority):
+    """A verified part of known checkpoint history, never a new lineage."""
+    from admission_minute_job import MinuteHistoryJob
+    from closed_minute_basis import project_closed_minutes
+    if (type(job) is not MinuteHistoryJob or job.exact_fragment is not True or not job.valid(sent)
+            or type(received) is not int or not job.stop<=sent<=received<=sent+1200
+            or not authority() or store.db.in_transaction):
+        raise ValueError('C11_EXACT_CONTINUATION_FRAGMENT_SCOPE')
+    raw=sanitize(rows,'1m',job.stop,job.n,sent,bootstrap=True)
+    minutes=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7))) for r in raw)
+    db=store.db
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        p=store.segment(job.symbol)
+        if (not authority() or p is None or p.open_ms!=job.origin or p.proven_at_ms>received):
+            raise ValueError('C11_EXACT_CONTINUATION_FRAGMENT_SEGMENT')
+        store._record_checked_rows(job.symbol,MINUTE,minutes)
+        for width in (FIVE,QUARTER):
+            start=job.start//width*width
+            for left in range(start,job.stop,width):
+                if left<job.origin or store.range(job.symbol,width,left,left+width,received):
+                    continue
+                projected=project_closed_minutes(store,job.symbol,width,left,left+width,received)
+                if projected:
+                    store._record_checked_rows(job.symbol,width,projected)
+        if not authority():
+            raise ValueError('C11_EXACT_CONTINUATION_FRAGMENT_SCOPE')
+
+
 def commit_bootstrap(store,job,rows,sent,received,authority,*,prior_is_unusable=None):
     """Commit new verified minutes only, never a strategy checkpoint or rollup."""
     from admission_minute_job import MinuteHistoryJob
