@@ -234,6 +234,37 @@ print("C11_NOV_OPENING_PACKAGED",json.dumps(data,ensure_ascii=False,sort_keys=Tr
         exit 2
     fi
     cat "$out/nov-opening.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-contiguous-8h.json.gz" \
+        c4ea37bd148ef4ce7bf2fbaf0a3e15efc7fcac572f4b5fb2e1aae98256e88d20 "$out/nov-contiguous.json.gz"
+    chmod 0444 "$out/nov-contiguous.json.gz"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/october_contiguous_primary.py,readonly" \
+        --mount "type=bind,src=$d/nov_eight_hour_primary.py,dst=/nov-eighth-test.py,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_native_clock/contiguous_receipts.py,dst=/nov-diagnostics.py,readonly" \
+        --mount "type=bind,src=$out/nov-contiguous.json.gz,dst=/nov-contiguous.json.gz,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+from pathlib import Path
+sys.path[:0] = ["/","/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+tester=runpy.run_path("/nov-eighth-test.py")
+tape=Path("/nov-contiguous.json.gz")
+output=Path("/tmp/nov-trace.jsonl")
+tester["run"](tape,output)
+with output.open() as view:
+    status=runpy.run_path("/nov-diagnostics.py")["validate"](view,tester["read_tape"](tape)["clocks"])
+    print("C11_NOV_CONTIGUOUS_INDEPENDENT_COVERAGE",json.dumps(status,sort_keys=True),flush=True)
+' >"$out/nov-contiguous.log" 2>&1; then
+        cat "$out/nov-contiguous.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 November continuous native probe' \
+              '- Failed case: November 1 Taipei 00:00–08:00 modeled opening candidate replay.' \
+              '- Expected: all 96 ordered clocks and a trace per candidate and route.' \
+              '- Actual: replay or trace validation failed; inspect the first failed predicate in the ARM64 log.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/nov-contiguous.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
