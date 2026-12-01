@@ -11,6 +11,10 @@ import json
 import re
 
 RUN = '72a26628a4365dc54a60ed441c1a3adfbe28b50a4d216afca0841660bcd7642e'
+HOSTED_RUN={
+    "OCT":"8f195482796733eadad2514d84ec7e41796e4ac17766e9f4a551c06d2198e181",
+    "NOV":"b69ed718750a8b7a47cf5ef13adc92d851bb66d41d1311d83fe6835e04b5704a",
+}
 M,F,Q,H=60_000,300_000,900_000,3_600_000
 WINDOW={'OCT':(1790784000000,1793462400000),'NOV':(1793462400000,1794844800000)}
 ROUTES={'PRIMARY':Q,'NW5':F,'SWEEP':F}
@@ -153,9 +157,9 @@ class CandidateOffers:
         return load
 
 
-def build_variant(source,filename):
+def build_variant(source,filename,*,window=None):
     """Return code using original sizing/settlement with only the offer seam replaced."""
-    require(digest(source)==RUN,'FROZEN_RUN_SHA')
+    require(digest(source)==(RUN if window is None else HOSTED_RUN.get(window)),'FROZEN_RUN_SHA')
     lines=source.decode().splitlines(keepends=True)
     require(lines[27].strip().startswith("original_rows=rd(BASE/m/") and
             lines[36].strip().startswith('primary={k for t') and

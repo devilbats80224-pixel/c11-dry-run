@@ -98,10 +98,13 @@ class Tests(TestCase):
         if not path:
             self.skipTest('no independently supplied frozen file')
         source=Path(path).read_bytes()
-        self.assertEqual(digest(source),RUN)
-        build_variant(source,path)
+        window=os.environ.get("C11_FROZEN_RUN_WINDOW")
+        build_variant(source,path,window=window)
         with self.assertRaisesRegex(ValueError,'FROZEN_RUN_SHA'):
-            build_variant(source+b'\n',path)
+            build_variant(source+b'\n',path,window=window)
+        wrong='OCT' if window!='OCT' else 'NOV'
+        with self.assertRaisesRegex(ValueError,'FROZEN_RUN_SHA'):
+            build_variant(source,path,window=wrong)
 
 if __name__=='__main__':
     main()

@@ -11,6 +11,7 @@ d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
 if [ "$2" = build ]; then
     python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
+    python3 -B "$d/../release_regressions/vectorbt_candidate_offer_seam/test_offer_adapter.py"
     fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
     warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
     python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"

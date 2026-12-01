@@ -16,3 +16,7 @@ No independent installed candidate event export or complete historical run was s
 
 ## 保留項目與驗證
 Pinned original file compilation and five lightweight contract cases. Old market arrays, fee and funding calculation, leverage tiers, risk sizing, account continuity and original mode flags remain. No reconstructed expected trade or offer fallback.
+
+實際 GitHub 基準檔的 run.py 與本機版因公開封存資料的三個依賴 SHA
+不同，不能混用。本支釘住兩段在 #127 通過的獨立封存 SHA；已實跑
+兩版的原始檔編譯正例、錯版和更動一個位元的負例。這不代表已執行候選回測。
