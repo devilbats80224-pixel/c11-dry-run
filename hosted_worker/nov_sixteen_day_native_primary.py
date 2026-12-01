@@ -124,7 +124,7 @@ class NativeConsumer:
         self.last_close=end
 
 
-def run(source, output):
+def run(source, output, *, partition_index=0, partition_count=1):
     from october_contiguous_primary import primary, no_event
     from C11NativePaperCandidate import C11NativePaperCandidate
     need(version('freqtrade')=='2026.10' and Path(getfile(C11NativePaperCandidate))==
@@ -137,8 +137,17 @@ def run(source, output):
             out.write(json.dumps(row,ensure_ascii=False,sort_keys=True)+'\n')
         try:
             evaluator=NativeConsumer(db,strategy,primary,no_event,emit)
-            coverage=stream(source,evaluator)
-            need(evaluator.count['modeled_keys']==45860 and evaluator.count['due']==15305,'COVERAGE')
+            def progress(day,clocks,keys,minutes):
+                out.flush()
+                print('C11_NOV16_PRIMARY_PROGRESS',json.dumps(dict(day=day,clocks=clocks,
+                      keys=keys,minutes=minutes,actual_callbacks=evaluator.count['actual_callbacks'],
+                      partition_index=partition_index,partition_count=partition_count),sort_keys=True),flush=True)
+            evaluator.source_progress=progress
+            coverage=stream(source,evaluator,partition_index=partition_index,partition_count=partition_count)
+            need(evaluator.count['modeled_keys']==coverage['modeled_keys'] and
+                 evaluator.count['due']==coverage['nw15_due'] and coverage['clocks']==4608 and
+                 (partition_count>1 or (coverage['modeled_keys'],coverage['nw15_due'])==(45860,15305)),
+                 'COVERAGE')
             print('C11_NOV16_PACKAGED_PRIMARY',json.dumps(dict(
                 coverage=coverage,counts=dict(evaluator.count),basis=AUTHORITY,
                 historical_rank_receipts=0,orders=0,canonical_wide_bar_equivalence='NOT_ESTABLISHED'),
@@ -148,5 +157,11 @@ def run(source, output):
 
 
 if __name__=='__main__':
-    import sys
-    run(*map(Path,sys.argv[1:]))
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('source',type=Path)
+    p.add_argument('output',type=Path)
+    p.add_argument('--partition-index',type=int,default=0)
+    p.add_argument('--partition-count',type=int,default=1)
+    a=p.parse_args()
+    run(a.source,a.output,partition_index=a.partition_index,partition_count=a.partition_count)
