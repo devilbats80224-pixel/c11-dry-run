@@ -72,6 +72,24 @@ def exercise():
     replay=events[:1]+[dict(events[0],sequence=1)]+events[1:]
     expect('C11_HISTORICAL_DUPLICATE_FINAL_DECISION',
            trace('approved-backtest',event_rows=replay),act(event_rows=replay))
+    # A venue-style Unicode market ID must survive both rosters and events
+    # unchanged. Values are synthetic and do not include a real user's data.
+    symbol='測試USDT'
+    exact=[dict(row,symbol=symbol) for row in events]
+    key_unicode=roster([[60,symbol],[120,symbol]])
+    def paired(rs=exact,k=key_unicode,engine='approved-backtest'):
+        return trace(engine,event_rows=rs,eligible=k)
+    assert match(paired(),paired(engine='packaged-dry-run'),key_unicode)['eligible_decisions']==2
+    for invalid in ('測試 USDT','測試\u200bUSDT','測試/USDT','測試\ud800USDT'):
+        invalid_key=roster([[60,invalid],[120,invalid]])
+        expect('C11_HISTORICAL_INVALID_ELIGIBILITY_KEY',
+               paired(k=invalid_key),paired(k=invalid_key,engine='packaged-dry-run'),invalid_key)
+        badrows=[dict(event,symbol=invalid) for event in exact]
+        expect('C11_HISTORICAL_INVALID_EVENT',
+               paired(rs=badrows),paired(rs=badrows,engine='packaged-dry-run'),key_unicode)
+    changed_case=[dict(row,symbol='測試usdt') for row in exact]
+    expect('C11_HISTORICAL_FIRST_DIVERGENCE',
+           paired(),paired(rs=changed_case,engine='packaged-dry-run'),key_unicode)
     print('C11_HISTORICAL_COMPARATOR_SYNTHETIC_CONTROLS_PASS')
     from test_historical_public_inputs import exercise as verify_public_inputs
     verify_public_inputs()

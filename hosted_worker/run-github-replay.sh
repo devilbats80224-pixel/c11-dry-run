@@ -10,6 +10,7 @@ warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
 if [ "$2" = build ]; then
+    python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
     fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
     warm_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-warm-replay-v1.tar.gz
     python3 -I -B "$d/fetch_release_fixture.py" "$fixture_url" "$fixture_sha" "$out/input.tgz"
@@ -146,6 +147,30 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
 if [ "$2" = build ]; then
+    oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-opening-public-tape.json.gz" \
+        0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9 "$out/october-opening.json.gz"
+    gzip -dc "$out/october-opening.json.gz" >"$out/october-opening.json"
+    chmod 0444 "$out/october-opening.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_opening_primary.py,dst=/oct-opening-test.py,readonly" \
+        --mount "type=bind,src=$out/october-opening.json,dst=/oct-opening-input.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+sys.argv=["/oct-opening-test.py","/oct-opening-input.json"]
+runpy.run_path(sys.argv[0], run_name="__main__")' >"$out/oct-opening-test.log" 2>&1; then
+        cat "$out/oct-opening-test.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 October opening native probe' \
+              '- Failed step: packaged NW15 callback on the 17 modeled opening candidates.' \
+              '- Expected: preserve verified inputs and produce explicit per-candidate outcomes without treating unknown as no signal.' \
+              '- Actual: packaged probe failed; its first exception is in the ARM64 build step.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/oct-opening-test.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
