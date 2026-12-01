@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "integration_base": "e726f0706c5bc7455679eb328f874eab40baacf0",
+  "source_reconciliation": [
+    {
+      "pull": 152,
+      "sha": "3d7ba8ed2402cf0031e14b8ca2ec4b34ea50a38b",
+      "source": "hosted_worker/source/c11_owned_modules/native_primary_lane.py",
+      "marker": "receipt_authority",
+      "test": "hosted_worker/test_primary_parallel_receipt.py"
+    },
+    {
+      "pull": 153,
+      "sha": "0ad12a6614cc0cb3329bd470b677b24d9c86bf45",
+      "source": "hosted_worker/source/c11_owned_modules/native_primary_lane.py",
+      "marker": "exact_primary_pages",
+      "test": "hosted_worker/test_foreground_exact_gap.py"
+    },
+    {
+      "pull": 154,
+      "sha": "fc487c5495abcbb365f803dcfb3290c1d9262826",
+      "source": "hosted_worker/source/c11_owned_modules/warm_release_binding.py",
+      "marker": "recover_terminal_anchor",
+      "test": "hosted_worker/test_protected_native_minute_custody.py"
+    },
+    {
+      "pull": 155,
+      "sha": "885a1f5da41372bcdf7c273105f13d1910f84932",
+      "source": "hosted_worker/source/c11_owned_modules/unified_owner.py",
+      "marker": "covers_native_interval",
+      "test": "hosted_worker/test_live_terminal_dynamic_coverage.py"
+    },
+    {
+      "pull": 156,
+      "sha": "f0b699ecbf05cdb0cc88312e98d23d290042ef53",
+      "source": "hosted_worker/source/c11_worker/native_candles.py",
+      "marker": "refill_due_terminal_minute",
+      "test": "hosted_worker/test_warm_exact_gap_fallback.py"
+    },
+    {
+      "pull": 157,
+      "sha": "2510d507c8621bcdc8b0607c703190f8ef9c601f",
+      "source": "hosted_worker/source/c11_owned_modules/native_primary_lane.py",
+      "marker": "complete_sweep_history",
+      "test": "hosted_worker/test_authenticated_partial_sweep.py"
+    },
+    {
+      "pull": 158,
+      "sha": "3963856e4e7d070427742d490f972c830b972c40",
+      "source": "hosted_worker/source/c11_owned_modules/native_minute_admission_loop.py",
+      "marker": "uncovered_continuation",
+      "test": "hosted_worker/test_ordinary_exact_history.py"
+    },
+    {
+      "pull": 159,
+      "sha": "9c881bd372ce152a11ddcca9d409af1cdb444834",
+      "source": "hosted_worker/source/c11_owned_modules/native_primary_lane.py",
+      "marker": "missing_recent_rpd_minutes",
+      "test": "hosted_worker/test_nw_exact_gap.py"
+    },
+    {
+      "pull": 161,
+      "sha": "e3a8b49b5afa800c95e3ae5f4d863687bf1bf321",
+      "source": "hosted_worker/source/c11_owned_modules/warm_release_binding.py",
+      "marker": "strict_scope_within",
+      "test": "hosted_worker/test_warm_effective_deadline.py"
+    },
+    {
+      "pull": 162,
+      "sha": "735cc16db66daffd52fc3e7fc6b522eddb806830",
+      "source": "hosted_worker/source/c11_owned_modules/typed_terminal_receipt.py",
+      "marker": "compose_terminal",
+      "test": "hosted_worker/test_terminal_receipt_constituents.py"
+    },
+    {
+      "pull": 163,
+      "sha": "19ddec2335b56a4001a400d114b2691d5b8022c3",
+      "source": "hosted_worker/source/c11_worker/native_candles.py",
+      "marker": "_refill_nw_backup_gaps",
+      "test": "hosted_worker/test_backup_exact_15m_gaps.py"
+    },
+    {
+      "pull": 164,
+      "sha": "b4faf36644fa6373588a83866ec8fb551fd6d4db",
+      "source": "hosted_worker/source/c11_owned_modules/shared_history_forwarder.py",
+      "marker": "received_fragment",
+      "test": "hosted_worker/test_terminal_authenticated_subset.py"
+    },
+    {
+      "pull": 165,
+      "sha": "1935a5d70a8444b6f3bd6489e312c8492721ef80",
+      "source": "hosted_worker/source/c11_owned_modules/native_primary_lane.py",
+      "marker": "defer_native_for_headers",
+      "test": "hosted_worker/test_reciprocal_terminal_wire_ownership.py"
+    },
+    {
+      "pull": 166,
+      "sha": "a6b91be1457984aa28efb021a3e4a9b6c6a93ffa",
+      "source": "native_ccxt_projection/local_candle_refresh.py",
+      "marker": "_active_closed_15m",
+      "test": "hosted_worker/test_active_native_15m_gap_pipeline.py"
+    },
+    {
+      "pull": 167,
+      "sha": "e20e31bb8013cb7c796ed4aa3ad88f77bcfc7aa2",
+      "source": "hosted_worker/source/c11_owned_modules/direct_quarter_lane.py",
+      "marker": "DirectQuarterLane",
+      "test": "hosted_worker/test_async_exact_quarter.py"
+    },
+    {
+      "pull": 168,
+      "sha": "135b7b848609e1fd3e3aca685d15720845404fd6",
+      "source": "hosted_worker/source/c11_owned_modules/warm_release_binding.py",
+      "marker": "prepare_direct",
+      "test": "hosted_worker/test_direct_terminal_strategy_input.py"
+    }
+  ]
+}

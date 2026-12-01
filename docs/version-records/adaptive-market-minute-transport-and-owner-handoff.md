@@ -1,7 +1,7 @@
 # C11｜由實際需求時間戳補資料並接原策略
 ## 基於哪一版
 e726f0706c5bc7455679eb328f874eab40baacf0
-GitHub #151；依據同一原生程式整合 #152、#153、#154、#155、#156、#157、#158、#159 與 #161–#164 的具體變更。
+GitHub #151；依據同一原生程式整合 #152、#153、#154、#155、#156、#157、#158、#159 與 #161–#168 的具體變更。
 ## 改了什麼
 - #152（三項接收 guards，3d7ba8e）：有效已發回應與當輪原生請求並存時保留可驗證資料，不重發、不交給額外策略。
 - #153 / #159（9c881bd）：歷史 RPD 與 NW 前綴只補缺少且沒有在途的 1m 時戳；連續才重建原流程使用的 5m 或 15m。
@@ -13,6 +13,35 @@ GitHub #151；依據同一原生程式整合 #152、#153、#154、#155、#156、
 - #162（735cc16）：正在補末端且已有分鐘，僅請求實際未取得之時戳。原路徑只有一組由同合約、收盤、世代、真正票據和接收時間驗證的分段證明能得到同一回呼。
 - #163（19ddec2）：獨立 15m 每根先採既有 15m、合格 1m 或仍在途實際區間，只有剩餘的缺口直抓；無合格 1m 才用合法 15m，可以不捏造分鐘。
 - #164（b4faf36）：同一末端分段的短回應逐行驗證、只保留真正線路及已收盤原始列，未回時戳重新計算。混合測試同一輪另一幣進 15m 備援，本幣仍只補剩餘缺口與做一次原判斷。
+- #165：收到同幣、同輪、同授權之真實 HTTP 200 標頭而回應本文仍未到時，避免重送完全相同末端；只搶先送出意圖、不知道實際線路時不能占用。
+- #166 → #167 → #168 是一組：現役原生刷新重用同商品已完成資料，減去同商品同時段已在途。缺的 15m 由共用非同步 owner 按各幣實缺並行，短回覆保存已驗列，僅重試其餘時戳。原策略認獨立且已落庫直抓 15m 與最後十根真實 1m、同收盤 RPD5；原本 1m 派生路徑不變，缺真實輸入不假造也不計策略拒單。
+- 整合衝突同時保存 #165 真實 response-header 見證，及 #167 獨立 15m IPC 語意與 #168 來源型別；不允許不同 timeframe 共用模糊權限。
+
+### 接替關係
+本整合草稿接替 #160 作唯一可提交的候選；#160 保存較早的獨立測試證據，不另合併。#152–#159、#161–#165 的改動由此整合吸收；#166 同步中間版由 #167 共用非同步路徑接替，#168 延續該路徑到原策略輸入與發布，三者不分開進 main。若其後有紅燈修補，先納入本候選並更新來源記錄，舊 SHA 綠燈不沿用。
+
+### 精確來源與回歸索引
+以 `hosted_worker/adaptive_source_reconciliation.json` 對照每項來源的程式路徑、可識別實作與同封裝可執行測試。索引通過不代表測試成功；完整 Worker Cases、隔離啟動、帳本承接及實際收盤另驗。
+
+|來源 PR|完整來源提交|同封裝回歸|
+|---|---|---|
+|#152|`3d7ba8ed2402cf0031e14b8ca2ec4b34ea50a38b`|`test_primary_parallel_receipt.py`|
+|#153|`0ad12a6614cc0cb3329bd470b677b24d9c86bf45`|`test_foreground_exact_gap.py`|
+|#154|`fc487c5495abcbb365f803dcfb3290c1d9262826`|`test_protected_native_minute_custody.py`|
+|#155|`885a1f5da41372bcdf7c273105f13d1910f84932`|`test_live_terminal_dynamic_coverage.py`|
+|#156|`f0b699ecbf05cdb0cc88312e98d23d290042ef53`|`test_warm_exact_gap_fallback.py`|
+|#157|`2510d507c8621bcdc8b0607c703190f8ef9c601f`|`test_authenticated_partial_sweep.py`|
+|#158|`3963856e4e7d070427742d490f972c830b972c40`|`test_ordinary_exact_history.py`|
+|#159|`9c881bd372ce152a11ddcca9d409af1cdb444834`|`test_nw_exact_gap.py`|
+|#161|`e3a8b49b5afa800c95e3ae5f4d863687bf1bf321`|`test_warm_effective_deadline.py`|
+|#162|`735cc16db66daffd52fc3e7fc6b522eddb806830`|`test_terminal_receipt_constituents.py`|
+|#163|`19ddec2335b56a4001a400d114b2691d5b8022c3`|`test_backup_exact_15m_gaps.py`|
+|#164|`b4faf36644fa6373588a83866ec8fb551fd6d4db`|`test_terminal_authenticated_subset.py`|
+|#165|`1935a5d70a8444b6f3bd6489e312c8492721ef80`|`test_reciprocal_terminal_wire_ownership.py`|
+|#166|`a6b91be1457984aa28efb021a3e4a9b6c6a93ffa`|`test_active_native_15m_gap_pipeline.py`|
+|#167|`e20e31bb8013cb7c796ed4aa3ad88f77bcfc7aa2`|`test_async_exact_quarter.py`|
+|#168|`135b7b848609e1fd3e3aca685d15720845404fd6`|`test_direct_terminal_strategy_input.py`|
+
 ## 解決了什麼
 修前重現：15 分鐘有效 200 回應失去落庫；3 個歷史缺口重抓 30；2 個未持有歷史缺口重抓 45；備援把查詢段落尾端當實際收盤導致零請求；已有在途原行情還額外再問一次；暖機其實已可用而接手沒有讀取舊輪確切狀態。各項案例對齊覆核後在這個封裝逐一執行，普通歷史另有零缺口、零散和跨 1,485 個分鐘多頁情境。
 ## 尚未解決或未驗證

@@ -10,6 +10,7 @@ warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
 if [ "$2" = build ]; then
+    python3 -I -B "$d/test_adaptive_source_reconciliation.py"
     python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
     python3 -I -B "$d/../release_regressions/test_c11_profit_acceptance.py"
     fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
