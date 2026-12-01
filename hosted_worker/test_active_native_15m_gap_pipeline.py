@@ -70,17 +70,17 @@ with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_
     assert key not in frames
     terminal,backup=due
     assert backup=={(pair,sym,E):start} and not terminal
+    scheduled=[]
+    owner.reconcile_direct_quarters=lambda _bot,rows,due:scheduled.append((rows,due))
     method.after_protection(bot,verified_cycle_rows=(candidate,),due_terminal=terminal,due_backup=backup)
-    assert wires==[lo,hi] and db.range(sym,Q,lo,lo+Q,wall[0])
-    withheld.clear()
-    due,frames=refresh()
-    terminal,backup=due
-    method.after_protection(bot,verified_cycle_rows=(candidate,),due_terminal=terminal,due_backup=backup)
-    assert wires==[lo,hi,hi] and not pre
+    assert scheduled==[((candidate,),backup)] and not wires
+    # Only the data owner may persist these real 15m receipts; independent
+    # relay/short retry is exercised in test_async_exact_quarter.py.
+    db.record(sym,Q,tuple(ClosedBar(t,wall[0],100.,104.,99.,100.,150.,15000.) for t in (lo,hi)))
     db.record(sym,Q,(ClosedBar(busy,wall[0],100.,104.,99.,100.,150.,15000.),))
     due,frames=refresh()
     assert key in frames and len(frames[key])==20 and not any(due)
     assert bot._c11_trial_native_frame_sources[key]=='direct_15m_fallback'
     assert not db.range(sym,M,lo,lo+Q,wall[0]), 'C11_ACTIVE_FALLBACK_FABRICATED_MINUTES'
-    assert wires==[lo,hi,hi] and not pre
+    assert not wires and not pre
 print('C11_ACTIVE_NATIVE_REFRESH_EXACT_GAPS_AFTER_PROTECTION_AND_CANONICAL_FRAME')

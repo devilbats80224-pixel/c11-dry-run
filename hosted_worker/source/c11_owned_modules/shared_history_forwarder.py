@@ -189,13 +189,14 @@ class SharedHistoryForwarder:
             self.tx.append((frame({'go':tag,'until':min(expires,now+950)},256),(job,now)))
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
         from primary_only_route import SweepMinuteJob,terminal_fragment
+        from direct_quarter_lane import DirectQuarterJob
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
         elif type(received) is not int or not sent<=received<=min(self.wall(),sent+MAX_RESPONSE_MS): reason='RECEIPT_TIME'
         elif getattr(job,'bootstrap',False) is True and (type(wire_ms) is not int or not sent<=wire_ms<=received):
             reason='BOOTSTRAP_WIRE_TIME'
-        elif type(job) is SweepMinuteJob:
+        elif type(job) in (SweepMinuteJob,DirectQuarterJob):
             # Exact subset is specific to the data-only historical sweep.
             # Never create typed terminal evidence from this response.
             rows=None
@@ -203,7 +204,8 @@ class SharedHistoryForwarder:
                     and job.valid(wire_ms) and job.valid(received) and self.budget.already_sent(token)):
                 try:
                     from capture import sanitize_sweep_subset
-                    rows=sanitize_sweep_subset(x['rows'],job.start,job.stop,wire_ms)
+                    rows=sanitize_sweep_subset(x['rows'],job.start,job.stop,wire_ms,
+                                               width=900_000 if type(job) is DirectQuarterJob else 60_000)
                 except (ValueError,TypeError,ArithmeticError):
                     pass
             if rows is not None:

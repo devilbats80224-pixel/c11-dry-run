@@ -107,12 +107,10 @@ class NativeCandles:
                        fallback_lease_ns=candidate.expires_ns,fallback_close=end)
         return bool(self.store.range(candidate.symbol,MINUTE,start,end,time.time_ns()//1_000_000))
 
-    def _refill_nw_backup_gaps(self,bot,owned,candidate,end,*,defer_terminal=False,required_start=None):
+    def _refill_nw_backup_gaps(self,bot,owned,candidate,end,*,defer_terminal=False):
         from closed_minute_basis import project_closed_minutes
         symbol=candidate.symbol
-        start=end-NW_WARM*QUARTER if required_start is None else required_start
-        if not end-NW_WARM*QUARTER<=start<end or start%QUARTER:
-            raise Refused('C11_EXACT_PRIMARY_FALLBACK_SCOPE')
+        start=end-NW_WARM*QUARTER
         coverage=getattr(owned,'covers_native_interval',None)
         tried=set()
         def current():
@@ -148,20 +146,6 @@ class NativeCandles:
             self.query(bot,symbol,QUARTER,first,tip,(tip-first)//QUARTER,primary_pull=True,
                        fallback_lease_ns=candidate.expires_ns,fallback_close=end)
         return bool(self.store.range(symbol,QUARTER,start,end,time.time_ns()//1_000_000))
-
-    def refill_due_backup(self,bot,candidate,end,start):
-        owned=getattr(bot,'_c11_owned_data_lane',None)
-        if (owned is None or not bot.observed_ranked(candidate)
-                or not any(row is candidate for row in bot.feed.latest_owner_observation)):
-            return
-        self.market(bot,candidate.pair,candidate.symbol)
-        at=time.time_ns()//1_000_000
-        coverage=getattr(owned,'covers_native_minute_interval',None)
-        defer=(callable(coverage) and any(
-            not self.store.range(candidate.symbol,MINUTE,t,t+MINUTE,at)
-            and coverage(candidate.symbol,t,t+MINUTE)
-            for t in range(end-QUARTER,end,MINUTE)))
-        self._refill_nw_backup_gaps(bot,owned,candidate,end,defer_terminal=defer,required_start=start)
 
     def update_nw(self,bot,pair,symbol,end):
         self.market(bot,pair,symbol)
