@@ -224,6 +224,7 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
             mkdir -m 755 "$out/ake-q-integrated"
             set -- "$@" \
                 --mount "type=bind,src=$out/ake-q-integrated,dst=/ake-q-integrated,readonly" \
+                --mount "type=bind,src=$d/native_wallet_entry_evidence.py,dst=/ake-input-tools/native_wallet_entry_evidence.py,readonly" \
                 --mount "type=bind,src=$d/nov01_ake_q_wallet.py,dst=/ake-input-tools/nov01_ake_q_wallet.py,readonly" \
                 --mount "type=bind,src=$d/nov01_q_hold_for_rsr.py,dst=/ake-input-tools/nov01_q_hold_for_rsr.py,readonly" \
                 --mount "type=bind,src=$d/nov01_rsr_same_wallet.py,dst=/ake-input-tools/nov01_rsr_same_wallet.py,readonly" \
