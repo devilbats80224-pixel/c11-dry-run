@@ -47,7 +47,8 @@ class PrimaryMinuteJob:
     def valid(self,now):
         return (type(now) is int and self.end<=now<self.expires<=self.end+M
             and self.end%Q==0 and type(self.exact_partial) is bool
-            and ((self.start%M==self.stop%M==0 and self.stop<=self.end-Q)
+            and ((self.start%M==self.stop%M==0
+                  and (self.stop<=self.end-Q or self.end-Q<=self.start))
                  if self.exact_partial else self.start%Q==self.stop%Q==0)
             and self.end-NW_WARM*Q<=self.start<self.stop<=self.end
             and self.stop-self.start<=PAGE and self.generation>0
