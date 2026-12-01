@@ -65,6 +65,33 @@ receive(hole+M,E,'b'*32)
 assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock)
 receive(hole,hole+M,'f'*32)
 assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock), 'C11_UNCHARGED_FRAGMENT_MINTED_CUSTODY'
+# Same owner clock and SQLite: an independent second symbol needs one
+# direct 15m while this original 1m proof still has an unfilled constituent.
+from unittest.mock import patch
+from native_candles import NativeCandles
+alt='ALTUSDT'
+altpair='ALT/USDT:USDT'
+missing_quarter=E-61*Q
+db.record(alt,Q,tuple(ClosedBar(t,t+Q,90.,91.,89.,90.,150.,13500.)
+                       for t in range(E-260*Q,E,Q) if t!=missing_quarter))
+db.record(alt,M,tuple(ClosedBar(t,t+M,90.,91.,89.,90.,10.,900.) for t in range(start,E,M)))
+market=dict(id=alt,symbol=altpair,active=True,swap=True,linear=True,settle='USDT',quote='USDT')
+altfact=N(symbol=alt,pair=altpair,expires_ns=50_000_000)
+latest=[]
+def backup(params):
+    latest.append((params['symbol'],params['interval'],params['startTime'],params['limit']))
+    return [[missing_quarter,'90','91','89','90','150',missing_quarter+Q-1,'13500',1,'0','0','0']]
+altbot=N(exchange=N(markets={altpair:market},_api=N(fapiPublicGetKlines=backup)),
+         observed_ranked=lambda row:row is altfact,feed=N(latest_owner_observation=(altfact,)),
+         _c11_owned_data_lane=N(covers_native_public=lambda *_:False,covers_native_interval=lambda *_:False))
+native=NativeCandles(db)
+with patch('native_candles.time.time_ns',return_value=clock*1_000_000), \
+     patch('native_candles.time.monotonic_ns',return_value=1_000):
+    native.update_nw(altbot,altpair,alt,E)
+    native.update_nw(altbot,altpair,alt,E)
+assert latest==[(alt,'15m',missing_quarter,1)], 'C11_MIXED_15M_BACKUP_OVEREAGER'
+assert not db.range(alt,M,missing_quarter,missing_quarter+Q,clock), 'C11_MIXED_BACKUP_CREATED_FAKE_1M'
+assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock)
 receive(hole,hole+M,'c'*32)
 seal=lane.typed_terminal_receipt(scope,clock)
 assert seal is not None and tuple(r[0] for r in seal.raw)==tuple(range(start,E,M)), 'C11_EXACT_TERMINAL_CONSTITUENTS_DID_NOT_COMPOSE'
