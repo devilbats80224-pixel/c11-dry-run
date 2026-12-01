@@ -76,7 +76,7 @@ class SharedHistoryForwarder:
         self.peer=Peer() if start is None else None
         self.start=start or self.peer.start
         self.future=None;self.sock=None;self.closed=False
-        self.waiting={};self.tx=deque();self.rx=b''
+        self.waiting={};self.physical={};self.tx=deque();self.rx=b''
         self.trace=trace
         self.trace_window=None
         self.trace_seen=set()
@@ -142,14 +142,27 @@ class SharedHistoryForwarder:
         return True
     def finish(self,tag,payload,*,cancel=False):
         lane,job,token,_,_=self.waiting.pop(tag)
+        self.physical.pop(tag,None)
         self.budget.release_if_never_sent(token)
         lane.tag=None;lane.result=(job,payload)
         if cancel and (self.sock is not None or self.future is not None):
             self.tx.append((frame({'cancel':tag},256),None))
     def inbound(self,x):
-        tag=x.get('ready',x.get('tag'))
+        tag=x.get('wire_started',x.get('ready',x.get('tag')))
         if type(tag) is not str or tag not in self.waiting:return
         lane,job,token,delivery_until,sent=self.waiting[tag]
+        if set(x)=={'wire_started','wire_ms','headers_ms'}:
+            from typed_terminal_receipt import terminal,terminal_fragment
+            started,arrived=x['wire_ms'],x['headers_ms']
+            if ((terminal(job) or terminal_fragment(job)) and tag not in self.physical
+                    and type(sent) is type(started) is type(arrived) is int
+                    and sent<=started<=arrived<=min(self.wall(),sent+MAX_RESPONSE_MS)
+                    and monotonic()<delivery_until and job.valid(arrived)
+                    and self.budget.already_sent(token) is True
+                    and owner_may_receive(lane,job,sent)):
+                self.physical[tag]=(job,sent,min(job.expires,sent+MAX_RESPONSE_MS))
+                self.audit(job,'PHYSICAL_200_HEADERS',grant_ms=sent,wire_ms=started,response_ms=arrived)
+            return
         base={'tag','status','used','rows','received'}
         valid_keys=set(x) in (base,base|{'wire_ms'}) and sent is not None
         status=x.get('status')

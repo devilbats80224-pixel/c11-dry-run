@@ -308,10 +308,16 @@ class UnifiedScheduler:
             q=query_for(task)
             key=(scope.symbol,{'1m':60000,'5m':300000,'15m':900000}[task.tf],
                  int(q['startTime']),scope.end,int(q['limit']))
-            if (task.tf=='1m' and scope in self.warm.selected
-                    and self.warm.typed_submission_can_wait(scope)):
-                self._transition(scope,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
-                continue  # no retirement: if readiness changes, original remains eligible
+            if task.tf=='1m' and scope in self.warm.selected:
+                primary=getattr(self.isolated_history,'primary_admission',None)
+                resume=getattr(primary,'resume_deferred_native',None)
+                if callable(resume):
+                    resume(scope)
+                if self.warm.typed_submission_can_wait(scope):
+                    self._transition(scope,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
+                    continue  # verified input is ready; no extra wire
+                if self.warm.defer_original_for_physical_terminal(scope):
+                    continue  # genuine HTTP header receipt, bounded by existing clocks
             if key in self.covers or reqid in self.retired:
                 self.pending_roster.retire(reqid)
                 continue
