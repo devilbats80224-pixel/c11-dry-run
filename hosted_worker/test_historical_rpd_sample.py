@@ -52,3 +52,43 @@ expect(store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?', (sy
        ==(checkpoint.pack(),), 'RPD_NO_CHECKPOINT_REWIND', 'unchanged newest checkpoint',
        'checkpoint differs')
 print('C11_HISTORICAL_RPD_SAMPLE_PASS exact_causal_nw5_and_warmup')
+
+# Production #125 inherited the seven-column legacy shape with a NOT NULL
+# known flag and one row per symbol/end. The first resumed long-range page
+# committed its bars, then the checkpoint update threw before pages 2 and 3.
+legacy = CausalBars(':memory:')
+legacy.db.executescript('''
+    DROP TABLE rpd_closed_sample;
+    CREATE TABLE rpd_closed_sample (
+      symbol TEXT NOT NULL, origin INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+      observed_ms INTEGER NOT NULL, known INTEGER NOT NULL, active INTEGER NOT NULL,
+      score REAL, PRIMARY KEY(symbol,end_ms)
+    );
+''')
+legacy.set_segment(SegmentStart(symbol, first, first))
+legacy.record(symbol, FIVE, [
+    ClosedBar(t, t+FIVE+250, 100, 104, 99, 101, 50, 5050)
+    for t in range(first, late, FIVE)
+])
+with legacy.db:
+    legacy.db.executemany('INSERT INTO rpd_closed_sample VALUES (?,?,?,?,?,?,?)', [
+        (symbol, first, old-FIVE, old-FIVE+250, 0, 0, None),
+        (symbol, first, old, visible+50, 1, 0, 0.25),
+    ])
+previous = tuple(legacy.db.execute('SELECT * FROM rpd_closed_sample ORDER BY end_ms'))
+try:
+    fresh_first = legacy.rpd_progress(symbol, old, visible).closed()
+    legacy.rpd_progress(symbol, late, late+250)
+except Exception as failure:
+    raise AssertionError('RPD_LEGACY_SCHEMA_FIRST_PAGE_ADVANCE expected=successful_checkpoint; '
+                         f'actual={type(failure).__name__}') from failure
+expect(legacy.rpd_sample(symbol, old-FIVE, late+250) is None,
+       'RPD_LEGACY_UNKNOWN_STAYS_UNKNOWN', None, legacy.rpd_sample(symbol, old-FIVE, late+250))
+expect(legacy.rpd_sample(symbol, old, visible)==fresh_first,
+       'RPD_LEGACY_LATER_SAMPLE_NOT_VISIBLE_EARLIER', fresh_first, legacy.rpd_sample(symbol, old, visible))
+later = legacy.rpd_sample(symbol, old, visible+50)
+expect(later is not None and later.known and later.last_long_score==0.25,
+       'RPD_LEGACY_NEWEST_EXACT_VISIBLE_SAMPLE', 'original known row', later)
+expect(tuple(legacy.db.execute('SELECT * FROM rpd_closed_sample ORDER BY end_ms'))==previous,
+       'RPD_LEGACY_EXISTING_ROWS_UNCHANGED', 'original rows', 'row mutation')
+print('C11_LEGACY_RPD_FIRST_PAGE_ADVANCE_PASS')
