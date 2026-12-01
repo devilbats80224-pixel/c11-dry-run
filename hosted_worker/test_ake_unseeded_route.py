@@ -312,7 +312,7 @@ def execute_discovered_buy(store, offer, now):
             if integration:
                 from nov01_ake_q_wallet import after_ake_exit
                 after_ake_exit(bot,store,trade_id)
-                from native_wallet_entry_evidence import export_entries
+                from native_wallet_entry_evidence import export_entries, export_closes
                 Trade.session.remove()
                 entries = export_entries(journal, Trade.get_trades().all())
                 assert len(entries["events"]) == 6, "C11_NATIVE_ENTRY_EXPORT_COUNT"
@@ -331,6 +331,24 @@ def execute_discovered_buy(store, offer, now):
                 assert export_entries(journal, Trade.get_trades().all()) == entries
                 import json
                 print("C11_NATIVE_WALLET_ENTRY_EVIDENCE", json.dumps(entries, sort_keys=True), flush=True)
+                exits = export_closes(journal, Trade.get_trades().all())
+                assert len(exits["events"]) == 5 and not exits["not_projected"], exits
+                assert sum(row["reason"] == "stop_loss" for row in exits["events"]) == 1, exits
+                with journal.db:
+                    journal.db.execute("SAVEPOINT c11_close_export_negative")
+                    journal.db.execute("UPDATE c11_slot_claim SET close_reason='WRONG' WHERE close_ms IS NOT NULL")
+                    try:
+                        export_closes(journal, Trade.get_trades().all())
+                    except ValueError as exc:
+                        assert exc.args[0] == "C11_NATIVE_EXIT_SLOT_NOT_RECONCILED", exc
+                    else:
+                        raise AssertionError("C11_NATIVE_EXIT_EXPORT_ACCEPTED_CORRUPT_CLOSE")
+                    finally:
+                        journal.db.execute("ROLLBACK TO c11_close_export_negative")
+                        journal.db.execute("RELEASE c11_close_export_negative")
+                assert export_closes(journal, Trade.get_trades().all()) == exits
+                print("C11_NATIVE_WALLET_EXIT_EVIDENCE", json.dumps(exits, sort_keys=True), flush=True)
+
 
 
         finally:
