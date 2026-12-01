@@ -33,3 +33,11 @@ Candidate input day ranges use the same half-open Taipei interval as the
 continuous input shards: opening midnight included, terminal NAV mark excluded
 from entry scope. The before-fix test failed with `C11_VECTORBT_SCOPE_IDENTITY`
 for the first genuine clock and now also rejects terminal marks as new offers.
+
+Added the hosted shell entrypoint with a read-only archive, launcher and
+candidate input, a new result directory, no network, exact image identity
+and sanitized first-failure diagnostics. Selected the same tested per-window
+runtime limits as the original hosted control (October 2304 MiB, November
+840 MiB). The existing Worker build check verifies syntax and runs the
+packet and boundary regressions; complete independent inputs are still
+required before the standalone portfolio job can run.
