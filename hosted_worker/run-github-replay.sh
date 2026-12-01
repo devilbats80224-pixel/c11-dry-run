@@ -219,7 +219,8 @@ data=runpy.run_path("/archived-opening.py")["run"](
     Path("/nov-opening.json"), E=1793462400000,
     expected_symbols=tuple("AIOTUSDT COWUSDT ESPORTSUSDT GWEIUSDT HANAUSDT HOTUSDT HYPERUSDT LSKUSDT REDUSDT RSRUSDT RUNEUSDT SLPUSDT SWARMSUSDT TURTLEUSDT UAIUSDT WETUSDT".split()),
     pin="d47a23c014cd5ec77b8b5204c5831ee482a8f080cf65ea87d3ca8bc305af6d62",
-    schema="c11-nov-open-primary-input-v1")
+    schema="c11-nov-open-primary-input-v1",
+    input_source="MODELED_BINANCE_USD_OI_NO_OPENMARKET_PUBLICATION")
 assert len(data["rows"])==16 and data["routes"]==("c11_primary",) and data["complete_month"] is False
 print("C11_NOV_OPENING_PACKAGED",json.dumps(data,ensure_ascii=False,sort_keys=True),flush=True)
 ' >"$out/nov-opening.log" 2>&1; then

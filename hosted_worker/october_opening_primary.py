@@ -116,7 +116,8 @@ def callback(symbol, case, prime, *, E=E):
 
 
 def run(path, *, E=E, expected_symbols=EXPECTED_IDENTITY, pin=OPEN_TAPE_SHA,
-        schema='c11-oct-open-primary-input-v1'):
+        schema='c11-oct-open-primary-input-v1',
+        input_source='MODELED_BINANCE_USD_OI_NOT_HISTORICAL_OPENMARKET'):
     need(Path(inspect.getfile(C11NativePaperCandidate)) ==
          Path('/opt/c11_worker/strategy/C11NativePaperCandidate.py'),
          'STRATEGY_IS_NOT_CANDIDATE_PACKAGE')
@@ -127,7 +128,7 @@ def run(path, *, E=E, expected_symbols=EXPECTED_IDENTITY, pin=OPEN_TAPE_SHA,
     archive = json.loads(raw)
     need(archive['close_ms'] == E and archive['schema'] == schema
          and tuple(sorted(archive['cases'])) == expected_symbols
-         and archive['source'] == SOURCE, 'INPUT_KEYS')
+         and archive['source'] == input_source, 'INPUT_KEYS')
     out = []
     for symbol, case in sorted(archive['cases'].items()):
         if case['readiness'] != 'ROLLING_HISTORY_PRESENT_NOT_LIVE_RPD_CHECKPOINT':
