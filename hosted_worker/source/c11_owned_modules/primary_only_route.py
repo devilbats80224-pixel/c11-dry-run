@@ -56,7 +56,11 @@ class PrimaryMinuteJob:
             and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
         page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
-        return page|{'bootstrap':True} if self.exact_partial else page
+        if not self.exact_partial:
+            return page
+        if self.end-Q<=self.start and self.stop-self.start<Q:
+            return page|{'bootstrap':True,'terminal_subset':True}
+        return page|{'bootstrap':True}
 
 
 def sweep_missing_minute_ranges(start,stop,persisted,occupied):

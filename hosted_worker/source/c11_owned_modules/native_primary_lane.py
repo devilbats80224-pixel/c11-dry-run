@@ -469,7 +469,13 @@ class NativePrimaryLane:
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
             return
         try:
-            ar=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=j.exact_partial)
+            if terminal_fragment(j):
+                if type(data) is not TerminalFragmentReceipt or not data.matches(j,s,o.run.wall()):
+                    self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
+                    return
+                ar=data.raw
+            else:
+                ar=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=j.exact_partial)
             def bar(r):return ClosedBar(r[0],received,*(float(r[u]) for u in (1,2,3,4,5,7)))
             if retain_raw_only:
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)

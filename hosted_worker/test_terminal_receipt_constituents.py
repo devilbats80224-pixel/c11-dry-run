@@ -42,7 +42,7 @@ meter=SharedNativeBudget(owner.run.wall)
 meter.set_scope(scope.generation,E)
 wire=SharedHistoryForwarder(meter,owner.run.wall,start=lambda:None)
 wire.pump=lambda:None
-def receive(a,b,token):
+def receive(a,b,token,returned=None):
     global clock
     later=clock
     clock=E+8000
@@ -57,14 +57,15 @@ def receive(a,b,token):
     wire.waiting[token]=[socket,job,hold,monotonic()+2,clock]
     clock=later
     lane.pending.pending[(sym,a,b)]=(job,witness,socket)
-    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in range(a,b,M)]
+    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in (range(a,b,M) if returned is None else returned)]
     wire.inbound(dict(tag=token,status=200,used=3,rows=rows,wire_ms=E+8010,received=E+8100))
     lane.pending.drain(lane.complete)
-receive(start,hole,'a'*32)
+remainder=[hole-M,hole]
+receive(start,hole,'a'*32,tuple(range(start,hole-M,M)))  # valid short response
 receive(hole+M,E,'b'*32)
-assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock)
-receive(hole,hole+M,'f'*32)
-assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock), 'C11_UNCHARGED_FRAGMENT_MINTED_CUSTODY'
+assert request_times()==remainder and not lane.typed_terminal_receipt(scope,clock)
+receive(remainder[0],hole+M,'f'*32)
+assert request_times()==remainder and not lane.typed_terminal_receipt(scope,clock), 'C11_UNCHARGED_FRAGMENT_MINTED_CUSTODY'
 # Same owner clock and SQLite: an independent second symbol needs one
 # direct 15m while this original 1m proof still has an unfilled constituent.
 from unittest.mock import patch
@@ -91,8 +92,8 @@ with patch('native_candles.time.time_ns',return_value=clock*1_000_000), \
     native.update_nw(altbot,altpair,alt,E)
 assert latest==[(alt,'15m',missing_quarter,1)], 'C11_MIXED_15M_BACKUP_OVEREAGER'
 assert not db.range(alt,M,missing_quarter,missing_quarter+Q,clock), 'C11_MIXED_BACKUP_CREATED_FAKE_1M'
-assert request_times()==[hole] and not lane.typed_terminal_receipt(scope,clock)
-receive(hole,hole+M,'c'*32)
+assert request_times()==remainder and not lane.typed_terminal_receipt(scope,clock)
+receive(remainder[0],hole+M,'c'*32)
 seal=lane.typed_terminal_receipt(scope,clock)
 assert seal is not None and tuple(r[0] for r in seal.raw)==tuple(range(start,E,M)), 'C11_EXACT_TERMINAL_CONSTITUENTS_DID_NOT_COMPOSE'
 assert not lane.typed_terminal_receipt(N(**(vars(scope)|{'generation':11})),clock)
