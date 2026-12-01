@@ -252,6 +252,37 @@ with open(sys.argv[-1]) as src:
     fi
     cat "$out/oct-route.log"
     grep -Fx 'C11_OCT_ROUTE_BASELINE_REQUIRED_STRUCTURAL_COVERAGE_PASS' "$out/oct-route.log"
+    if ! (
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-retained-prefix-v1.json.gz" \
+            a31c3c803a98a81d7442b9671a703bad12fe78d5871193b3bd24151d6e72e168 "$out/oct-retained-prefix.json.gz" &&
+        chmod 0444 "$out/oct-retained-prefix.json.gz" &&
+        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+          --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+          --mount "type=bind,src=$d/test_october_retained_prefix.py,dst=/oct-retained-test.py,readonly" \
+          --mount "type=bind,src=$out/oct-retained-prefix.json.gz,dst=/oct-retained.json.gz,readonly" \
+          --mount "type=bind,src=$out/oct-contiguous.json.gz,dst=/oct-carry.json.gz,readonly" \
+          --entrypoint python "$image" -B -c '
+import runpy,sys
+from inspect import getfile
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports"]
+t=runpy.run_path("/oct-retained-test.py")
+for name, root in (("CausalBars","/opt/c11_worker"),("ColdPrefixAdmission","/opt/c11_owned_modules"),("retained_minute_prefix","/opt/c11_owned_modules")):
+    assert Path(getfile(t[name])).is_relative_to(root), ("C11_OCT_RETAINED_WRONG_PACKAGE",name)
+t["main"]("/oct-retained.json.gz","/oct-carry.json.gz")
+' &&
+        grep -Fqx 'C11_OCT_RETAINED_DIAGNOSTIC markets=14 exact_seed_1m_per_market=6015 known_five_rpd_window=1344 known_five_rpd_including_prewindow=2841 last_required=1790812500000 stop_exclusive=1790812800000 basis=closed_archive_only' "$out/oct-retained.log"
+    ) >>"$out/oct-retained.log" 2>&1; then
+        cat "$out/oct-retained.log"
+        first="$(grep -E 'AssertionError|Error:|C11_FIXTURE_' "$out/oct-retained.log" | head -1)"
+        printf '%s\n' '### October retained-state candidate regression' \
+          '- Failed step: verified history import and exact packaged retained-state installation.' \
+          '- Expected: fourteen 6,015-minute seeds, 1,344 consecutive RPD state observations, last 07:55 Taipei.' \
+          "- Actual / first confirmed failure: ${first:-expected aggregate receipt absent; inspect the packaged step output}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/oct-retained.log"
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-opening-public-tape.json.gz" \
         f721dcb691ebf22d80dcd80e661bdcf97054af1c7e7f0de555a462301b4f4031 "$out/nov-opening.json.gz"
     gzip -dc "$out/nov-opening.json.gz" >"$out/nov-opening.json"
