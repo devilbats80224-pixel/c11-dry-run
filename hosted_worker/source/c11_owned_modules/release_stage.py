@@ -161,10 +161,13 @@ def activate():
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
     except Exception as exc:
-       from startup_status import code
+       from startup_status import code, runtime_fault
        # Only fixed, allowlisted labels. Never emit exception text, file
        # names, scope contents, hashes, or the one-use marker name.
-       status('PAPER_STARTUP_REFUSED_'+last_phase+'_'+code(exc))
+       reason=code(exc)
+       status('PAPER_STARTUP_REFUSED_'+last_phase+'_'+reason)
+       if last_phase=='NATIVE_WORKER_RUN' and reason=='OTHER_STARTUP_ERROR':
+           status('PAPER_RUNTIME_FAULT_'+runtime_fault(exc))
        status('PAPER_STARTUP_REFUSED_OR_STOPPED')
        return 2
     finally:close_sink()

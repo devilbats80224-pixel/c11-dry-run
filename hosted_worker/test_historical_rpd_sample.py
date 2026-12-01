@@ -58,7 +58,7 @@ print('C11_HISTORICAL_RPD_SAMPLE_PASS exact_causal_nw5_and_warmup')
 # committed its bars, then the checkpoint update threw before pages 2 and 3.
 legacy = CausalBars(':memory:')
 legacy.db.executescript('''
-    DROP TABLE rpd_closed_sample;
+    DROP TABLE IF EXISTS rpd_closed_sample;
     CREATE TABLE rpd_closed_sample (
       symbol TEXT NOT NULL, origin INTEGER NOT NULL, end_ms INTEGER NOT NULL,
       observed_ms INTEGER NOT NULL, known INTEGER NOT NULL, active INTEGER NOT NULL,
@@ -92,3 +92,26 @@ expect(later is not None and later.known and later.last_long_score==0.25,
 expect(tuple(legacy.db.execute('SELECT * FROM rpd_closed_sample ORDER BY end_ms'))==previous,
        'RPD_LEGACY_EXISTING_ROWS_UNCHANGED', 'original rows', 'row mutation')
 print('C11_LEGACY_RPD_FIRST_PAGE_ADVANCE_PASS')
+
+# Some already started #125 databases contain the six-column prior revision
+# without a known flag: those records represent only known states.
+compat = CausalBars(':memory:')
+compat.set_segment(SegmentStart(symbol, first, first))
+compat.db.executescript('''
+    CREATE TABLE rpd_closed_sample (
+      symbol TEXT NOT NULL, origin INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+      observed_ms INTEGER NOT NULL, active INTEGER NOT NULL, score REAL,
+      PRIMARY KEY(symbol,origin,end_ms,observed_ms)
+    );
+''')
+with compat.db:
+    compat.db.execute('INSERT INTO rpd_closed_sample VALUES (?,?,?,?,?,?)',
+                      (symbol, first, old, visible, 0, 0.25))
+expect(compat.rpd_sample(symbol, old, visible-1) is None,
+       'RPD_SIX_COLUMN_PRE_RECEIPT', None, compat.rpd_sample(symbol, old, visible-1))
+saved_six = compat.rpd_sample(symbol, old, visible)
+expect(saved_six is not None and saved_six.known and saved_six.last_long_score==0.25,
+       'RPD_SIX_COLUMN_KNOWN_COMPATIBLE', 'original known row', saved_six)
+expect(compat.rpd_sample(symbol, old+FIVE, late+250) is None,
+       'RPD_SIX_COLUMN_NEVER_SUBSTITUTES_ANOTHER_CLOSE', None, compat.rpd_sample(symbol, old+FIVE, late+250))
+print('C11_SIX_COLUMN_RPD_READ_COMPATIBILITY_PASS')

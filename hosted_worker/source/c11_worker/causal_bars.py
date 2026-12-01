@@ -64,7 +64,7 @@ class CausalBars:
                 symbol TEXT NOT NULL, origin INTEGER NOT NULL, clock INTEGER NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(symbol,origin,clock)
             );
-            CREATE TABLE IF NOT EXISTS rpd_closed_sample (
+            CREATE TABLE IF NOT EXISTS rpd_closed_sample_v2 (
                 symbol TEXT NOT NULL, origin INTEGER NOT NULL, end_ms INTEGER NOT NULL,
                 observed_ms INTEGER NOT NULL, active INTEGER NOT NULL, score REAL,
                 PRIMARY KEY(symbol,origin,end_ms,observed_ms)
@@ -614,16 +614,31 @@ class CausalBars:
         proof=self.segment(symbol)
         if proof is None or proof.proven_at_ms>as_of or end<=proof.open_ms:
             return None
-        # Keep pre-upgrade read-only copies usable. The newest checkpoint can
-        # stand for its own terminal clock, never for a missing older one.
-        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rpd_closed_sample'").fetchone():
+        # The incumbent seven-column table has a different primary key
+        # and an explicit known flag. Keep it immutable and read both
+        # generations for this exact close. The new table supports multiple
+        # observations without replacing older proofs.
+        bounds=(symbol,proof.open_ms,end,max(end,proof.proven_at_ms),as_of)
+        row=None
+        v2=self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rpd_closed_sample_v2'"
+        ).fetchone()
+        if v2:
             row=self.db.execute(
-                'SELECT observed_ms,active,score FROM rpd_closed_sample '
-                'WHERE symbol=? AND origin=? AND end_ms=? AND observed_ms<=? '
-                'ORDER BY observed_ms DESC LIMIT 1', (symbol,proof.open_ms,end,as_of),
+                'SELECT observed_ms,active,score FROM rpd_closed_sample_v2 '
+                'WHERE symbol=? AND origin=? AND end_ms=? AND observed_ms BETWEEN ? AND ? '
+                'ORDER BY observed_ms DESC LIMIT 1',bounds,
             ).fetchone()
-        else:
-            row=None
+        legacy=frozenset(r[1] for r in self.db.execute('PRAGMA table_info(rpd_closed_sample)'))
+        common={'symbol','origin','end_ms','observed_ms','active','score'}
+        if legacy in (common,common|{'known'}):
+            query=('SELECT observed_ms,active,score FROM rpd_closed_sample '
+                   'WHERE symbol=? AND origin=? AND end_ms=? AND observed_ms BETWEEN ? AND ? ')
+            if 'known' in legacy:
+                query+='AND known=1 '
+            saved=self.db.execute(query+'ORDER BY observed_ms DESC LIMIT 1',bounds).fetchone()
+            if saved and (row is None or saved[0]>row[0]):
+                row=saved
         current=self.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(symbol,)).fetchone()
         if current:
             state=RpdState.restore(current[0])
@@ -712,7 +727,9 @@ class CausalBars:
                 self.db.execute(
                     'INSERT INTO rpd_checkpoint VALUES (?,?) ON CONFLICT(symbol) '
                     'DO UPDATE SET payload=excluded.payload',(symbol,state.pack()))
-                self.db.executemany('INSERT OR IGNORE INTO rpd_closed_sample VALUES (?,?,?,?,?,?)',samples)
+                self.db.executemany(
+                    'INSERT OR IGNORE INTO rpd_closed_sample_v2 '
+                    '(symbol,origin,end_ms,observed_ms,active,score) VALUES (?,?,?,?,?,?)',samples)
             need(authority is None or authority() is True,'C11_RPD_PREP_AUTHORITY')
             return state
 
