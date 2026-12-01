@@ -1000,7 +1000,12 @@ def main(outer):
             assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
             observed.meta=None
             real_header=observed.note_authoritative_ip_header
-            observed.note_authoritative_ip_header=lambda at,_used,limit:real_header(at,limit,limit)
+            # The integrated meter distinguishes a genuine authenticated
+            # response from a starting header snapshot. Keep that evidence
+            # while modelling a full provider window in this offline fixture.
+            def saturated_header(at,_used,limit,*,own_receipt=False):
+                return real_header(at,limit,limit,own_receipt=own_receipt)
+            observed.note_authoritative_ip_header=saturated_header
             real_header(clock[0],2400,2400)
             baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
           if i==0:
