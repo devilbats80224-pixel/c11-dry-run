@@ -342,7 +342,7 @@ def apply_native_engine(path, opening, rate, bid, visible_qty, market_reads, now
     return bot, trade, entry_raw['id']
 
 
-def exercise(*, mode, native=None, continued=None):
+def exercise(*, mode, native=None, continued=None, historical_open_book=False):
     bars = CausalBars(':memory:')
     observer = ObserverStore(':memory:')
     journal = continued[0].entry_journal if continued else CampaignJournal(':memory:')
@@ -351,21 +351,22 @@ def exercise(*, mode, native=None, continued=None):
     called = []
     terminal_open = MINUTES[-1][1]
     assert terminal_open == .011242
+    assert not historical_open_book or continued
     def opening(args):
         market_reads.append(('opening', args))
         return [[TERMINAL, str(terminal_open), 0, 0, 0, 0, TERMINAL+MINUTE-1, 0, 1]]
 
     def rate(*args, **kwargs):
         market_reads.append(('rate', args, kwargs))
-        return terminal_open - .000001
+        return terminal_open if historical_open_book else terminal_open - .000001
 
     if continued:
         from runtime_facts import NativeEvidence
         bot, trade = continued
         # Use the fixture's declared Binance tick precision before comparison
         # with the persisted native price; this is exact, not a tolerance.
-        bid = round(terminal_open - .000001, 6)
-        assert bid == .011241
+        bid = terminal_open if historical_open_book else round(terminal_open - .000001, 6)
+        assert bid == (.011242 if historical_open_book else .011241)
         assert journal is bot.slots
         (buy,) = trade.orders
         ref = buy.order_id
@@ -519,6 +520,11 @@ if __name__=='__main__':
         exercise(mode=mode)
     print('C11_PACKAGED_AKE_APPROVED_FIRST_PROOF_TO_NATIVE_DISPATCH_RECEIPT')
     with TemporaryDirectory() as tmp:
+        # Match the frozen next-open clock/price only when simulated L2 uses
+        # that exact price. Preserve the separate deliberately inferior bid.
+        exercise(mode='complete',native=(tmp+'/ake-original-open.sqlite',.011242,QUANTITY*2))
         exercise(mode='complete',native=(tmp+'/ake-first.sqlite',.011241,QUANTITY*2))
+        print('C11_AKE_NATIVE_EXACT_OPEN_VS_ONE_TICK_BOOK_CONTROL', TERMINAL,
+              .011242, .011241, flush=True)
         exercise(mode='complete',native=(tmp+'/ake-thin.sqlite',.011210,1.))
     print('C11_PACKAGED_AKE_NATIVE_MARKET_SELL_CLOSE_PERSISTED_WITH_THIN_DEPTH_AND_SLIPPAGE')
