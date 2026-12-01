@@ -39,7 +39,7 @@ def need(ok, code, **kwargs):
         raise ValueError(json.dumps(dict(code='C11_OCT_OPEN_NATIVE_' + code, **kwargs), sort_keys=True))
 
 
-def exact_bars(records, width, expected_count):
+def exact_bars(records, width, expected_count, *, E=E):
     rows = tuple(ClosedBar(t, t + width, *rest) for t, *rest in records)
     need(len(rows) == expected_count and all(r.valid(width) for r in rows)
          and tuple(r.open_ms for r in rows) == tuple(range(E - width * expected_count, E, width)),
@@ -59,9 +59,9 @@ def callback(symbol, case, prime, *, E=E):
         need(pct.is_finite() and pct >= 20, 'MODELED_OI_VALUE', symbol=symbol)
     db = CausalBars(':memory:')
     try:
-        fives = exact_bars(case['five'][-prime:], FIVE, prime)
-        quarters = exact_bars(case['quarter'], QUARTER, 260)
-        minutes = exact_bars(case['minute'], MINUTE, 15)
+        fives = exact_bars(case['five'][-prime:], FIVE, prime, E=E)
+        quarters = exact_bars(case['quarter'], QUARTER, 260, E=E)
+        minutes = exact_bars(case['minute'], MINUTE, 15, E=E)
         db.record(symbol, FIVE, fives)
         db.record(symbol, QUARTER, quarters)
         db.record(symbol, MINUTE, minutes)
