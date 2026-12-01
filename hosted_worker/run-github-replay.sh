@@ -203,6 +203,55 @@ with open("/oct-contiguous-data.json") as src, open(sys.argv[-1]) as view:
         exit 2
     fi
     cat "$out/oct-contiguous.log"
+    if ! (
+        python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-8h-route-oi.json.gz" \
+            0fd4237b8545aaa157d3c5353b3adedf76594a819516d27ff74be0ae1fc09c61 "$out/oct-route-oi.json.gz" &&
+        gzip -dc "$out/oct-route-oi.json.gz" >"$out/oct-route-oi.json" &&
+        chmod 0444 "$out/oct-route-oi.json"
+    ) >"$out/oct-route-transport.log" 2>&1; then
+        cat "$out/oct-route-transport.log"
+        printf '%s\n' '### Required October modeled route evidence' \
+          '- Failed step: fetch and verify the public baseline OI fixture.' \
+          '- Expected: approved gzip bytes matching recorded digest.' \
+          '- Actual / first cause: asset download, hash verification, or decode failed; see transport log.' \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_routes.py,dst=/oct-routes/october_contiguous_routes.py,readonly" \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/oct-routes/october_contiguous_primary.py,readonly" \
+        --mount "type=bind,src=$out/oct-contiguous.json,dst=/oct-contiguous-data.json,readonly" \
+        --mount "type=bind,src=$out/oct-roster.json,dst=/oct-roster.json,readonly" \
+        --mount "type=bind,src=$out/oct-route-oi.json,dst=/oct-route-oi.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy","/oct-routes"]
+sys.argv=["/oct-routes/october_contiguous_routes.py","/oct-contiguous-data.json","/oct-roster.json","/oct-route-oi.json","/tmp/oct-route-trace.jsonl"]
+runpy.run_path(sys.argv[0],run_name="__main__")
+with open(sys.argv[-1]) as src:
+    status=json.loads(src.readline())
+    assert status["rows"]==status["actual_callbacks"]==2758, ("C11_OCT_ROUTE_SCOPE",status)
+    assert status["orders"]==status["original_publisher_receipts"]==0, ("C11_OCT_ROUTE_SCOPE_PROMOTION",status)
+    for route in ("c11_nw5","c11_supplement"):
+        tally={reason:n for name,reason,n in status["outcomes"] if name==route}
+        want={"PRIOR_NEGATIVE_OI_BOUNDARY_MISSING":1068,"NATIVE_LISTING_OR_RETAINED_RPD_LINEAGE_UNAVAILABLE":311}
+        assert tally==want, ("C11_OCT_BASELINE_ROUTE_BOUNDARIES",route,want,tally)
+    assert status["analytical_callbacks"]==311, ("C11_OCT_NW5_ANALYTICAL_KEY_COUNT",status)
+    print("C11_OCT_ROUTE_BASELINE_REQUIRED_STRUCTURAL_COVERAGE_PASS",flush=True)
+' >"$out/oct-route.log" 2>&1; then
+        cat "$out/oct-route.log"
+        actual="$(grep -E 'C11_OCT|Traceback' "$out/oct-route.log" | tail -1)"
+        printf '%s\n' '### Required October modeled route evidence' \
+          '- Failed step: actual packaged NW5 and supplement historical evidence readers.' \
+          '- Case: baseline frozen 00:00–08:00; both routes across all 1,379 modeled keys.' \
+          '- Expected: 2,758 reader attempts, zero publisher receipts/orders, exact unavailable source counts, separate NW5 analytical core.' \
+          "- Actual / first confirmed error: ${actual:-see first failure in packaged route log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    cat "$out/oct-route.log"
+    grep -Fx 'C11_OCT_ROUTE_BASELINE_REQUIRED_STRUCTURAL_COVERAGE_PASS' "$out/oct-route.log"
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-opening-public-tape.json.gz" \
         f721dcb691ebf22d80dcd80e661bdcf97054af1c7e7f0de555a462301b4f4031 "$out/nov-opening.json.gz"
     gzip -dc "$out/nov-opening.json.gz" >"$out/nov-opening.json"
