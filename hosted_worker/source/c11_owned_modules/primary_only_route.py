@@ -37,19 +37,36 @@ class PrimaryMinuteJob:
     start:int
     stop:int
     ticket:str
+    exact_partial:bool=False
+    @property
+    def bootstrap(self):return self.exact_partial
     @property
     def n(self):return (self.stop-self.start)//M
     @property
     def weight(self):return 2 if self.n>=100 else 1
     def valid(self,now):
         return (type(now) is int and self.end<=now<self.expires<=self.end+M
-            and self.end%Q==self.start%Q==self.stop%Q==0
+            and self.end%Q==0 and type(self.exact_partial) is bool
+            and ((self.start%M==self.stop%M==0
+                  and (self.stop<=self.end-Q or self.end-Q<=self.start))
+                 if self.exact_partial else self.start%Q==self.stop%Q==0)
             and self.end-NW_WARM*Q<=self.start<self.stop<=self.end
             and self.stop-self.start<=PAGE and self.generation>0
             and type(self.symbol) is str and self.symbol.endswith('USDT')
             and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
-        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+        page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
+        if not self.exact_partial:
+            return page
+        if self.end-Q<=self.start and self.stop-self.start<Q:
+            return page|{'bootstrap':True,'terminal_subset':True}
+        return page|{'bootstrap':True}
+
+
+def terminal_fragment(job):
+    return (type(job) is PrimaryMinuteJob and job.exact_partial is True
+            and job.end-Q<=job.start<job.stop<=job.end
+            and job.stop-job.start<Q)
 
 
 def sweep_missing_minute_ranges(start,stop,persisted,occupied):
@@ -104,4 +121,4 @@ class SweepMinuteJob:
                 and type(self.symbol) is str and self.symbol.endswith('USDT')
                 and type(self.ticket) is str and bool(re.fullmatch('[0-9a-f]{32}',self.ticket)))
     def child(self):
-        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True)
+        return dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M,bootstrap=True,sweep_subset=True)

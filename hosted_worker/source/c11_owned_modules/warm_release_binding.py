@@ -295,7 +295,15 @@ class WarmReleaseBinding:
                 or not sc.plan.can_rebind_provisional(first,s,sc.wall())):
             return False
         active=sc.plan.accepted_candidate(s)
-        start=sc.plan.checkpoint_cursor(sc.worker.freqtrade,active,s.end) if active is not None else None
+        bot=sc.worker.freqtrade
+        start=sc.plan.checkpoint_cursor(bot,active,s.end) if active is not None else None
+        if start==s.end and callable(getattr(sc.plan,'recover_terminal_anchor',None)):
+            # Feature warmup advanced the original cursor to this close.
+            # The reviewed preterminal checkpoint is an exact same-lineage
+            # readback; reuse it to read archived data, never to open a wire.
+            anchor=sc.plan.recover_terminal_anchor(bot,active,s.end)
+            if anchor==s.end-QUARTER:
+                start=anchor
         if type(start) is not int or not self.eligible(s,start):
             return False
         self.data_scope=s
@@ -328,7 +336,7 @@ class WarmReleaseBinding:
 
     def _typed_candidate_batches(self,first,s):
         from native_minute_projection import project
-        from typed_terminal_receipt import TypedTerminalReceipt
+        from typed_terminal_receipt import TerminalConstituentReceipt,TypedTerminalReceipt
         sc=self.sc
         bot=sc.worker.freqtrade
         now=sc.wall()
@@ -344,7 +352,7 @@ class WarmReleaseBinding:
                 or sc.plan.accepted_candidate(s) is None):
             return None
         row=sc.typed_warm_terminal(s,now)
-        if type(row) is not TypedTerminalReceipt:
+        if type(row) not in (TerminalConstituentReceipt,TypedTerminalReceipt):
             return None
         prefix=self.prefix[s]
         if type(prefix) is not tuple:
@@ -402,9 +410,12 @@ class WarmReleaseBinding:
         # Across a roster change, the fresh observed rank, selected native
         # scope, and witnessed terminal data must all be from the new rank.
         source=first if fresh_source is None else fresh_source
+        within=getattr(getattr(sc,'plan',None),'strict_scope_within',None)
         if ((first.pair,first.symbol,first.end)!=(s.pair,s.symbol,s.end)
              or (source.pair,source.symbol,source.generation,source.end)!=(s.pair,s.symbol,s.generation,s.end)
-             or s.expires>source.expires or (pair,end) in self.claimed
+             or (s.expires>source.expires and not
+                 (callable(within) and within(s,source.expires,sc.wall())))
+             or (pair,end) in self.claimed
              or (fresh_source is not None and
                  not (sc.plan.can_rebind_provisional(first,source,sc.wall())
                       if callable(getattr(sc.plan,'can_rebind_provisional',None))

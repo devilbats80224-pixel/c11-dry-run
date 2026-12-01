@@ -7,7 +7,7 @@ from collections import deque
 from threading import get_ident
 from sqlite3 import OperationalError, SQLITE_BUSY, SQLITE_LOCKED
 from bridge_protocol import Refused
-from capture import sanitize
+from capture import sanitize,sanitize_sweep_subset
 from causal_bars import ClosedBar,FIVE,QUARTER,MINUTE
 from closed_minute_basis import missing_projection_quarters, project_closed_minutes
 from rpd_checkpoint import RpdState,WARM
@@ -22,7 +22,8 @@ class NativePrimaryLane:
     def __init__(self,owner,make_forwarder):
         self.owner=owner
         self.thread=get_ident()
-        self.pending=PendingHistoryPages(make_forwarder,self.authority,parallel_ranges=True,audit=self.audit)
+        self.pending=PendingHistoryPages(make_forwarder,self.authority,parallel_ranges=True,audit=self.audit,
+                                         receipt_authority=self.receipt_authority)
         self.recorded={}
         self.terminal_five={}
         self.vetoed=set()
@@ -31,6 +32,7 @@ class NativePrimaryLane:
         self.sweep_marker=None
         self.sweep_hints={}
         self._typed_evidence={}
+        self._terminal_constituents={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -58,22 +60,40 @@ class NativePrimaryLane:
     def phase(self):
         return self.phase_hold() is None
 
-    def current(self,f,s,now):
+    def original_wire_pending(self,s):
+        return any((job.symbol,job.end)==(s.symbol,s.end)
+                   for job,_,_ in self.owner.run.queue.inflight.values())
+
+    def scope_current(self,f,s,now):
         o=self.owner
-        # A data-only page shares actual native quota with original wire.
-        # Another symbol's outstanding request is not a protection signal.
-        # Never issue an overlapping request for the same close and symbol.
         return (self.phase() and s.end<=now<s.expires
-                and not any((job.symbol,job.end)==(s.symbol,s.end)
-                            for job,_,_ in o.run.queue.inflight.values())
-                and o.tap.current(f) and o.run.plan.current(s,now)
-                and (s.generation,s.end,s.pair) not in o.run.plan.last)
+                and o.tap.current(f) and o.run.plan.current(s,now))
+
+    def current(self,f,s,now):
+        # No new overlapping GO. An already granted terminal page has a
+        # separate, data-only receipt path, under the same current authority.
+        return (self.scope_current(f,s,now) and not self.original_wire_pending(s)
+                and (s.generation,s.end,s.pair) not in self.owner.run.plan.last)
+
+    def receipt_authority(self,j,witness,grant):
+        from typed_terminal_receipt import terminal,terminal_fragment
+        if get_ident()!=self.thread or not (terminal(j) or terminal_fragment(j)):
+            return False
+        f,s=witness.fact,witness.scope
+        now=self.owner.run.wall()
+        return (type(grant) is int and j.end<=grant<=now and j.valid(grant) and j.valid(now)
+                and (j.symbol,j.generation,j.end,j.expires)==(s.symbol,s.generation,s.end,s.expires)
+                and (f.symbol,f.generation,f.boundary)==(s.symbol,s.generation,s.end)
+                and self.scope_current(f,s,now))
 
     def typed_terminal_receipt(self,scope,now):
         if get_ident()!=self.thread:return None
         proof=self._typed_evidence.get(scope.symbol)
         if proof is None:
             return None
+        from typed_terminal_receipt import TerminalConstituentReceipt
+        if type(proof) is TerminalConstituentReceipt:
+            return proof if proof.matches_scope(scope,now) else None
         if now>=proof.job.expires or (scope.end,scope.generation)>(proof.job.end,proof.job.generation):
             # Do not preserve an expired in-memory route claim. Durable raw
             # data remains ordinary data and grants no new-scope ownership.
@@ -101,6 +121,7 @@ class NativePrimaryLane:
             return
         if end!=self.marker:
             self._typed_evidence.clear()
+            self._terminal_constituents.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()
@@ -152,10 +173,9 @@ class NativePrimaryLane:
                     # The raw bootstrap owns earlier minutes; a native
                     # terminal request still owns only the last quarter.
                     missing={t for t in missing if t>=end-QUARTER}
-                for start,stop in (*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol)):
-                    missing.difference_update(range(start,stop,QUARTER))
+                busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol))
                 if not missing:continue
-                pages=iter(all_missing_pages(end,missing))
+                pages=self.exact_primary_pages(f.symbol,end,now,missing,busy)
                 # A settled no-signal is not proof of stored 1m coverage.
                 # Restore missing raw minutes without reopening that verdict.
                 # Give decision-bearing candidates the whole tick first.
@@ -181,7 +201,8 @@ class NativePrimaryLane:
                 self.gate('NO_PID_HEADROOM',f.fact)
                 continue
             s=f.scope
-            j=PrimaryMinuteJob(f.symbol,f.fact.generation,end,s.expires,*req,token_hex(16))
+            start,stop,partial=req
+            j=PrimaryMinuteJob(f.symbol,f.fact.generation,end,s.expires,start,stop,token_hex(16),partial)
             self.audit(j,'PAGE_PLANNED')
             if self.pending.offer(j,f):
                 self.last=f.symbol
@@ -286,7 +307,7 @@ class NativePrimaryLane:
             self.audit(j,'PERSIST_REJECTED','SWEEP_INVALID_RECEIPT_CLOCK')
             return
         try:
-            rows=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=True)
+            rows=sanitize_sweep_subset(raw,j.start,j.stop,sent)
             bars=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7)))
                        for r in rows)
             # Concurrent owner paths may have filled some rows meanwhile.
@@ -300,6 +321,38 @@ class NativePrimaryLane:
                 self.audit(j,'SWEEP_MINUTES_PERSISTED',response_ms=received)
         except (Refused,ValueError,TypeError):
             self.audit(j,'PERSIST_REJECTED','SWEEP_NATIVE_BATCH_REFUSED',response_ms=received)
+
+    def exact_primary_pages(self,symbol,end,now,missing,busy):
+        # The last quarter retains its original independently typed proof.
+        terminal=end-QUARTER
+        for left,right in all_missing_pages(end,missing-{terminal}):
+            present=tuple(r[0] for r in self.owner.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,left,right,now)))
+            for a,b in sweep_missing_minute_ranges(left,right,present,busy):
+                yield a,b,(a%QUARTER!=0 or b%QUARTER!=0)
+        if terminal in missing:
+            present=tuple(r[0] for r in self.owner.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,terminal,end,now)))
+            for a,b in sweep_missing_minute_ranges(terminal,end,present,busy):
+                yield a,b,(a,b)!=(terminal,end)
+
+    def partial_history_aggregates(self,symbol,new,now,width):
+        # Join the incoming gaps to exactly those already-admitted rows. A
+        # non-contiguous missing block cannot mint a premature wider candle.
+        store=self.owner.store
+        arrived={bar.open_ms:bar for bar in new}
+        def read(sym,width,start,stop,at):
+            rows=[]
+            for minute in range(start,stop,MINUTE):
+                hit=arrived.get(minute)
+                rows.extend((hit,) if hit is not None else store.range(sym,width,minute,minute+MINUTE,at))
+            return tuple(rows)
+        view=SimpleNamespace(range=read)
+        fields={bar.open_ms//width*width for bar in new}
+        return tuple(bar for t in sorted(fields) if not store.range(symbol,width,t,t+width,now)
+                     for bar in project_closed_minutes(view,symbol,width,t,t+width,now) or ())
 
     def missing_recent_rpd_minutes(self,f,s,now):
         # The 15m primary has already run. Reuse it and independently collect
@@ -394,21 +447,61 @@ class NativePrimaryLane:
             return self.complete_sweep_history(j,witness,data)
         o=self.owner; f,s=witness.fact,witness.scope
         due=lambda:self.authority(j,witness)
+        sent,received,raw=data
+        retain_raw_only=not due() and self.receipt_authority(j,witness,sent)
+        from typed_terminal_receipt import TerminalFragmentReceipt,TypedTerminalReceipt,terminal_fragment
+        if retain_raw_only:
+            if type(data) not in (TypedTerminalReceipt,TerminalFragmentReceipt) or not data.matches(j,s,o.run.wall()):
+                self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
+                return
+            # The original job still owns its strategy handoff. Only write
+            # immutable admitted minute rows; never synthesize a terminal
+            # strategy proof, wider bars, or a second callback in this path.
+            due=lambda:self.receipt_authority(j,witness,sent)
         if not due():
             self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
-        from typed_terminal_receipt import TypedTerminalReceipt
         typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
         def retain_after_write():
             if typed and due():
                 self._typed_evidence[j.symbol]=data
-        sent,received,raw=data
         if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
             return
         try:
-            ar=sanitize(raw,'1m',j.stop,j.n,sent)
+            if terminal_fragment(j):
+                if type(data) is not TerminalFragmentReceipt or not data.matches(j,s,o.run.wall()):
+                    self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
+                    return
+                ar=data.raw
+            else:
+                ar=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=j.exact_partial)
             def bar(r):return ClosedBar(r[0],received,*(float(r[u]) for u in (1,2,3,4,5,7)))
+            if retain_raw_only:
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
+                self.audit(j,'PERSISTED',response_ms=received)
+                return
+            if terminal_fragment(j):
+                incoming=tuple(map(bar,ar))
+                quarters=(() if getattr(witness,'projection_only',False)
+                          else self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),QUARTER))
+                fives=(self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),FIVE)
+                       if getattr(witness,'rpd_refill',False) else ())
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,fives),(QUARTER,quarters)),due)
+                if due() and type(data) is TerminalFragmentReceipt and data.matches(j,s,o.run.wall()):
+                    from typed_terminal_receipt import compose_terminal
+                    key=(j.symbol,j.generation,j.end)
+                    for prior in tuple(self._terminal_constituents):
+                        if prior[0]==j.symbol and prior!=key:
+                            del self._terminal_constituents[prior]
+                    known=self._terminal_constituents.setdefault(key,{})
+                    if len(known)<QUARTER//MINUTE:
+                        known[j.ticket]=data
+                    proof=compose_terminal(tuple(known.values()),s,o.run.wall())
+                    if proof is not None:
+                        self._typed_evidence[j.symbol]=proof
+                self.audit(j,'PERSISTED',response_ms=received)
+                return
             if getattr(witness,'projection_only',False):
                 # Data only: enrich the 1m basis, never rewrite older wider
                 # bars or revise the already recorded original verdict.
@@ -417,10 +510,21 @@ class NativePrimaryLane:
                 retain_after_write()
                 return
             if getattr(witness,'rpd_refill',False):
-                five=tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5))
-                o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,five),(QUARTER,())),due)
+                incoming=tuple(map(bar,ar))
+                five=(self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),FIVE) if j.exact_partial
+                      else tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5)))
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
                 retain_after_write()
+                return
+            if j.exact_partial:
+                incoming=tuple(map(bar,ar))
+                quarters=self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),QUARTER)
+                o.store.record_owner_primary_batch(j.symbol,
+                    ((MINUTE,incoming),(FIVE,()),(QUARTER,quarters)),due)
+                self.audit(j,'PERSISTED',response_ms=received)
+                # The projected prefix is data only. The next original cycle
+                # verifies the whole independent terminal and strategy input.
                 return
             hist=[];terminal=[]
             for i in range(0,len(ar),15):

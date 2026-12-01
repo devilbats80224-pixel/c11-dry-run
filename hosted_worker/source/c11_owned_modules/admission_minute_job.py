@@ -22,12 +22,14 @@ class MinuteHistoryJob:
     start:int
     stop:int
     bootstrap:bool=False
+    exact_fragment:bool=False
     @property
     def n(self):return (self.stop-self.start)//M
     @property
     def weight(self):return 2 if self.n>=100 else 1
     def valid(self,now):
-        if (type(self.bootstrap) is not bool or type(now) is not int
+        if (type(self.bootstrap) is not bool or type(self.exact_fragment) is not bool
+                or (self.bootstrap and self.exact_fragment) or type(now) is not int
                 or any(type(x) is not int for x in (self.end,self.origin,self.start,self.stop,self.generation))
                 or not self.end<=now<self.end+Q
                 or self.end%Q or not 0<self.origin<=self.start<self.stop<=self.end-Q
@@ -38,11 +40,12 @@ class MinuteHistoryJob:
         if self.bootstrap:
             bounds=bootstrap_bounds(self.origin,self.end)
             return bounds is not None and bounds[0]<=self.start<self.stop<=bounds[1] and self.start%M==self.stop%M==0
-        return self.start%Q==self.stop%Q==0
+        grid=M if self.exact_fragment else Q
+        return self.start%grid==self.stop%grid==0
 
     def child(self):
         page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
-        return dict(page,bootstrap=True) if self.bootstrap else page
+        return dict(page,bootstrap=True) if (self.bootstrap or self.exact_fragment) else page
 
 def make_job(fact,verified_cursor,analysis_gaps,now,ticket):
     if not repairable_checkpoint(fact,verified_cursor):

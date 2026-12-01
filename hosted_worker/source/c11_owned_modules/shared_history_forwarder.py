@@ -45,8 +45,9 @@ def owner_may_receive(lane,job,granted):
     # data-only receipt authority. No effect on original strategy scopes.
     if granted is not None:
         from admission_minute_job import MinuteHistoryJob
+        from primary_only_route import PrimaryMinuteJob
         allowed=getattr(lane,'receipt_authority',None)
-        if type(job) is MinuteHistoryJob and callable(allowed) and allowed(job,granted) is True:
+        if type(job) in (MinuteHistoryJob,PrimaryMinuteJob) and callable(allowed) and allowed(job,granted) is True:
             return True
     return lane.authority(job)
 
@@ -187,20 +188,49 @@ class SharedHistoryForwarder:
             self.waiting[tag][3]=monotonic()+POLL
             self.tx.append((frame({'go':tag,'until':min(expires,now+950)},256),(job,now)))
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
+        from primary_only_route import SweepMinuteJob,terminal_fragment
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
         elif type(received) is not int or not sent<=received<=min(self.wall(),sent+MAX_RESPONSE_MS): reason='RECEIPT_TIME'
         elif getattr(job,'bootstrap',False) is True and (type(wire_ms) is not int or not sent<=wire_ms<=received):
             reason='BOOTSTRAP_WIRE_TIME'
+        elif type(job) is SweepMinuteJob:
+            # Exact subset is specific to the data-only historical sweep.
+            # Never create typed terminal evidence from this response.
+            rows=None
+            if (count is not None and 0<count<=job.n and job.valid(sent)
+                    and job.valid(wire_ms) and job.valid(received) and self.budget.already_sent(token)):
+                try:
+                    from capture import sanitize_sweep_subset
+                    rows=sanitize_sweep_subset(x['rows'],job.start,job.stop,wire_ms)
+                except (ValueError,TypeError,ArithmeticError):
+                    pass
+            if rows is not None:
+                self.audit(job,'REPLY_ACCEPTED',**evidence)
+                self.finish(tag,(sent,received,rows))
+                return
+            reason='SWEEP_INVALID_SUBSET'
+        elif terminal_fragment(job):
+            # Never treat an authenticated short fragment as a full 15m
+            # receipt. Preserve only its own returned, closed timestamps.
+            from typed_terminal_receipt import received_fragment
+            proof=received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent)
+            if proof is None:
+                self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)
+                self.finish(tag,None)
+                return
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
+            self.finish(tag,proof)
+            return
         elif count!=job.n: reason='ROW_COUNT'
         else:
-            self.audit(job,'REPLY_ACCEPTED',**evidence)
             from primary_only_route import PrimaryMinuteJob
             proof=None
             if type(job) is PrimaryMinuteJob:
                 from typed_terminal_receipt import received_terminal
                 proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
             self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
             return
         # A rejected result with a witnessed request may use independently
