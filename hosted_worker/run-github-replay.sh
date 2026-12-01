@@ -31,7 +31,7 @@ find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
-for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
+for helper in fixture_async_quarter_owner.py paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
     cp "$d/$helper" "$out/warm/$helper"
     chmod 0444 "$out/warm/$helper"
 done
@@ -827,6 +827,7 @@ reviewed_opg() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$d/fixtures/reviewed-opg-public,dst=/fixture,readonly" \
       --mount "type=bind,src=$d/reviewed_opg_acceptance.py,dst=/replay-opg.py,readonly" \
+      --mount "type=bind,src=$d/fixture_async_quarter_owner.py,dst=/fixture_async_quarter_owner.py,readonly" \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/original,readonly" \
       -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 \
       --entrypoint python "$image" -B /replay-opg.py >"$out/opg-replay.log" 2>&1 &&

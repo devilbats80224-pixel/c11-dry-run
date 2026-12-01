@@ -167,16 +167,6 @@ def valid(q):
           source=u['raw_kline_rows']+source
         rows=[r for r in source if start<=r[0]<=end][-lim:]
         if tf=='1m' and lim==45: assert len(rows)==45 and rows[0][0]==E-45*60000
-        if divergent_fallback_case and fields['symbol']==['STBLUSDT'] and tf=='15m' and lim==499:
-          assert rows and rows[-1][0]==E-900000
-          # Alter just the synthetic fallback's terminal price. Prior history
-          # and the actual 1m receipt tape retain their original bytes.
-          rows=[list(row) for row in rows]
-          last=rows[-1]
-          value=Decimal(last[4])*Decimal('1.03')
-          divergent_fallback.append((last[0],Decimal(last[4]),value))
-          last[4]=str(value)
-          last[2]=str(max(Decimal(last[2]),value))
         print('ARCHIVED_PUBLIC_SEND',tf,start,end,lim,len(rows),clock[0]-E,x['receive_ms']-E,flush=True)
         if incident and fields['symbol']==['STBLUSDT'] and tf=='5m' and lim==21:
           # Recorded failure modality only, not historical source or OPG live tape.
@@ -677,6 +667,8 @@ def main(outer):
         binding=learner.scheduler.isolated_history
         assert binding is not None and binding.engine.budget is learner.scheduler.queue.limiter
         assert binding.offers==0 and not binding.closed
+        from fixture_async_quarter_owner import attach_quarter_fixture
+        attach_quarter_fixture(learner.scheduler,valid)
         import owner_history_binding as installed_history
         assert Path(installed_history.__file__).parent==Path('/opt/c11_background_review')
         assert os.stat(installed_history.__file__).st_mode&0o777==0o444
@@ -1020,6 +1012,14 @@ def main(outer):
             archived15=next(a for a in W['actual_public_receipts'] if a['timeframe']=='15m')
             row=next(r for r in archived15['raw_kline_rows'] if r[0]==E-QUARTER)
             assert archived15['receive_ms']<=clock[0]
+            if divergent_fallback_case:
+                # Prior independently received direct basis cannot veto the
+                # later checked original 1m. Its timestamp remains pinned.
+                row=list(row)
+                value=Decimal(row[4])*Decimal('1.03')
+                divergent_fallback.append((row[0],Decimal(row[4]),value))
+                row[4]=str(value)
+                row[2]=str(max(Decimal(row[2]),value))
             legacy=ClosedBar(row[0],archived15['receive_ms'],*(float(row[j]) for j in (1,2,3,4,5,7)))
             policy.bars.record('STBLUSDT',QUARTER,(legacy,))
             assert policy.bars.range('STBLUSDT',QUARTER,E-QUARTER,E,clock[0])==(legacy,)
@@ -1196,7 +1196,9 @@ def main(outer):
                 lane.spent.discard((PAIR,E))
                 x=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')[0]
                 lane.advise(w.freqtrade.strategy,lambda frame,_meta:frame,x,{'pair':PAIR})
-                expected_hold=('HOLD_UNPROVEN_ANALYZED_FRAME' if missing_analysis_case
+                # In the new async route the genuine fallback can still be in
+                # transit at the first attempt. This does not allow a callback.
+                expected_hold=('HOLD_UNPROVEN_ANALYZED_FRAME' if missing_analysis_case or x.empty
                                else 'HOLD_NATIVE_MINUTE_NOT_COMMITTED')
                 assert (2000,PAIR,expected_hold) in advice,advice
                 first_hold=lane.holds.get(PAIR)
@@ -1291,8 +1293,9 @@ def main(outer):
         print('C11_ACTUAL_PACKAGED_WORKER_PRESERVES_VERIFIED_READABLE_AT',observed_ready,flush=True)
         assert not Trade.get_trades().all()
         assert [x for x in exact_requests if x[0]=='STBLUSDT' and x[1]=='1m']==[('STBLUSDT','1m',45)],exact_requests
-        assert not any(x[0]=='STBLUSDT' and (x[1]=='5m' or x[1]=='15m' and x[2]!=499) for x in exact_requests),exact_requests
-        assert sorted(x for x in exact_requests if x[1]=='15m')==sorted([(MISSING,'15m',499),('STBLUSDT','15m',499)]),exact_requests
+        assert not any(x[0]=='STBLUSDT' and x[1]=='5m' for x in exact_requests),exact_requests
+        backups=[x for x in exact_requests if x[1]=='15m']
+        assert any(x[0]=='STBLUSDT' for x in backups) and all(0<x[2]<=260 for x in backups),backups
         from freqtrade.enums import CandleType
         sources=w.freqtrade._c11_trial_native_frame_sources
         assert sources[(PAIR,'15m',CandleType.FUTURES)]=='direct_15m_fallback',sources

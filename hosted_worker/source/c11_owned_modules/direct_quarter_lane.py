@@ -46,6 +46,7 @@ class DirectQuarterLane:
     def cycle(self,bot,candidates,due):
         from closed_minute_basis import project_closed_minutes
         from causal_bars import MINUTE,ClosedBar
+        from bridge_protocol import Refused
         self.wire.pump()
         for symbol,(lane,job) in tuple(self.pending.items()):
             if not lane.authority(job):
@@ -63,8 +64,11 @@ class DirectQuarterLane:
                        if not self.store.range(symbol,Q,r[0],r[0]+Q,self.wall())
                        and not project_closed_minutes(self.store,symbol,Q,r[0],r[0]+Q,self.wall()))
             if bars and lane.authority(job):
-                self.store.record_owner_primary_batch(symbol,((MINUTE,()),(300_000,()),(Q,bars)),
-                                                      lambda:lane.authority(job))
+                try:
+                    self.store.record_owner_primary_batch(symbol,((MINUTE,()),(300_000,()),(Q,bars)),
+                                                          lambda:lane.authority(job))
+                except Refused:
+                    self.wire.audit(job,'PERSIST_REJECTED','DIRECT_QUARTER_CANONICAL_REFUSED')
         now=self.wall()
         end=now//Q*Q
         deadline=getattr(bot,'_owned_original_cycle_deadline_ns',None)
@@ -77,7 +81,10 @@ class DirectQuarterLane:
             if (type(start) is not int or c.symbol in self.pending or self.mono()>=c.expires_ns
                     or not self._ranked(bot,c)):
                 continue
-            bot.policy.candles.market(bot,c.pair,c.symbol)
+            try:
+                bot.policy.candles.market(bot,c.pair,c.symbol)
+            except Refused:
+                continue
             known={r[0] for r in self.store.db.execute(
                 'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
                 'AND open_ms<? AND received_ms<=?',(c.symbol,Q,start,end,now))}

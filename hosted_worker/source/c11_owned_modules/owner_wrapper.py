@@ -80,6 +80,15 @@ class OwnedWrapper:
             return
         history=getattr(self.scheduler,'isolated_history',None)
         lane=getattr(history,'direct_quarter',None)
+        if lane is None and due:
+            # Missing optional machinery is a real unavailable-data outcome.
+            # Do not revert to an unowned/synchronous public refresh.
+            self.scheduler._count('DIRECT_15M_OWNER_UNBOUND')
+            from logging import getLogger
+            marker=getattr(self.scheduler,'marker',None)
+            if getattr(self,'_direct_owner_missing_marker',False)!=marker:
+                self._direct_owner_missing_marker=marker
+                getLogger(__name__).warning('C11_DIRECT_15M_OWNER_UNBOUND')
         if lane is not None:
             from sqlite3 import OperationalError,SQLITE_BUSY,SQLITE_LOCKED
             from no_sqlite_busy import no_sqlite_busy
