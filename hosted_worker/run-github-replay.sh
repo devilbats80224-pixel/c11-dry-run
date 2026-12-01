@@ -605,8 +605,41 @@ PY_COLD_FAILURE
     fi
     return 1
 }
+oct_night_historical() {
+    log="$out/oct-night.log"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/test_night_archived_decision.py,dst=/night-test.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-causal.json,dst=/night-public.json,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_source_coverage,dst=/oct-source-tools,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys,unittest
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+import C11NativePaperCandidate
+assert Path(C11NativePaperCandidate.__file__).is_relative_to("/opt/c11_worker/strategy")
+suite=unittest.defaultTestLoader.discover("/oct-source-tools")
+assert unittest.TextTestRunner().run(suite).wasSuccessful()
+sys.argv=["/night-test.py","/night-public.json"]
+runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
+        actual="$(grep -E 'AssertionError: C11_OCT_NIGHT_' "$log" | tail -1)"
+        printf '%s\n' '### Archived NIGHT entry decisions' \
+          '- Step: actual packaged Freqtrade callback with pinned October OHLCV and OI inputs.' \
+          '- Cases: same-symbol flat VETO 17:45, flat KEEP 18:45, and unavailable/future minute controls.' \
+          '- Expected: exact original strategy rejection or one native allow receipt, never a receipt from missing/future input.' \
+          "- Actual / first confirmed reason: ${actual:-runner or import stopped before an assertion; see case log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$log"
+        return 1
+    fi
+    cat "$log"
+    grep -F 'C11_OCT_NIGHT_ARCHIVE_DECISION flat_veto ' "$log"
+    grep -F 'C11_OCT_NIGHT_ARCHIVE_DECISION flat_keep ' "$log"
+    grep -Fx 'C11_OCT_NIGHT_MISSING_AND_FUTURE_MINUTES_STAY_UNKNOWN' "$log"
+}
 case "$2" in package-entry)
     package_entry
+    oct_night_historical
     # Independently load the same artifact and fresh fixture volume.
     sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
     ;;
