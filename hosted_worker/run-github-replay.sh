@@ -171,6 +171,38 @@ runpy.run_path(sys.argv[0], run_name="__main__")' >"$out/oct-opening-test.log" 2
         exit 2
     fi
     cat "$out/oct-opening-test.log"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-contiguous-8h.json.gz" \
+        9f75ba11cb58b5ce41121856b02799c68f63011bb757db4085daebab322c1f20 "$out/oct-contiguous.json.gz"
+    python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-modeled-roster-v1.json.gz" \
+        82d8416cd1bbd3f96b1e98be7a9ad1ad2c8c5cfff3cdc7139a0b8a8a1f85c715 "$out/oct-roster.json.gz"
+    gzip -dc "$out/oct-contiguous.json.gz" >"$out/oct-contiguous.json"
+    gzip -dc "$out/oct-roster.json.gz" >"$out/oct-roster.json"
+    chmod 0444 "$out/oct-contiguous.json" "$out/oct-roster.json"
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
+        --mount "type=bind,src=$d/october_contiguous_primary.py,dst=/oct-contiguous-test.py,readonly" \
+        --mount "type=bind,src=$d/../release_regressions/october_native_clock/contiguous_receipts.py,dst=/oct-diagnostics.py,readonly" \
+        --mount "type=bind,src=$out/oct-contiguous.json,dst=/oct-contiguous-data.json,readonly" \
+        --mount "type=bind,src=$out/oct-roster.json,dst=/oct-roster.json,readonly" \
+        --entrypoint python "$image" -B -c '
+import json,runpy,sys
+sys.path[:0] = ["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+sys.argv=["/oct-contiguous-test.py","/oct-contiguous-data.json","/oct-roster.json","/tmp/oct-trace.jsonl"]
+runpy.run_path(sys.argv[0], run_name="__main__")
+with open("/oct-contiguous-data.json") as src, open(sys.argv[-1]) as view:
+    status=runpy.run_path("/oct-diagnostics.py")["validate"](view,json.load(src)["clocks"])
+    print("C11_OCT_CONTIGUOUS_INDEPENDENT_COVERAGE",json.dumps(status,sort_keys=True),flush=True)
+' >"$out/oct-contiguous.log" 2>&1; then
+        cat "$out/oct-contiguous.log"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' '### C11 October continuous native probe' \
+              '- Failed case: October Taipei 00:00–08:00, modeled candidate replay.' \
+              '- Expected: 96 ordered clocks and one explicit row per candidate and route without fabricating unknown verdicts.' \
+              '- Actual: replay or independent trace validation failed; inspect the first failing predicate in the ARM64 build.' >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 2
+    fi
+    cat "$out/oct-contiguous.log"
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

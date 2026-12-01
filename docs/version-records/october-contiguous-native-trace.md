@@ -1,45 +1,18 @@
-# October continuous modeled C11 clock slice
+# C11：十月八小時連續策略驗收
 
-Base: 6486c4ea57f7ccaf1a1b61f4fe35b04157d19001.
+## 基於哪一版
+6486c4ea57f7ccaf1a1b61f4fe35b04157d19001
 
-Test-only. No application/runtime, strategy, portfolio, order, workflow definition,
-production or other existing files changed. Nothing deleted. Guarded simulated
-quotes and existing wallet continuity are not part of this validation.
+#125 整合版，延伸已驗十月首窗主路。
 
-Adds a reusable, continuous source and candidate probe for Oct 1 Taipei
-00:00 inclusive to 08:00 exclusive, exactly 96 successive 5m clocks. The original
-archive clock map provides 1,379 candidate keys, 28 public contracts, 459 due NW15
-callbacks, and 920 NW15 not-due keys. Its reconstructed Binance USD OI uses only
-E−5m and E−5m−24h. The presence of the 17 opening candidates is not used as a
-substitute for later clock rosters.
+## 改了什麼
+測試用同一行情資料庫及原生策略，連續推進十月 1 日台北 00:00 至 08:00 共 96 個五分鐘時間點。每個候選按各路線留是否已判斷、未到時或缺證，另做獨立完整性驗證。無刪除，不改策略、額度、帳本或正式服務。
 
-The tape binds 28 independently checksum-verified September 30 UTC minute
-archives. All 13,832 projected source minutes retain true public quote volume,
-with OHLCV compared against the pinned V3 archive or independently pinned
-official coverage supplements (22 V3 / 6 additional). All symbols have 400
-5m and 260 15m closed pre-roll bars. No expected decisions, wallet state,
-order book or position size are input. Public tape 2,286,491 bytes SHA-256
-43a546003119173adca68a360ce484108ffb92de8dbaea6c841d016fe9502384.
-Transport gzip -nc 767,047 bytes SHA-256
-9f75ba11cb58b5ce41121856b02799c68f63011bb757db4085daebab322c1f20.
-Provide the already pinned full October roster separately for exact equality.
+## 解決了什麼
+已獨立核實 1,379 個模擬候選鍵、28 幣、13,832 根公開分鐘行情與兩種暖機週期。已將公開行情小樣和值域檢查接到 ARM64 精確封裝，避免只驗單個已知交易。
 
-Packaged runner uses one ephemeral native candle store and one strategy
-instance through the entire slice. It advances native RPD recurrence and
-official minute-derived 5m/15m cadence even for symbols temporarily ineligible.
-The initial analytical RPD source is not a claim of a historical live state
-receipt. The modeled close-release clock is not network arrival evidence.
+## 尚未解決或未驗證
+只驗八小時的 NW15 原生主路；NW5／補充路徑所需原始候選發布與時序仍未證，不能當沒訊號。尚無此提交的封裝結果，不聲稱 459 個到點候選均已出結果，更不是全期帳本。
 
-Each row uses symbol, bar_E, route, terminal, reason, analytical_callbacks,
-actual_callbacks, source_basis, frame_bound_signal. Here actual_callbacks
-counts invocations of the installed Freqtrade strategy callback, not historic
-network callbacks; the same invocation is analytical because it uses modeled
-authority. These counters are intentionally not additive. NW5 and supplement
-rows are unavailable at the first exact original rank/episode boundary rather
-than falsely rejecting. NW15 at off-quarter clocks is explicitly not due.
-
-Output JSONL contains one summary and an ordered row for every candidate /
-route combination. Independent schema validator checks ordering, count, duplicate
-and false-terminal conditions without reading strategy expected values. Hosted
-native execution, callable outcomes, complete day/month, actual OpenMarket
-generations/leases, NW5/supplement and trade lifecycle remain unverified here.
+## 保留項目與驗證
+保留首窗及全部既有 CI，使用固定公開行情及 OI，不含預期決策、模擬帳本或金鑰。封裝斷網、輸入唯讀、測試暫存隔離。只公開沒有帳本或金鑰的輸入。
