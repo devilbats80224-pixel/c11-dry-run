@@ -1,43 +1,18 @@
-# October modeled continuous clock and native opening decision trace
+# C11：十月第一窗的原生策略判斷
 
-Base: integration candidate d2dbf7a8b04b1967f230728fc3c7ab2556c36602.
-Test-only; no production, workflow definition, policy, main, wallet, or live
-changes. No files were deleted.
+## 基於哪一版
+d2dbf7a8b04b1967f230728fc3c7ab2556c36602
 
-Adds a single full-window source iterator over 8,928 Taipei October 5m
-clocks, tracking all 129,814 exact modeled symbol/clocks (376 contracts).
-The reader sorts identifiers only for reproducible diagnostics. Sorting is
-not a rank or a simulated live collector lease. Unknown native outcomes are
-never counted as a strategy veto or ordinary no-signal. Unicode market
-identifiers are not changed, removed, or mapped to ASCII aliases.
+#125 草稿整合版，保留既有 NIGHT 兩組獨立案例。
 
-The exact benchmark proxy uses Binance USD OI T=E−5m and T−24h, with
-modeled availability at E. The source explicitly has no original historical
-OpenMarket response, generation, signed/kernel-bound publisher receipt,
-or lease. October 1 00:00 Taipei is the first unmatched publication clock.
-The opening modeled roster has 17 symbols. Five are not in the original
-V3 bundle (KSM, PHAROS, SOMI, SOON, and XVS) but all 17 are now backed by
-15/15 checksum-verified closed official minutes (255 distinct rows) and
-exact pinned normalized OHLCV, with quote volume read directly from the ZIP.
-The additional 5m source may use the recorded hash-checked original
-September 29 delta projection where that original ZIP is no longer
-present. Its manifest distinguishes the bytes rehashed here from the
-original archival checksum. No raw signed/secret sources are used.
+## 改了什麼
+新增可遍歷十月 8,928 個五分鐘時間點的來源工具。ARM64 CI 以固定公開資料檢查開場 17 幣的實際原生 NW15 策略，使用 400 與 260 根五分鐘 K 的兩種暖機長度，差異另列未知。無刪除，不改策略、行情額度或帳本。
 
-Opening primary callback inputs compile to 400 5m and 260 15m pre-roll
-bars for all 17 symbols. The candidate receives no expected decision.
-The test invokes actual packaged Freqtrade/C11 entry callback; 400 and
-260 5m seed tests expose RPD-origin dependence. The modeled E clock and
-analytical seed are test boundaries, not an actual saved historical owner
-checkpoint. Native callback route c11_primary only. Exact publisher or
-worker receipt, NW5/sweep/exit/lifecycle, historic order book and full-month
-native coverage all remain unproven by these probes.
+## 解決了什麼
+已唯讀核實 129,814 候選鍵、376 幣，並補齊第一窗全部 255 根官方收盤分鐘行情；其中五幣原未在凍結套件內。來源不含策略答案。已驗讀回兩個公開資產的傳輸 SHA。CI 固定第一窗資產和已分離的實際封裝。
 
-ASSET_SPEC.json lists minimal transport inputs, separate from Git code.
-They are reproducible gzip -nc assets. No upload occurred. verify_archive.py
-rechecks the original roster and all opening minutes without running the
-strategy. build_opening_tape.py projects known official bars and original
-pinned sources; hosted_worker/october_opening_primary.py is the packaged
-decision probe. hosted_worker/october_candidate_callback_trace.py separately
-accounts for exact keyed callback evidence and refuses foreign receipts.
-No new hosted run is claimed until that harness runs on this commit's package.
+## 尚未解決或未驗證
+十月首窗所用為 Binance USD OI 建模候選、非原 OpenMarket 發布或租約；本次只探查原生 NW15 主路，尚未驗全期其他進出場路線、策略與模擬帳本。此提交首次 ARM64 結果待驗，不部署。
+
+## 保留項目與驗證
+小型版本資料封裝只含公開幣名、固定市場資料及來源指紋，未上傳策略預期結果或現役帳本。保留所有既有 CI；未知原因不能當策略沒有訊號或判斷拒單。
