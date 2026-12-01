@@ -1,0 +1,64 @@
+name: Exact frozen C11 continuous VectorBT
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/c11-continuous-original.yml'
+      - 'release_regressions/vectorbt_ci/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frozen-continuous:
+    name: Frozen ${{ matrix.window }} continuous (VectorBT)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - window: OCT
+            launcher: run_verified_oct.sh
+            archive: oct_portable_v1.tar.gz
+            archive_sha: 0c520750472ff164cfb63c51b7aafc088e9f340255bfa066a8cfd2388a7f481e
+          - window: NOV
+            launcher: run_verified_nov.sh
+            archive: nov_portable_v3.tar.gz
+            archive_sha: 1a76500c1a2ed2a25674c8c11732b7c670543c37299da3a3de024e9bd6c913ad
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build isolated dependency image
+        run: |
+          docker build --iidfile "$RUNNER_TEMP/vectorbt-image-id" - <<'DOCKERFILE'
+          FROM python:3.12-slim
+          RUN python -m pip install --no-cache-dir 'vectorbt==1.2.0' 'numpy==2.5.4' 'pandas==3.1.0' 'numba==0.68.0' 'pyarrow==23.0.1'
+          DOCKERFILE
+          docker run --rm --pull never --network none "$(cat "$RUNNER_TEMP/vectorbt-image-id")" python -I -B -c 'from pathlib import Path; import pyarrow, vectorbt; p=Path("/usr/local/lib/python3.12/site-packages/pyarrow"); assert p.is_dir() and Path(pyarrow.__file__).parent==p and vectorbt.__version__=="1.2.0"'
+      - name: Run the independently pinned original on anonymous, isolated inputs
+        env:
+          WINDOW: ${{ matrix.window }}
+          LAUNCHER: ${{ matrix.launcher }}
+          ARCHIVE: ${{ matrix.archive }}
+          ARCHIVE_SHA: ${{ matrix.archive_sha }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/frozen"
+          input="$RUNNER_TEMP/frozen/$ARCHIVE"
+          url="https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/$ARCHIVE"
+          expected='- Expected: download the pinned reviewed archive over HTTPS and match its exact SHA-256.'
+          if ! curl --disable --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 150 --retry 2 --output "$input" "$url"; then
+            printf '%s\n' '### Archived VectorBT input failed' "- Case: $WINDOW" "$expected" '- Actual: asset download failed; replay did not start.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! printf '%s  %s\n' "$ARCHIVE_SHA" "$input" | sha256sum -c -; then
+            printf '%s\n' '### Archived VectorBT input failed' "- Case: $WINDOW" "$expected" '- Actual: SHA-256 mismatch; replay did not start.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          log="$RUNNER_TEMP/frozen-run.log"
+          if ! bash "release_regressions/vectorbt_ci/$LAUNCHER" "$input" "$ARCHIVE_SHA" "$(cat "$RUNNER_TEMP/vectorbt-image-id")" IDEAL "$RUNNER_TEMP/frozen/result" > "$log" 2>&1; then
+            printf '%s\n' '### Archived VectorBT parity failed' "- Case: $WINDOW continuous baseline" '- Expected: the frozen original runs and matches seven expected outputs.' '- Actual: preflight or comparison returned nonzero. See the run log for the first confirmed failure.' >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
