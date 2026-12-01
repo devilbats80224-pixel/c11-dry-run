@@ -385,6 +385,34 @@ class WarmReleaseBinding:
             return False
         return self._typed_candidate_batches(first,s) is not None
 
+    def defer_original_for_physical_terminal(self,s):
+        sc=self.sc; bot=sc.worker.freqtrade; now=sc.wall()
+        # Previous-five plans still require separately verified older 1m
+        # context, so optional terminal traffic must not delay them.
+        if type(self.prefix.get(s)) is not tuple or (s.pair,s.end) in self.claimed:
+            return False
+        owner=getattr(bot.strategy,'_c11_native_entry_owner',None)
+        first=getattr(owner,'holds',{}).get(s.pair)
+        if (first is None or (first.pair,first.symbol,first.generation,first.end)!=
+                (s.pair,s.symbol,s.generation,s.end) or s.expires>first.expires
+                or sc.plan.current(s,now) is not True):
+            return False
+        from native_entry_owner import exact_frame_end
+        try:
+            provider=bot.strategy.dp.ohlcv(s.pair,'15m',copy=False,candle_type=bot.strategy.config['candle_type_def'])
+            if exact_frame_end(provider)!=s.end:return False
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+            return False
+        ready=sc.adapter.ready
+        reserve=ready.latency_budget
+        margin=sc.commit_and_decide.remaining()
+        if margin<=reserve:
+            return False
+        until=min(s.expires,first.expires,ready.effective_expiry(s,now),now+margin)-reserve
+        primary=getattr(getattr(sc,'isolated_history',None),'primary_admission',None)
+        wait=getattr(primary,'defer_native_for_headers',None)
+        return callable(wait) and wait(s,original_until=until) is True
+
     def prepare_typed(self,first,s):
         if (s.pair,s.end) in self.claimed:
             return False

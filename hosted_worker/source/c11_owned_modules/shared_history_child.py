@@ -16,7 +16,8 @@ def millis():
 def decode_page(p):
     fields={'symbol','start','stop','count','width'}
     if (type(p) is not dict or set(p) not in (fields,fields|{'bootstrap'},fields|{'bootstrap','sweep_subset'},
-                                                     fields|{'bootstrap','terminal_subset'})
+                          fields|{'terminal_wire'},fields|{'bootstrap','terminal_subset'},
+                          fields|{'bootstrap','terminal_subset','terminal_wire'})
             or any(p[k] is not True for k in set(p)-fields)):
         raise PeerHold('C11_SHARED_PAGE_SHAPE')
     s,a,b,n,w=(p[k] for k in ('symbol','start','stop','count','width'))
@@ -36,7 +37,7 @@ async def serve(sock,abi,session):
         data=frame(value) if cap is None else frame(value,cap)
         async with write:
             await loop.sock_sendall(sock,data)
-    async def run(tag,params,until,bootstrap,sweep_subset):
+    async def run(tag,params,until,bootstrap,sweep_subset,terminal_wire):
         try:
             status=0;used=None;rows=();at=millis(); wire_ms=None
             def authorize_wire():
@@ -44,9 +45,13 @@ async def serve(sock,abi,session):
                 now=millis()
                 if tag in revoked or now>=until:return False
                 wire_ms=now;return True
+            async def response_witness(started,arrived):
+                if tag not in revoked:
+                    await send({'wire_started':tag,'wire_ms':started,'headers_ms':arrived},256)
             try:
                 async with asyncio.timeout(max(0,(until-at)/1000)):
-                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap,sweep_subset=sweep_subset)
+                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap,sweep_subset=sweep_subset,
+                                        response_witness=response_witness if terminal_wire else None)
                     status,used,at=t.status or 0,t.weight,millis()
             except TimeoutError:
                 at=millis()
@@ -74,12 +79,13 @@ async def serve(sock,abi,session):
                     if tag in parked or tag in running:raise PeerHold('C11_SHARED_DUPLICATE_TAG')
                     page=x['page']
                     parked[tag]=(decode_page(page),page.get('bootstrap') is True,
-                                 (page.get('sweep_subset') is True or page.get('terminal_subset') is True))
+                                 (page.get('sweep_subset') is True or page.get('terminal_subset') is True),
+                                 page.get('terminal_wire') is True)
                     await send({'ready':tag,'abi':abi},256)
                 elif set(x)=={'go','until'}:
                     until=x['until'];p=parked.pop(tag,None);now=millis()
                     if p is not None and type(until) is int and now<until<=now+950:
-                        running[tag]=asyncio.create_task(run(tag,p[0],until,p[1],p[2]))
+                        running[tag]=asyncio.create_task(run(tag,p[0],until,p[1],p[2],p[3]))
                     elif p is not None:
                         await send(dict(tag=tag,status=0,used=None,rows=[],received=now,wire_ms=None),256)
                 elif set(x)=={'cancel'}:

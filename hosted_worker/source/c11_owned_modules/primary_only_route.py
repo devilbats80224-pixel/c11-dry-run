@@ -57,9 +57,9 @@ class PrimaryMinuteJob:
     def child(self):
         page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
         if not self.exact_partial:
-            return page
+            return page|{'terminal_wire':True} if (self.start,self.stop)==(self.end-Q,self.end) else page
         if self.end-Q<=self.start and self.stop-self.start<Q:
-            return page|{'bootstrap':True,'terminal_subset':True}
+            return page|{'bootstrap':True,'terminal_subset':True,'terminal_wire':True}
         return page|{'bootstrap':True}
 
 
