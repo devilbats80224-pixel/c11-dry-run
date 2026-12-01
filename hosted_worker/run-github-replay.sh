@@ -645,18 +645,21 @@ oct_night_native_settlement() {
         --mount "type=bind,src=$d/test_night_archived_decision.py,dst=/night-test/test_night_archived_decision.py,readonly" \
         --mount "type=bind,src=$d/fixtures/night-oct-causal.json,dst=/night-public.json,readonly" \
         --mount "type=bind,src=$d/fixtures/night-oct-paper-entry.json,dst=/night-entry.json,readonly" \
+        --mount "type=bind,src=$d/verify_night_retained_public.py,dst=/night-test/verify_night_retained_public.py,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-retained-1m.json,dst=/night-retained.json,readonly" \
+        --mount "type=bind,src=$d/fixtures/night-oct-retained-source.json,dst=/night-retained-source.json,readonly" \
         --entrypoint python "$image" -B -c '
 import runpy,sys
 from pathlib import Path
 sys.path[:0]=["/opt/c11_owned_modules","/night-test"]
 import native_worker
 assert Path(native_worker.__file__)==Path("/opt/c11_worker/native_worker.py")
-sys.argv=["/night-test/settlement.py","/night-public.json","/night-entry.json"]
+sys.argv=["/night-test/settlement.py","/night-public.json","/night-entry.json","/night-retained-source.json","/night-retained.json"]
 runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
         actual="$(grep -E 'AssertionError:|OperationalException:|C11_NIGHT_' "$log" | tail -1)"
         printf '%s\n' '### NIGHT isolated native paper order' \
           '- Step: packaged original Freqtrade callback to SQLite trades and journal.' \
-          '- Cases: unbound ATR source refusal first; original archived ATR and 1m-open quote proxy downstream.' \
+          '- Cases: unbound ATR source refusal first; archived ATR downstream control; real retained ATR reconstruction and historical 1m-open quote proxy.' \
           '- Expected: first candidate refused without an order; downstream case one actual simulated fill and exact persisted quantity/stake.' \
           "- Actual / first confirmed reason: ${actual:-runner/import without a stable decision; see fixture log}." \
           >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -665,7 +668,9 @@ runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
     fi
     cat "$log"
     grep -F 'C11_NIGHT_REAL_ORDER_PATH_REJECTS_UNBOUND_ATR_ORIGIN ' "$log"
-    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED ' "$log"
+    grep -Fx 'C11_NIGHT_NATIVE_ATR_RECONSTRUCTED_BEFORE_ENTRY ATR_ER_KNOWN 1791024300000' "$log"
+    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED ARCHIVED_ATR ' "$log"
+    grep -F 'C11_NIGHT_HISTORICAL_BAR_OPEN_PROXY_NATIVE_PAPER_FILL_PERSISTED RECONSTRUCTED_ATR ' "$log"
 }
 case "$2" in package-entry)
     package_entry
