@@ -29,6 +29,36 @@ def code(exc):
     c=str(exc)
     return c if c in ERRORS else 'OTHER_STARTUP_ERROR'
 
+RUNTIME_FAULT_CLASSES = {
+    KeyError: 'KEY_ERROR', AttributeError: 'ATTRIBUTE_ERROR', TypeError: 'TYPE_ERROR',
+    ValueError: 'VALUE_ERROR', AssertionError: 'ASSERTION_ERROR', IndexError: 'INDEX_ERROR',
+    RuntimeError: 'RUNTIME_ERROR', Refused: 'REFUSED', OSError: 'OS_ERROR',
+    TimeoutError: 'TIMEOUT', sqlite3.OperationalError: 'SQLITE_OPERATIONAL_ERROR',
+    sqlite3.IntegrityError: 'SQLITE_INTEGRITY_ERROR', sqlite3.DatabaseError: 'SQLITE_DATABASE_ERROR',
+}
+RUNTIME_FAULT_STAGES = {
+    'shared_history_forwarder.py': 'HISTORY_FORWARDER',
+    'parallel_history_pages.py': 'HISTORY_PAGE_DELIVERY',
+    'native_minute_admission_loop.py': 'HISTORY_MINUTE_ADMISSION',
+    'native_primary_lane.py': 'HISTORY_PRIMARY_ADMISSION',
+    'cold_minute_commit.py': 'HISTORY_MINUTE_COMMIT',
+    'prepared_owner_history.py': 'HISTORY_OWNER',
+    'cold_prefix.py': 'HISTORY_PREFIX', 'stale_state_install.py': 'HISTORY_STATE_INSTALL',
+    'causal_bars.py': 'CAUSAL_STORE', 'retained_state.py': 'RETAINED_STATE',
+    'native_worker.py': 'NATIVE_WORKER', 'campaign_journal.py': 'PAPER_JOURNAL',
+}
+
+def runtime_fault(exc):
+    """Two allowlisted classifications, no exception text or trace paths."""
+    kind = RUNTIME_FAULT_CLASSES.get(type(exc), 'UNCLASSIFIED_ERROR')
+    stage = 'NO_OWNED_FRAME'
+    trace = exc.__traceback__
+    while trace is not None:
+        name = Path(trace.tb_frame.f_code.co_filename).name
+        stage = RUNTIME_FAULT_STAGES.get(name, stage)
+        trace = trace.tb_next
+    return f'{kind}_{stage}'
+
 def file_info(p,reason):
     try:s=p.lstat()
     except OSError as e:raise Refused(reason) from e

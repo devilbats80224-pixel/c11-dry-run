@@ -9,6 +9,40 @@ import unittest
 
 
 class PublicDiagnosticsTest(unittest.TestCase):
+    def test_worker_crash_retains_stage_and_class_without_private_text(self):
+        worker = Path(__file__).resolve().parent / "source" / "c11_worker"
+        sys.path.insert(0, str(worker))
+        self.addCleanup(sys.path.pop, 0)
+        import startup_status
+
+        secret = "PRIVATE_FIXTURE_VALUE_DO_NOT_PRINT"
+        namespace = {}
+        exec(compile("def complete(): raise KeyError(secret)", "/private/data/native_minute_admission_loop.py", "exec"),
+             {"secret": secret}, namespace)
+        try:
+            namespace["complete"]()
+        except KeyError as err:
+            classify = getattr(startup_status, "runtime_fault", None)
+            failure = classify(err) if classify else "MISSING_CLASSIFIER"
+        else:
+            self.fail("the test must exercise a thrown completion failure")
+        expected = "KEY_ERROR_HISTORY_MINUTE_ADMISSION"
+        if failure != expected and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+            with Path(summary).open("a", encoding="utf-8") as handle:
+                handle.write("### C11 native Worker failure diagnostic\n"
+                             "Case: accepted history reply then completion exception. "
+                             "Expected: safe exception class and owned stage. "
+                             "Actual: missing or wrong safe category. "
+                             "Last success: history reply; first failure: minute admission.\n")
+        self.assertEqual(failure, expected)
+        self.assertNotIn(secret, failure)
+        self.assertNotIn("/private", failure)
+        with self.assertRaises(RuntimeError) as cm:
+            raise RuntimeError(secret)
+        self.assertEqual(startup_status.runtime_fault(cm.exception), "RUNTIME_ERROR_NO_OWNED_FRAME")
+        entry = (worker.parent / "c11_owned_modules" / "release_stage.py").read_text(encoding="utf-8")
+        self.assertIn("runtime_fault(exc)", entry)
+
     def test_failed_persistence_counts_and_reports_first_safe_reason(self):
         sensitive = "PRIVATE_FIXTURE_VALUE_DO_NOT_PRINT"
         with tempfile.TemporaryDirectory() as temp:
