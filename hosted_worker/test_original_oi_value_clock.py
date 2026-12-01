@@ -141,12 +141,15 @@ for _ in range(1000):
 assert not budget.unknown_incumbent and budget.meta==(E//60_000,19,2400) and budget.costs==(0,0), (
     'C11_PUBLIC_OI_METER_CONTAMINATES_NATIVE_LANE')
 assert not budget.funding_5m, 'C11_OI_METER_MUST_NOT_DEBIT_FUNDING'
+public.before(OI+'?'+query,'GET',{},None)
+assert len(budget.oi_5m)==1001, 'C11_PUBLIC_OI_ESTIMATE_MUST_NOT_CANCEL_VALID_WIRE'
+budget.optional_wire_fault(429,2000)
 try:
     public.before(OI+'?'+query,'GET',{},None)
 except RuntimeError as exc:
-    assert str(exc)=='C11_PUBLIC_OI_IP_RATE_EXHAUSTED'
+    assert str(exc)=='C11_PUBLIC_OI_IP_WIRE_PAUSED'
 else:
-    raise AssertionError('C11_PUBLIC_OI_PHYSICAL_REQUEST_OVER_VENUE_LIMIT')
+    raise AssertionError('C11_PUBLIC_OI_VERIFIED_THROTTLE_IGNORED')
 wall[0]+=300_000
 public.before(OI+'?'+query,'GET',{},None)
 print('C11_PUBLIC_OI_PREWIRE_POOL_PASS')

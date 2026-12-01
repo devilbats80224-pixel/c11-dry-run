@@ -46,6 +46,14 @@ divergent_fallback_case=os.environ.get('C11_WARM_DIVERGENT_FALLBACK_CASE')=='yes
 divergent_fallback=[]
 custody_held=os.environ.get('C11_WARM_RENEWED_CUSTODY_HELD')=='yes'
 custody_case=custody_held or os.environ.get('C11_WARM_RENEWED_CUSTODY')=='yes'
+def replay_verified_provider_cooldown(meter, now):
+    from public_meter import PublicWire
+    endpoint='https://fapi.binance.com/fapi/v1/time'
+    PublicWire(meter,lambda *_:None,lambda:now,lambda:2400).optional_after(
+        N(url=endpoint),N(url=endpoint,history=[],status_code=429,
+                         headers={'Retry-After':'30'}),{'verify':True})
+
+
 def custody_stage(stage):
     if custody_case:
         print('C11_CUSTODY_STAGE',stage,flush=True)
@@ -339,7 +347,7 @@ def main(outer):
             # native fetch. No authority or quota is increased for delivery.
             meter=SharedNativeBudget(sc.wall)
             meter.set_scope(fresh.generation,E)
-            meter.note_authoritative_ip_header(clock[0],2400,2400)
+            replay_verified_provider_cooldown(meter,clock[0])
             offer=Job('fixture-budget-check',fresh.symbol,fresh.generation,E,
                       max(E+59_999,clock[0]+250),'1m',1,None,'fixture-budget-check')
             assert meter.try_reserve(offer) is None and meter.last_reserve_status=='submit_rate', (
@@ -392,13 +400,8 @@ def main(outer):
             witnesses.enter_context(patch.object(policy.bars,'inputs',side_effect=observe_native_inputs))
             if budget_case:
                 active_meter=sc.queue.limiter
-                real_header=active_meter.note_authoritative_ip_header
-                # All observations in this isolated renewed round stay at
-                # the venue ceiling, including any new public-header inputs.
-                witnesses.enter_context(patch.object(active_meter,'meta',None))
-                witnesses.enter_context(patch.object(active_meter,'note_authoritative_ip_header',
-                    side_effect=lambda at,_used,limit:real_header(at,limit,limit)))
-                real_header(clock[0],2400,2400)
+                witnesses.enter_context(patch.object(active_meter,'optional_pause_until',active_meter.optional_pause_until))
+                replay_verified_provider_cooldown(active_meter,clock[0])
             w.freqtrade.process()
             strategy.analyze_pair(PAIR)
         print('C11_LATE_DELIVERY_FLOW',*flow[:42],flush=True)
@@ -998,15 +1001,7 @@ def main(outer):
             publication.late_fixture=first_hold.generation+1
             fresh=f.read()
             assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
-            observed.meta=None
-            real_header=observed.note_authoritative_ip_header
-            # The integrated meter distinguishes a genuine authenticated
-            # response from a starting header snapshot. Keep that evidence
-            # while modelling a full provider window in this offline fixture.
-            def saturated_header(at,_used,limit,*,own_receipt=False):
-                return real_header(at,limit,limit,own_receipt=own_receipt)
-            observed.note_authoritative_ip_header=saturated_header
-            real_header(clock[0],2400,2400)
+            replay_verified_provider_cooldown(observed,clock[0])
             baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
           if i==0:
             prime_unknown(policy)

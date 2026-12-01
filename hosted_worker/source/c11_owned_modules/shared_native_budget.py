@@ -124,8 +124,6 @@ class SharedNativeBudget:
                 raise RuntimeError('C11_PUBLIC_OI_IP_WIRE_PAUSED')
             while self.oi_5m and self.oi_5m[0]<=at-300_000:
                 self.oi_5m.popleft()
-            if len(self.oi_5m)>=1000:
-                raise RuntimeError('C11_PUBLIC_OI_IP_RATE_EXHAUSTED')
             self.oi_5m.append(at)
 
     def account_incumbent_before_wire(self,weight,*,funding_requests=0):
@@ -163,38 +161,32 @@ class SharedNativeBudget:
         at=self.wall()
         with self.lock:
             self.meta=None
-            if status==418:self.optional_banned=True
+            if status==418:
+                if type(retry_ms) is int and retry_ms>0:
+                    self.optional_pause_until=max(self.optional_pause_until,at+retry_ms)
+                else:
+                    # A verified ban without a known expiry is not a guessed
+                    # retry schedule. Retain the existing fail-closed state.
+                    self.optional_banned=True
             elif status==429:
                 # Honor actual Retry-After; without that header do not
                 # resume until a fresh provider-minute bucket can be known.
                 until=at+retry_ms if type(retry_ms) is int and retry_ms>0 else (at//60_000+1)*60_000
                 self.optional_pause_until=max(self.optional_pause_until,until)
 
-    def _denial(self,weight,count=1,*,cold_end=None,history_detail=False,data_only=False):
+    def _denial(self,_weight,_count=1,*,cold_end=None,history_detail=False,data_only=False):
         now=self.wall()
         end=now//900_000*900_000
         if cold_end is None:
-            unknown=self.unknown_incumbent
             ready=self.marker is not None and self.marker[1]==end
         else:
-            # Native incumbent protection already charged this exact off-window
-            # calendar bucket even if no hot strategy plan was ever observed.
-            unknown=self.pre_scope_incumbent.get(cold_end,(0,0,False))[2]
             ready=cold_end==end and (self.marker is None or self.marker[1]<end)
-        pending=tuple(self.pending.values())
-        extra=sum(t.weight for t in pending)
-        def rate(reason):
-            return reason if history_detail else 'submit_rate'
-        if not ready:return rate('HISTORY_BUDGET_WINDOW_NOT_READY')
-        if self.optional_banned or now<self.optional_pause_until:return rate('HISTORY_BUDGET_PAUSED')
-        if unknown:return 'submit_incumbent_unknown'
-        if self.meta is None or self.meta[0]!=now//60000:return 'submit_rate_header_missing'
-        used,limit=self.meta[1:]
-        # The exchange ceiling is shared across the native paths. Never
-        # reserve a hypothetical amount: count actual in-flight debits,
-        # reserved sends and the precisely claimed reconfirm obligations.
-        if used+self._unreflected(now//60_000)+extra+self.escrow+weight>limit:
-            return rate('HISTORY_BUDGET_IP_RESERVE')
+        if not ready:
+            return 'HISTORY_BUDGET_WINDOW_NOT_READY' if history_detail else 'submit_rate'
+        if self.optional_banned or now<self.optional_pause_until:
+            return 'HISTORY_BUDGET_PAUSED' if history_detail else 'submit_rate'
+        # The current IP header, known or unknown spend, and in-flight
+        # accounting describe observations, not an exchange refusal.
         return None
     def _allow(self,weight,count=1):
         return self._denial(weight,count) is None
@@ -209,13 +201,11 @@ class SharedNativeBudget:
         with self.lock:
             n,_=self.costs
             at=self.wall()
-            ip=(self.meta if self.meta is not None and self.meta[0]==at//60_000
-                and self.marker is not None and self.marker[1]==at//900_000*900_000
-                and not self.unknown_incumbent and not self.optional_banned
-                and at>=self.optional_pause_until else (0,0,0))
+            ip=self.meta if self.meta is not None and self.meta[0]==at//60_000 else (0,0,0)
+            open_for_provider=self._denial(0) is None
             pending=tuple(self.pending.values())
             return Limit(n,self._unreflected(at//60_000),len(pending),sum(t.weight for t in pending),
-                         ip[1],ip[2],slots,latency)
+                         ip[1],ip[2],slots,latency,provider_open=open_for_provider)
 
 
     def hold_reconfirm(self,scope):
