@@ -312,6 +312,26 @@ def execute_discovered_buy(store, offer, now):
             if integration:
                 from nov01_ake_q_wallet import after_ake_exit
                 after_ake_exit(bot,store,trade_id)
+                from native_wallet_entry_evidence import export_entries
+                Trade.session.remove()
+                entries = export_entries(journal, Trade.get_trades().all())
+                assert len(entries["events"]) == 6, "C11_NATIVE_ENTRY_EXPORT_COUNT"
+                with journal.db:
+                    journal.db.execute("SAVEPOINT c11_export_negative")
+                    journal.db.execute("UPDATE c11_paper_buy_receipt SET fill_price=fill_price*2")
+                    try:
+                        export_entries(journal, Trade.get_trades().all())
+                    except ValueError as exc:
+                        assert exc.args[0] == "C11_NATIVE_ENTRY_READBACK_DIVERGENCE", exc
+                    else:
+                        raise AssertionError("C11_NATIVE_ENTRY_EXPORT_ACCEPTED_CORRUPT_FILL")
+                    finally:
+                        journal.db.execute("ROLLBACK TO c11_export_negative")
+                        journal.db.execute("RELEASE c11_export_negative")
+                assert export_entries(journal, Trade.get_trades().all()) == entries
+                import json
+                print("C11_NATIVE_WALLET_ENTRY_EVIDENCE", json.dumps(entries, sort_keys=True), flush=True)
+
 
         finally:
             Trade.session.remove()
