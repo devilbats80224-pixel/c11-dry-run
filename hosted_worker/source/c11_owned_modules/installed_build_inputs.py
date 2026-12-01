@@ -81,7 +81,7 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
         cutoff=native_entry_deadline_ns()
         return type(cutoff) is not int or cutoff-monotonic_ns()<=30_000_000
 
-    def checkpoint(bot,row,end):
+    def checkpoint(bot,row,end,*,recover_anchor=False):
         if bot is not b or get_ident()!=owner:return None
         try:
             market=NativeCandles.market(bot,row.pair,row.symbol)
@@ -97,7 +97,25 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
                 state=RpdState.restore(prior[0])
                 if (state.symbol,state.origin)!=(row.symbol,proof.open_ms) or state.observed>now:return None
                 cursor=state.next_open
-                return cursor if type(cursor) is int and proof.open_ms<=cursor<=end<=now and cursor%300_000==0 else None
+                if not (type(cursor) is int and proof.open_ms<=cursor<=end<=now and cursor%300_000==0):
+                    return None
+                # Local feature warmup may have already sealed this close
+                # before the original owner plans its terminal 1m request.
+                # Recover only a persisted, same-lineage quarter anchor;
+                # never round a mutable state backward or manufacture one.
+                anchor=end-900_000
+                if (recover_anchor and cursor==end and end%900_000==0
+                        and end<=state.observed<=now<end+60_000 and proof.open_ms<=anchor):
+                    saved=bars.db.execute(
+                        'SELECT payload FROM rpd_quarter_anchor WHERE symbol=? AND origin=? AND clock=?',
+                        (row.symbol,proof.open_ms,anchor)).fetchone()
+                    if saved is not None:
+                        before=RpdState.restore(saved[0])
+                        if ((before.symbol,before.origin,before.next_open)==(row.symbol,proof.open_ms,anchor)
+                                and max(proof.proven_at_ms,anchor)<=before.observed<=state.observed
+                                and before.n+3==state.n):
+                            return anchor
+                return cursor
             value=optional_observation(read,(bars.db,))
             return value if type(value) is int else None
         except (OperationalError,Refused,KeyError,TypeError,ValueError):
@@ -105,7 +123,8 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
 
     return BuildInputs(wall,monotonic_ns,make_unsigned,check_request,verified_limit,
         lambda w,m:install_native_meter(w,m,C11PaperExchange) if w is worker else None,
-        attest,checkpoint,due,remaining,record)
+        attest,checkpoint,due,remaining,record,
+        lambda bot,row,end:checkpoint(bot,row,end,recover_anchor=True))
 
 def installed_site_factory(seal,record,*,diagnostic_sink=None,prior_seed_factory=None,history_review=None,history_startup=None,prepared_history_quarantine=None,archive_prep=None,reviewed_revision=None):
     """Build-only seam; no worker binding unless called by the exact owner."""

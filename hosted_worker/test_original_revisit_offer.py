@@ -163,3 +163,65 @@ def readable_decision_ignores_old_same_generation_scope_before_close_plus_60():
 
 if __name__ == "__main__":
     readable_decision_ignores_old_same_generation_scope_before_close_plus_60()
+
+
+def completed_checkpoint_reuses_same_close_saved_anchor():
+    """Warmup may advance before the first original plan on this close."""
+    from unittest.mock import patch
+    from causal_bars import CausalBars, ClosedBar, SegmentStart
+    from c11_paper_exchange import C11PaperExchange
+    from installed_build_inputs import installed_build_inputs
+    from rpd_checkpoint import RpdState
+
+    end=END
+    start=end-3*FIVE
+    listing=end-450*FIVE
+    clock=end+12_000
+    row=SimpleNamespace(pair=PAIR,symbol="EXAMPLEUSDT",generation=21,
+        expires_ns=(end+38_000)*1_000_000,rank=1,ratio=Decimal(".25"),received_at=1)
+    store=CausalBars(':memory:')
+    exchange=object.__new__(C11PaperExchange)
+    exchange.close=lambda:None
+    exchange._markets={PAIR:dict(id=row.symbol,symbol=PAIR,active=True,swap=True,linear=True,
+                                 quote='USDT',settle='USDT',info={'onboardDate':listing})}
+    bot=SimpleNamespace(exchange=exchange, config={"dry_run":True}, native_paper_exchange=lambda:True, policy=SimpleNamespace(bars=store),
+        feed=SimpleNamespace(latest_owner_observation=(row,)),observed_ranked=lambda r:r is row)
+    worker=SimpleNamespace(freqtrade=bot)
+    proof=SegmentStart(row.symbol,listing,listing)
+    store.set_segment(proof)
+    state=RpdState.start(proof)
+    for t in range(listing,start,FIVE):
+        state.advance(ClosedBar(t,t+FIVE,100,102,99,101,10,1000),t+FIVE)
+    with store.db:
+        store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(row.symbol,state.pack()))
+    terminal=tuple(ClosedBar(t,clock-2500,100,102,99,101,10,1000) for t in range(start,end,FIVE))
+    store.record(row.symbol,FIVE,terminal)
+    assert store.rpd_progress(row.symbol,end,clock-2000).next_open==end
+    assert store.db.execute(
+        'SELECT count(*) FROM rpd_quarter_anchor WHERE symbol=? AND clock=?',(row.symbol,start)).fetchone()==(1,)
+    inputs=installed_build_inputs(worker,native_entry_deadline_ns=lambda:clock*1_000_000,record=lambda *_:None)
+    with patch('installed_build_inputs.time_ns',lambda:clock*1_000_000):
+        assert inputs.original_checkpoint_cursor(bot,row,end)==end
+        assert inputs.recover_terminal_anchor(bot,row,end)==start, (
+            'C11_WARMUP_PREEMPTED_ORIGINAL_PLAN expected=verified_preterminal_anchor actual=terminal_cursor')
+        planner=OriginalPlan(worker,lambda:clock,lambda:clock*1_000_000,inputs.original_checkpoint_cursor)
+        planner.recover_terminal_anchor=inputs.recover_terminal_anchor
+        planner.warm_prepare=lambda scope,observed: observed==start
+        original=planner(bot)
+        assert original is not None and len(original[2])==1 and original[2][0][0].tf=='1m'
+        row.generation+=1
+        assert not planner(bot)[2], 'C11_SAME_CLOSE_RECOVERY_MUST_NOT_RESEND_AFTER_NEW_GENERATION'
+        already_ready=OriginalPlan(worker,lambda:clock,lambda:clock*1_000_000,inputs.original_checkpoint_cursor)
+        already_ready.recover_terminal_anchor=inputs.recover_terminal_anchor
+        already_ready.verified_readiness_at=lambda *_:clock
+        already_ready.warm_prepare=lambda scope,observed: observed==start
+        assert not already_ready(bot)[2], 'C11_SAME_CLOSE_READABLE_ROUTE_MUST_NOT_RESEND'
+        with store.db:
+            store.db.execute('DELETE FROM rpd_quarter_anchor WHERE symbol=?',(row.symbol,))
+        assert inputs.recover_terminal_anchor(bot,row,end)==end, 'C11_MISSING_ANCHOR_MUST_NOT_INVENT_STATE'
+    store.db.close()
+    print('C11_SAME_CLOSE_COMPLETED_CHECKPOINT_AUTHENTIC_ANCHOR')
+
+
+if __name__ == "__main__":
+    completed_checkpoint_reuses_same_close_saved_anchor()

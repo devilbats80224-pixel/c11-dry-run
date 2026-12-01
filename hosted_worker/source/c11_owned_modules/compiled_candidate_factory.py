@@ -45,6 +45,9 @@ class OriginalPlan:
         self.warm_prepare=None
         self.warm_minute_span=None
         self.warm_keep_legacy=None
+        self.recover_terminal_anchor=None
+        self.offered_pairs=set()
+        self.offered_clock=None
         # Only an original owner can bind a proof of complete, readable data.
         # If unbound, the previously verified first-minute route is unchanged.
         self.verified_readiness_at=None
@@ -294,6 +297,9 @@ class OriginalPlan:
         # requires a separately verified durable input owner.
         if self.wall()>=end+60_000:
             return g,end,()
+        if self.offered_clock!=end:
+            self.offered_clock=end
+            self.offered_pairs.clear()
         self.last={k:v for k,v in self.last.items() if k[0]==g and k[1]==end}
         self.strict_retry={k:v for k,v in self.strict_retry.items() if k[:2]==(g,end)}
         self.original_warm_offers={k:v for k,v in self.original_warm_offers.items() if k[:2]==(g,end)}
@@ -327,6 +333,17 @@ class OriginalPlan:
                 continue
             start=self.checkpoint_cursor(bot,row,end)
             count=(end-start)//FIVE if type(start) is int and start<end and (end-start)%FIVE==0 else 0
+            recovered_anchor=False
+            # Bootstrap only the very first owner route for this pair/close.
+            # An already offered route or durable readable result keeps
+            # its separate existing no-new-wire renewal path.
+            if (start==end and row.pair not in self.offered_pairs
+                    and callable(self.recover_terminal_anchor)
+                    and (not callable(self.verified_readiness_at)
+                         or self.verified_readiness_at(row,end,now) is None)):
+                anchor=self.recover_terminal_anchor(bot,row,end)
+                if anchor==end-3*FIVE:
+                    start,count,recovered_anchor=anchor,3,True
             # Once the original warmup finishes the cursor, it is too late
             # to infer an earlier start. Only reuse a still-current cursor
             # actually witnessed by original entry advice in this generation.
@@ -343,7 +360,7 @@ class OriginalPlan:
             group=[]
             if self.warm_prepare is not None and self.warm_prepare(scope,start):
                 lanes=('1m',)
-            elif not recovered_offer and (self.warm_keep_legacy is None or self.warm_keep_legacy(scope)):
+            elif not recovered_offer and not recovered_anchor and (self.warm_keep_legacy is None or self.warm_keep_legacy(scope)):
                 lanes=('15m','1m','5m')
             else:
                 self.unplanned_checkpoint_count+=1
@@ -356,10 +373,16 @@ class OriginalPlan:
                     t=Task(*args,minute_limit=self.warm_minute_span(scope))
                 else:t=Task(*args)
                 group.append((t,scope,f'{self.namespace}.{end}.{self.ticket_counter}'))
+            self.offered_pairs.add(row.pair)
             self.last[k]=tuple(group)
             self.strict_retry[k]=(self._id(row),lease)
             jobs.extend(group)
         return g,end,tuple(jobs)
+
+def _no_terminal_anchor(_bot,_candidate,_end):
+    # Other builders have no custody of an exact saved anchor; fail closed.
+    return None
+
 
 @dataclass(frozen=True)
 class BuildInputs:
@@ -374,6 +397,7 @@ class BuildInputs:
     protection_due:object
     original_protection_remaining:object
     record:object
+    recover_terminal_anchor:object=_no_terminal_anchor
 
 def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink=None,prior_seed_factory=None,history_review=None,prepared_history_review=False,reviewed_revision=None):
     """Pure construction of an explicit binder; does not connect or run here."""
@@ -385,6 +409,7 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
             raise ValueError('INCOMPLETE_NATIVE_BUILD_ATTESTATIONS')
         b=worker.freqtrade
         plan=OriginalPlan(worker,inputs.wall,inputs.mono,inputs.original_checkpoint_cursor)
+        plan.recover_terminal_anchor=inputs.recover_terminal_anchor
         if b.config['dry_run'] is not True or not b.native_paper_exchange():
             raise ValueError('NATIVE_DRY_RUN_REQUIRED')
         end=plan.startup_boundary()

@@ -483,6 +483,15 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_original_revisit_offer.py ]; then
+                failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; see packaged fixture traceback}"
+                printf '%s\n' '### C11 same-close original strategy offer' \
+                    '- Failed step: packaged native original revisit.' \
+                    '- Case: feature warmup completed the exact close before the original owner planned it.' \
+                    '- Expected: same-contract preterminal anchor makes one original terminal route available; missing anchor stays fenced.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             exit 2
         fi
         cat "$provenance_log"
