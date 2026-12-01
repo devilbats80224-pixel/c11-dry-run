@@ -957,4 +957,8 @@ case "$2" in package-entry)
         sh "$0" "$1-renewed-custody" warm-renewed-custody "$3"
         sh "$0" "$1-renewed-custody-held" warm-renewed-custody-held "$3"
         ;;
+    cached-stale)
+        cold "$2"
+        sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        ;;
     warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
