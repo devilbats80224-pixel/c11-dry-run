@@ -15,7 +15,8 @@ def millis():
 
 def decode_page(p):
     fields={'symbol','start','stop','count','width'}
-    if (type(p) is not dict or set(p) not in (fields,fields|{'bootstrap'},fields|{'bootstrap','sweep_subset'})
+    if (type(p) is not dict or set(p) not in (fields,fields|{'bootstrap'},fields|{'bootstrap','sweep_subset'},
+                                                     fields|{'bootstrap','terminal_subset'})
             or any(p[k] is not True for k in set(p)-fields)):
         raise PeerHold('C11_SHARED_PAGE_SHAPE')
     s,a,b,n,w=(p[k] for k in ('symbol','start','stop','count','width'))
@@ -73,7 +74,7 @@ async def serve(sock,abi,session):
                     if tag in parked or tag in running:raise PeerHold('C11_SHARED_DUPLICATE_TAG')
                     page=x['page']
                     parked[tag]=(decode_page(page),page.get('bootstrap') is True,
-                                 page.get('sweep_subset') is True)
+                                 (page.get('sweep_subset') is True or page.get('terminal_subset') is True))
                     await send({'ready':tag,'abi':abi},256)
                 elif set(x)=={'go','until'}:
                     until=x['until'];p=parked.pop(tag,None);now=millis()
