@@ -295,7 +295,15 @@ class WarmReleaseBinding:
                 or not sc.plan.can_rebind_provisional(first,s,sc.wall())):
             return False
         active=sc.plan.accepted_candidate(s)
-        start=sc.plan.checkpoint_cursor(sc.worker.freqtrade,active,s.end) if active is not None else None
+        bot=sc.worker.freqtrade
+        start=sc.plan.checkpoint_cursor(bot,active,s.end) if active is not None else None
+        if start==s.end and callable(getattr(sc.plan,'recover_terminal_anchor',None)):
+            # Feature warmup advanced the original cursor to this close.
+            # The reviewed preterminal checkpoint is an exact same-lineage
+            # readback; reuse it to read archived data, never to open a wire.
+            anchor=sc.plan.recover_terminal_anchor(bot,active,s.end)
+            if anchor==s.end-QUARTER:
+                start=anchor
         if type(start) is not int or not self.eligible(s,start):
             return False
         self.data_scope=s
