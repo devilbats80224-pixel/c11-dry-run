@@ -1003,6 +1003,7 @@ def main(outer):
             assert any(r.generation==publication.late_fixture and r.pair==PAIR for r in fresh)
             replay_verified_provider_cooldown(observed,clock[0])
             baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
+            baseline_request_offset=len(exact_requests)
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER
@@ -1209,8 +1210,14 @@ def main(outer):
             custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
             assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
                 'C11_CUSTODY_ORIGINAL_NATIVE_CALLBACK_COUNT',advice)
-            assert sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)==baseline_wires, (
-                'C11_CUSTODY_RENEWED_WIRE_NOT_ZERO')
+            extra=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)-baseline_wires
+            if extra:
+                changed=tuple(tf for symbol,tf,_ in exact_requests[baseline_request_offset:] if symbol=='STBLUSDT')
+                assert len(changed)==extra, 'C11_CUSTODY_INCONSISTENT_WIRE_RECEIPT'
+                # Aggregate only the allowlisted timeframes of the fixed fixture.
+                kind_counts=tuple(changed.count(tf) for tf in ('1m','5m','15m'))
+                print('C11_CUSTODY_FRESH_EXTRA_WIRE_COUNTS',extra,*kind_counts,flush=True)
+            assert extra==0, 'C11_CUSTODY_RENEWED_WIRE_NOT_ZERO'
             analyzed,_=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')
             assert not analyzed.empty and int(analyzed.iloc[-1]['date'].timestamp()*1000)==E-900000
             canonical=policy.bars.range('STBLUSDT',900000,E-900000,E,clock[0])
