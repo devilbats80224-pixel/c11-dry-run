@@ -336,7 +336,7 @@ class WarmReleaseBinding:
 
     def _typed_candidate_batches(self,first,s):
         from native_minute_projection import project
-        from typed_terminal_receipt import TypedTerminalReceipt
+        from typed_terminal_receipt import TerminalConstituentReceipt,TypedTerminalReceipt
         sc=self.sc
         bot=sc.worker.freqtrade
         now=sc.wall()
@@ -352,7 +352,7 @@ class WarmReleaseBinding:
                 or sc.plan.accepted_candidate(s) is None):
             return None
         row=sc.typed_warm_terminal(s,now)
-        if type(row) is not TypedTerminalReceipt:
+        if type(row) not in (TerminalConstituentReceipt,TypedTerminalReceipt):
             return None
         prefix=self.prefix[s]
         if type(prefix) is not tuple:

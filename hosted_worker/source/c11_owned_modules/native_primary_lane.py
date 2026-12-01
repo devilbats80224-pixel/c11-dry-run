@@ -32,6 +32,7 @@ class NativePrimaryLane:
         self.sweep_marker=None
         self.sweep_hints={}
         self._typed_evidence={}
+        self._terminal_constituents={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -75,8 +76,8 @@ class NativePrimaryLane:
                 and (s.generation,s.end,s.pair) not in self.owner.run.plan.last)
 
     def receipt_authority(self,j,witness,grant):
-        from typed_terminal_receipt import terminal
-        if get_ident()!=self.thread or not terminal(j):
+        from typed_terminal_receipt import terminal,terminal_fragment
+        if get_ident()!=self.thread or not (terminal(j) or terminal_fragment(j)):
             return False
         f,s=witness.fact,witness.scope
         now=self.owner.run.wall()
@@ -90,6 +91,9 @@ class NativePrimaryLane:
         proof=self._typed_evidence.get(scope.symbol)
         if proof is None:
             return None
+        from typed_terminal_receipt import TerminalConstituentReceipt
+        if type(proof) is TerminalConstituentReceipt:
+            return proof if proof.matches_scope(scope,now) else None
         if now>=proof.job.expires or (scope.end,scope.generation)>(proof.job.end,proof.job.generation):
             # Do not preserve an expired in-memory route claim. Durable raw
             # data remains ordinary data and grants no new-scope ownership.
@@ -117,6 +121,7 @@ class NativePrimaryLane:
             return
         if end!=self.marker:
             self._typed_evidence.clear()
+            self._terminal_constituents.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()
@@ -326,8 +331,12 @@ class NativePrimaryLane:
                 'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,left,right,now)))
             for a,b in sweep_missing_minute_ranges(left,right,present,busy):
                 yield a,b,(a%QUARTER!=0 or b%QUARTER!=0)
-        if terminal in missing and not any(a<end and b>terminal for a,b in busy):
-            yield terminal,end,False
+        if terminal in missing:
+            present=tuple(r[0] for r in self.owner.store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(symbol,MINUTE,terminal,end,now)))
+            for a,b in sweep_missing_minute_ranges(terminal,end,present,busy):
+                yield a,b,(a,b)!=(terminal,end)
 
     def partial_history_aggregates(self,symbol,new,now,width):
         # Join the incoming gaps to exactly those already-admitted rows. A
@@ -440,9 +449,9 @@ class NativePrimaryLane:
         due=lambda:self.authority(j,witness)
         sent,received,raw=data
         retain_raw_only=not due() and self.receipt_authority(j,witness,sent)
+        from typed_terminal_receipt import TerminalFragmentReceipt,TypedTerminalReceipt,terminal_fragment
         if retain_raw_only:
-            from typed_terminal_receipt import TypedTerminalReceipt
-            if type(data) is not TypedTerminalReceipt or not data.matches(j,s,o.run.wall()):
+            if type(data) not in (TypedTerminalReceipt,TerminalFragmentReceipt) or not data.matches(j,s,o.run.wall()):
                 self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
                 return
             # The original job still owns its strategy handoff. Only write
@@ -452,7 +461,6 @@ class NativePrimaryLane:
         if not due():
             self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
-        from typed_terminal_receipt import TypedTerminalReceipt
         typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
         def retain_after_write():
             if typed and due():
@@ -465,6 +473,27 @@ class NativePrimaryLane:
             def bar(r):return ClosedBar(r[0],received,*(float(r[u]) for u in (1,2,3,4,5,7)))
             if retain_raw_only:
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
+                self.audit(j,'PERSISTED',response_ms=received)
+                return
+            if terminal_fragment(j):
+                incoming=tuple(map(bar,ar))
+                quarters=(() if getattr(witness,'projection_only',False)
+                          else self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),QUARTER))
+                fives=(self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),FIVE)
+                       if getattr(witness,'rpd_refill',False) else ())
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,fives),(QUARTER,quarters)),due)
+                if due() and type(data) is TerminalFragmentReceipt and data.matches(j,s,o.run.wall()):
+                    from typed_terminal_receipt import compose_terminal
+                    key=(j.symbol,j.generation,j.end)
+                    for prior in tuple(self._terminal_constituents):
+                        if prior[0]==j.symbol and prior!=key:
+                            del self._terminal_constituents[prior]
+                    known=self._terminal_constituents.setdefault(key,{})
+                    if len(known)<QUARTER//MINUTE:
+                        known[j.ticket]=data
+                    proof=compose_terminal(tuple(known.values()),s,o.run.wall())
+                    if proof is not None:
+                        self._typed_evidence[j.symbol]=proof
                 self.audit(j,'PERSISTED',response_ms=received)
                 return
             if getattr(witness,'projection_only',False):
