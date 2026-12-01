@@ -977,5 +977,13 @@ case "$2" in
     warm-terminal-gap) nov_partition=7;;
 esac
 if [ -n "$nov_partition" ]; then
-    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition"
+    sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
+    primary_pid=$!
+    sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" &
+    route_pid=$!
+    primary_rc=0
+    route_rc=0
+    wait "$primary_pid" || primary_rc=$?
+    wait "$route_pid" || route_rc=$?
+    test "$primary_rc" = 0 && test "$route_rc" = 0
 fi
