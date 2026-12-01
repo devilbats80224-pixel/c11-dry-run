@@ -38,8 +38,77 @@ def assert_reason(reason, meter):
         )), (stage, reason)
 
 
+def provider_receipt_only_admission():
+    from public_meter import PublicWire
+
+    tick=[clock]
+    meter=SharedNativeBudget(lambda:tick[0])
+    meter.set_scope(GENERATION,E)
+
+    def direct(ticket):
+        return SimpleNamespace(ticket=ticket, generation=GENERATION, end=E, weight=2,
+                               native_task=None, expires=E+60_000)
+
+    def typed(ticket):
+        return PrimaryMinuteJob(SYMBOL,GENERATION,E,E+60_000,E-900_000,E,ticket)
+
+    # Shared accounting may be partial, saturated-looking or stale.
+    # None of these observations are an actual provider refusal.
+    before=direct("ac"*16)
+    assert meter.try_reserve(before) is not None, (
+        "C11_PREEMPTIVE_MISSING_HEADER_BLOCKED_VALID_MARKET_DATA",meter.last_reserve_status)
+    meter.mark_unaccounted()
+    meter.note_authoritative_ip_header(tick[0],2400,2400)
+    ask=typed("ad"*16)
+    token=meter.try_reserve_history(ask)
+    assert token is not None, ("C11_PREEMPTIVE_ESTIMATE_BLOCKED_TYPED_MARKET_DATA",meter.last_history_hold)
+    assert meter.claim_history_send(token,ask)
+    assert meter.costs==(1,ask.weight) and meter.history_costs==(1,ask.weight)
+    # Retain the daily caller ownership and clock, without guessing when the
+    # rolling provider-side OI pool rejects requests.
+    for _ in range(1001):
+        meter.claim_public_oi_before_wire()
+    assert len(meter.oi_5m)==1001
+
+    endpoint='https://fapi.binance.com/fapi/v1/time'
+    wire=PublicWire(meter,lambda *_:None,lambda:tick[0],lambda:2400)
+    req=SimpleNamespace(url=endpoint,method='GET',headers={},body=None)
+    limited=lambda code:SimpleNamespace(url=endpoint,status_code=code,history=[],
+                                       headers={'Retry-After':'2'})
+    # Confirm a reservation racing a real response cannot cross the fence.
+    later=direct("ae"*16)
+    reserved=meter.try_reserve(later)
+    assert reserved is not None
+    wire.wrap_sync_send(lambda *_args,**_kwargs:limited(503))(req,verify=True)
+    changed=limited(429)
+    changed.url=endpoint+'?wrong=1'
+    wire.wrap_sync_send(lambda *_args,**_kwargs:changed)(req,verify=True)
+    wire.wrap_sync_send(lambda *_args,**_kwargs:limited(429))(req,verify=False)
+    assert meter.claim_send(reserved,later), 'C11_UNVERIFIED_PROVIDER_RATE_FALSE_PAUSE'
+    racing=typed("af"*16)
+    granted=meter.try_reserve_history(racing)
+    assert granted is not None
+    wire.wrap_sync_send(lambda *_args,**_kwargs:limited(429))(req,verify=True)
+    assert not meter.claim_history_send(granted,racing)
+    assert meter.last_history_hold=='HISTORY_BUDGET_PAUSED'
+    tick[0]+=1999
+    assert meter.try_reserve(direct("aa"*16)) is None
+    tick[0]+=1
+    assert meter.try_reserve(direct("aa"*16)) is not None
+    wire.wrap_sync_send(lambda *_args,**_kwargs:limited(418))(req,verify=True)
+    assert meter.try_reserve_history(typed("bb"*16)) is None
+    tick[0]+=2000
+    assert meter.try_reserve_history(typed("bb"*16)) is not None, 'C11_PROVIDER_418_EXPLICIT_RETRY_AFTER_IGNORED'
+    assert meter.try_reserve(SimpleNamespace(**{**vars(direct("cc"*16)),"generation":GENERATION+1})) is None
+    print("C11_SHARED_MARKET_ACCOUNTING_OBSERVES_UNTIL_VERIFIED_PROVIDER_REFUSAL")
+
+
+provider_receipt_only_admission()
+
 def main():
-    assert_reason("HISTORY_BUDGET_IP_RESERVE", make_meter(used=2399))
+    near=make_meter(used=2399)
+    t=near.try_reserve_history(page(1))
+    assert t is not None and near.claim_history_send(t,page(1))
     paused = make_meter()
     paused.optional_wire_fault(429, 60000)
     assert_reason("HISTORY_BUDGET_PAUSED", paused)
@@ -65,9 +134,9 @@ def main():
     token = meter.try_reserve_history(ticket)
     assert token is not None
     meter.account_incumbent_before_wire(2)
-    assert not meter.claim_history_send(token, ticket)
-    assert meter.last_history_hold == "HISTORY_BUDGET_IP_RESERVE"
-    assert meter.costs == (71, 143)
+    assert meter.claim_history_send(token, ticket)
+    assert meter.last_history_hold is None
+    assert meter.costs == (72, 145)
     # Seven fully cold candidates (eight exact pages each) sharing the
     # actual IP meter with native requests. Data-only preservation must not
     # eat the direct request cap or extend any signal's lease.
@@ -100,8 +169,8 @@ def main():
     token=meter.try_reserve_history(another)
     assert token is not None, "C11_TYPED_REFILL_BLOCKED_BY_DIRECT_RESERVE"
     meter.note_authoritative_ip_header(clock, 2399, 2400)
-    assert not meter.claim_history_send(token, another)
-    assert meter.last_history_hold == "HISTORY_BUDGET_IP_RESERVE"
+    assert meter.claim_history_send(token, another)
+    assert meter.last_history_hold is None
     print("C11_MIXED_CLOSE_PRESSURE_REASON_AND_GRANT_ACCOUNTING_PASS")
 
 
@@ -111,18 +180,18 @@ def refill_uses_measured_ip_headroom_not_a_static_reserve():
     def job(index,symbol):
         return PrimaryMinuteJob(symbol,GENERATION,E,E+60_000,E-900_000,E,
                                 f"{900+index:032x}")
-    # Verified header leaves two weight. Distinct candidates should both
-    # reserve before either completes; a third cannot overrun the true cap.
+    # The weight header is an observation, not a provider denial. Each
+    # candidate can reserve under the same live scope before any response.
     a,b,c=(job(i,x) for i,x in enumerate(('FIRSTUSDT','SECONDUSDT','THIRDUSDT')))
     ta=meter.try_reserve_history(a)
     tb=meter.try_reserve_history(b)
     assert ta is not None and tb is not None,(
         'C11_FIXED_RESERVE_BLOCKS_REAL_IP_HEADROOM',meter.last_history_hold)
-    assert meter.try_reserve_history(c) is None
+    tc=meter.try_reserve_history(c)
+    assert tc is not None
     assert meter.claim_history_send(ta,a) and meter.claim_history_send(tb,b)
-    assert meter.try_reserve_history(c) is None
     meter.optional_wire_fault(429,90_000)
-    assert meter.try_reserve_history(c) is None
+    assert not meter.claim_history_send(tc,c)
     assert meter.last_history_hold=='HISTORY_BUDGET_PAUSED'
     print('C11_DATA_REFILL_HONORS_ACTUAL_IP_HEADROOM_AND_BACKOFF')
 
@@ -154,7 +223,7 @@ def known_send_lost_response_does_not_freeze_other_candidates():
     denied=make_meter(used=20)
     denied.account_incumbent_before_wire(None)
     denied.note_authoritative_ip_header(clock,30,2400)
-    assert_reason('HISTORY_SHARED_METER_UNKNOWN',denied)
+    assert denied.unknown_incumbent and denied.try_reserve_history(page(1)) is not None
     meter.optional_wire_fault(429,60_000)
     assert_reason('HISTORY_BUDGET_PAUSED',meter)
     # Run the same causal path through CCXT's installed async transport wrapper.
@@ -174,7 +243,7 @@ def known_send_lost_response_does_not_freeze_other_candidates():
         else:
             raise AssertionError('C11_ASYNC_TIMEOUT_NOT_OBSERVED')
         if not verified:
-            assert_reason('HISTORY_SHARED_METER_UNKNOWN',local)
+            assert local.unknown_incumbent and local.try_reserve_history(page(1)) is not None
             return
         assert await awire.wrap_async_request(delivered,is_verified,True)('GET',endpoint) is exact
         assert local.meta==(clock//60_000,30,2400)
@@ -218,9 +287,11 @@ def wire_receipt_does_not_double_count_or_settle_another_send():
     assert separate.run(meter.claim_history_send,ta,a)
     assert meter.claim_history_send(tb,b)
     meter.note_authoritative_ip_header(clock,2398,2400,own_receipt=True)
-    assert meter.try_reserve_history(page(9103,1)) is None, 'C11_OTHER_PENDING_NOT_BILLED'
+    assert meter._unreflected(clock//60_000)==a.weight, 'C11_OTHER_PENDING_NOT_BILLED'
+    assert meter.try_reserve_history(page(9103,1)) is not None
     separate.run(lambda:meter.note_authoritative_ip_header(clock,2400,2400,own_receipt=True))
-    assert meter.try_reserve_history(page(9104,1)) is None
+    assert meter._unreflected(clock//60_000)==0
+    assert meter.try_reserve_history(page(9104,1)) is not None
     meter=make_meter(used=2396)
     job=page(9105)
     token=meter.try_reserve_history(job)

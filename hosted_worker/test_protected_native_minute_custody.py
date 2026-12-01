@@ -126,7 +126,12 @@ def run(control, *, verify_adoption=False):
         print('C11_CUSTODY_NEW_OWNER_REVALIDATED_EXACT_RAW_AS_OF_WITHOUT_WIRE',flush=True)
         meter=SharedNativeBudget(clock)
         meter.set_scope(g+1,END)
-        meter.note_authoritative_ip_header(now[0],2400,2400)
+        from types import SimpleNamespace
+        from public_meter import PublicWire
+        endpoint='https://fapi.binance.com/fapi/v1/time'
+        PublicWire(meter,lambda *_:None,clock,lambda:2400).optional_after(
+            SimpleNamespace(url=endpoint),SimpleNamespace(url=endpoint,history=[],status_code=429,
+            headers={'Retry-After':'30'}),{'verify':True})
         new_task,new_scope,new_ticket=plan(bot)[2][0]
         job=Job(new_ticket,SYMBOL,g+1,END,new_scope.expires,'1m',1,new_task,new_ticket)
         assert meter.try_reserve(job) is None and meter.last_reserve_status=='submit_rate'
