@@ -86,7 +86,6 @@ class NativePrimaryLane:
             return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
-                and (not j.exact_partial or getattr(witness,'rpd_refill',False) is True)
                 and self.current(f,s,self.owner.run.wall()))
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
@@ -154,12 +153,8 @@ class NativePrimaryLane:
                     # terminal request still owns only the last quarter.
                     missing={t for t in missing if t>=end-QUARTER}
                 busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol))
-                if not rpd_refill:
-                    for start,stop in busy:
-                        missing.difference_update(range(start,stop,QUARTER))
                 if not missing:continue
-                pages=(self.exact_rpd_pages(f.symbol,end,now,missing,busy) if rpd_refill
-                       else ((start,stop,False) for start,stop in all_missing_pages(end,missing)))
+                pages=self.exact_primary_pages(f.symbol,end,now,missing,busy)
                 # A settled no-signal is not proof of stored 1m coverage.
                 # Restore missing raw minutes without reopening that verdict.
                 # Give decision-bearing candidates the whole tick first.
@@ -306,7 +301,7 @@ class NativePrimaryLane:
         except (Refused,ValueError,TypeError):
             self.audit(j,'PERSIST_REJECTED','SWEEP_NATIVE_BATCH_REFUSED',response_ms=received)
 
-    def exact_rpd_pages(self,symbol,end,now,missing,busy):
+    def exact_primary_pages(self,symbol,end,now,missing,busy):
         # The last quarter retains its original independently typed proof.
         terminal=end-QUARTER
         for left,right in all_missing_pages(end,missing-{terminal}):
@@ -318,7 +313,7 @@ class NativePrimaryLane:
         if terminal in missing and not any(a<end and b>terminal for a,b in busy):
             yield terminal,end,False
 
-    def partial_rpd_fives(self,symbol,new,now):
+    def partial_history_aggregates(self,symbol,new,now,width):
         # Join the incoming gaps to exactly those already-admitted rows. A
         # non-contiguous missing block cannot mint a premature wider candle.
         store=self.owner.store
@@ -330,9 +325,9 @@ class NativePrimaryLane:
                 rows.extend((hit,) if hit is not None else store.range(sym,width,minute,minute+MINUTE,at))
             return tuple(rows)
         view=SimpleNamespace(range=read)
-        fields={bar.open_ms//FIVE*FIVE for bar in new}
-        return tuple(bar for t in sorted(fields) if not store.range(symbol,FIVE,t,t+FIVE,now)
-                     for bar in project_closed_minutes(view,symbol,FIVE,t,t+FIVE,now) or ())
+        fields={bar.open_ms//width*width for bar in new}
+        return tuple(bar for t in sorted(fields) if not store.range(symbol,width,t,t+width,now)
+                     for bar in project_closed_minutes(view,symbol,width,t,t+width,now) or ())
 
     def missing_recent_rpd_minutes(self,f,s,now):
         # The 15m primary has already run. Reuse it and independently collect
@@ -451,11 +446,20 @@ class NativePrimaryLane:
                 return
             if getattr(witness,'rpd_refill',False):
                 incoming=tuple(map(bar,ar))
-                five=(self.partial_rpd_fives(j.symbol,incoming,o.run.wall()) if j.exact_partial
+                five=(self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),FIVE) if j.exact_partial
                       else tuple(bar(roll(ar[i:i+5],ar[i][0],FIVE)) for i in range(0,len(ar),5)))
                 o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,five),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
                 retain_after_write()
+                return
+            if j.exact_partial:
+                incoming=tuple(map(bar,ar))
+                quarters=self.partial_history_aggregates(j.symbol,incoming,o.run.wall(),QUARTER)
+                o.store.record_owner_primary_batch(j.symbol,
+                    ((MINUTE,incoming),(FIVE,()),(QUARTER,quarters)),due)
+                self.audit(j,'PERSISTED',response_ms=received)
+                # The projected prefix is data only. The next original cycle
+                # verifies the whole independent terminal and strategy input.
                 return
             hist=[];terminal=[]
             for i in range(0,len(ar),15):
