@@ -213,12 +213,17 @@ class SharedHistoryForwarder:
             reason='SWEEP_INVALID_SUBSET'
         elif count!=job.n: reason='ROW_COUNT'
         else:
-            self.audit(job,'REPLY_ACCEPTED',**evidence)
             from primary_only_route import PrimaryMinuteJob
             proof=None
             if type(job) is PrimaryMinuteJob:
-                from typed_terminal_receipt import received_terminal
-                proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+                from typed_terminal_receipt import received_fragment,received_terminal,terminal_fragment
+                proof=(received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+                       or received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent))
+                if terminal_fragment(job) and proof is None:
+                    self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)
+                    self.finish(tag,None)
+                    return
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
             self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
             return
         # A rejected result with a witnessed request may use independently
