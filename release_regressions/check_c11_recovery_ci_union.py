@@ -7,6 +7,13 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 STARTUP_REGRESSIONS={
     'test_typed_terminal_receipt.py',
+    'test_primary_parallel_receipt.py',
+    'test_warm_typed_conflict.py',
+    'test_protected_native_minute_custody.py',
+    'test_incumbent_entry_evidence.py',
+    'test_incumbent_original_atr_projection.py',
+    'test_typed_rpd_hold_unspent.py',
+    'test_stale_cursor_minute_bridge.py',
     'test_original_revisit_offer.py',
     'test_original_unwired_retry.py',
     'test_stale_analyzed_cache_revisit.py',
