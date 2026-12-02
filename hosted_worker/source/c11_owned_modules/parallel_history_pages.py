@@ -54,10 +54,14 @@ class PendingHistoryPages:
             if not kept:
                 lane.close()
 
-    def drain(self, complete):
+    def drain(self, complete, *, ready_only=False):
         self._check_owner()
         for key, (job, fact, lane) in tuple(self.pending.items()):
-            result = lane.tick()
+            if ready_only:
+                take_ready=getattr(lane,'take_ready',None)
+                result=take_ready() if callable(take_ready) else None
+            else:
+                result = lane.tick()
             if result is None:
                 continue
             reply_job, payload = result
