@@ -106,3 +106,16 @@ as permission for a broad 499-row request. The replay now deliberately
 drops only the independent candidate's volatile 15m cache before renewal,
 and retains one genuine native callback plus unchanged actual held
 protection and zero new wires as acceptance criteria.
+
+### 同一候選整合核對：#169–#172
+
+以 #172 封裝查核的原始提交為主線，原生與輔助路線保持一份版本紀錄。#169、#171、#172 完整程式與測試歷史保留；#170 的四份程式／CI檔案變更單獨套入，未重新加入其獨立版記錄。#171 與 #172 的獨立版記錄被本段吸收，其程式與測試未刪除。
+
+|來源|來源提交|驗收保留|
+|---|---|---|
+|#169|`c0e8e6ee198c176a955655cd7aaecbcd4f83c553`|原 16 條來源與封裝案例、受管持倉保護和獨立候選 15m 復用。|
+|#170|`b73d5f022db923df7418a35d617573571b996577`|`test_compiled_owner_no_ticket_quota.py`，移除程式自設 96 張請求票限制，保留去重及供應商 429/418。|
+|#171|`9eaf8e1ed600533f099a15ad55bdc8cad1c8a40e`|`test_warm_exact_gap_fallback.py`，依原策略實際資料需求決定 1m 進場範圍；30 分鐘原出場脈絡不變。|
+|#172|`837325536086c0a3a87e7a497f210620a2ae78c6`|`test_terminal_authenticated_subset.py`，保留本範圍有來源的稀疏資料，只補真實缺口，並要求正式封裝獨立證明原策略回呼一次。|
+
+只有各獨立修正與最終整合的最新提交都經 Actions 驗證後方可評估合併。這不意味所有歷史儲存內容都有可驗來源；#172 仍限於同世代可驗明來源及有效視窗，沒有將普通舊資料提升為現行決策證明。

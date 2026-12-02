@@ -475,7 +475,7 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
                    executor=executor,global_limiter=budget,
                    handle_attested=lambda w,e,g:w is worker and e is executor and g is budget,
                    prewire_authority=plan.transport_still_due)
-            ready=Ready(wall=inputs.wall,authority=plan.current,original_store=b.policy.bars,max_requests=96,effective_expiry=plan.effective_expiry)
+            ready=Ready(wall=inputs.wall,authority=plan.current,original_store=b.policy.bars,effective_expiry=plan.effective_expiry)
             adapter=StrictInitialReadyAdapter(ready,inputs.wall,executor.capture)
             publisher=NativePublisher(b,wall=inputs.wall,authority=plan.current,
                          accepted_candidate=plan.accepted_candidate,remaining=inputs.original_protection_remaining)
