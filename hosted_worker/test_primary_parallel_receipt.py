@@ -66,6 +66,8 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
     if delayed_owner:
         assert lane.result is not None and lane.result[1] is not None, 'C11_FIXTURE_RECEIPT_NOT_ACCEPTED'
         now[0]=end+61_671
+        if fault=='withdrawn_before_drain':held.current=False
+        if fault=='next_close':now[0]=end+900_000
     native.pending.drain(native.complete)
     landed=store.range(sym,60_000,job.start,job.stop,owner.run.wall())
     expected=0 if fault is not None else 15
@@ -74,6 +76,10 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
         code='C11_AUTHENTIC_HTTP_200_BEFORE_EXPIRY_LOST_AT_LATE_OWNER_DRAIN'
     assert len(landed)==expected, (code,fault,expected,len(landed))
     assert not store.range(sym,900_000,job.start,job.stop,owner.run.wall()),'C11_OVERLAP_CREATED_WIDE_BAR'
+    if delayed_owner and fault is None:
+        assert not store.range(sym,60_000,job.start,job.stop,end+56_912), 'C11_LATE_OWNER_DRAIN_BACKDATED_READABLE_CLOCK'
+        assert all(x.received_ms==end+61_671 for x in landed)
+        assert not native.authority(job,witness), 'C11_LATE_OWNER_DRAIN_EXTENDED_ORIGINAL_LEASE'
     held.current=False
     assert not native.receipt_authority(job,witness,data[0]),'C11_REMOVED_SCOPE_MUST_NOT_PERSIST'
     assert not native._typed_evidence,'C11_OVERLAP_CANNOT_MINT_TYPED_ENTRY_AUTHORITY'
@@ -82,5 +88,6 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
 already_granted_primary_survives_same_scope_original_wire()
 for bad in (None,'source','interval','unmetered','ticket'):
     already_granted_primary_survives_same_scope_original_wire(historical=True,fault=bad)
-already_granted_primary_survives_same_scope_original_wire(delayed_owner=True)
+for delayed in (None,'withdrawn_before_drain','next_close'):
+    already_granted_primary_survives_same_scope_original_wire(delayed_owner=True,fault=delayed)
 print('C11_GRANTED_TERMINAL_DATA_SHARES_ORIGINAL_WIRE_PASS')

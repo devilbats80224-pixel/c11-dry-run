@@ -2,13 +2,14 @@
 from threading import get_ident
 
 class PendingHistoryPages:
-    def __init__(self, make, authority, *, parallel_ranges=False, audit=None, receipt_authority=None, on_unreadable=None):
+    def __init__(self, make, authority, *, parallel_ranges=False, audit=None, receipt_authority=None, on_unreadable=None, retain_accepted=None):
         self.make, self.authority = make, authority
         self.owner = get_ident()
         self.parallel_ranges = parallel_ranges
         self.audit = audit
         self.receipt_authority = receipt_authority
         self.on_unreadable = on_unreadable
+        self.retain_accepted = retain_accepted
         self.pending = {}
         self.closed = False
 
@@ -73,6 +74,8 @@ class PendingHistoryPages:
                             persistent=self.receipt_authority(job,fact,payload.grant_ms)
                 if persistent or self.authority(job, fact):
                     complete(job, fact, payload)
+                elif self.retain_accepted is not None and self.retain_accepted(job,fact,payload):
+                    continue
                 elif self.audit is not None:
                     self.audit(job,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             elif (reply_job is job and callable(self.on_unreadable)
