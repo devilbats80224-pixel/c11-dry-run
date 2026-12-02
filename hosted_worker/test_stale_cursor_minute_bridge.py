@@ -16,7 +16,7 @@ ORIGIN = T - 365 * 96 * Q
 
 
 
-def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=False):
+def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=False, partial_first=False):
     symbol = '陌生候選USDT'
     first = T - (300 if gap_quarters is None else gap_quarters) * Q
     origin = first - Q
@@ -51,6 +51,9 @@ def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=
             j = self.job
             rows = [[t,'100','104','99','101','10',t+M-1,'1000',5,'4','400','0']
                     for t in range(j.start,j.stop,M)]
+            if partial_first and len(calls)==1:
+                # Authenticated HTTP 200 with two disjoint, closed fragments.
+                rows=rows[:7]+rows[11:14]
             return j,(wall-1,wall,rows)
         def close(self):
             pass
@@ -95,6 +98,30 @@ def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=
             payload,=store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(symbol,)).fetchone()
             assert RpdState.restore(payload).next_open==first+PAGE
             assert not store.range(symbol,M,T-Q,T,wall)
+            return
+        if partial_first:
+            cutoff=T-Q
+            returned={first+i*M for i in (*range(7),*range(11,14))}
+            loop.tick([fact],has_headroom=lambda:not loop.pending.busy(symbol))
+            assert calls==[(first,first+PAGE)]
+            loop.tick([fact],has_headroom=lambda:not loop.pending.busy(symbol))
+            saved={row[0] for row in store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=?',(symbol,M))}
+            assert returned<=saved, (
+                'C11_ORDINARY_PARTIAL_REPLY_DISCARDED',len(returned),len(returned & saved))
+            assert all(not (set(range(a,b,M))&returned) for a,b in calls[1:]), (
+                'C11_ORDINARY_PARTIAL_RECEIPT_DUPLICATED')
+            for _ in range(40):
+                loop.tick([fact],has_headroom=lambda:not loop.pending.busy(symbol))
+                payload,=store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(symbol,)).fetchone()
+                if RpdState.restore(payload).next_open==cutoff:
+                    break
+            assert RpdState.restore(payload).next_open==cutoff, 'C11_ORDINARY_PARTIAL_CURSOR_NOT_AT_TARGET'
+            requested=[t for a,b in calls[1:] for t in range(a,b,M)]
+            expected=set(range(first,cutoff,M))-returned
+            assert len(requested)==len(expected) and set(requested)==expected, (
+                'C11_ORDINARY_PARTIAL_WRONG_REMAINDER',len(expected),len(set(requested)))
+            print('C11_ORDINARY_PARTIAL_RESUMES_ONLY_THE_ACTUAL_MISSING_OPENS')
             return
         if gap_quarters is not None:
             cutoff=T-Q  # the live original Worker owns the terminal close
@@ -253,6 +280,7 @@ def retained_minutes_repair_only_missing_derivatives_without_wire():
 
 
 def main():
+    owner_replay(gap_quarters=300, partial_first=True)
     for symbol in ('NEWCONTRACTUSDT', '陌生候選USDT'):
         fact = N(symbol=symbol, origin=ORIGIN, boundary=T, generation=8)
         cursor = T - 300 * Q + 5 * M

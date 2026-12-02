@@ -205,15 +205,16 @@ class SharedHistoryForwarder:
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
         from primary_only_route import SweepMinuteJob,terminal_fragment
         from direct_quarter_lane import DirectQuarterJob
+        from admission_minute_job import MinuteHistoryJob
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
         elif type(received) is not int or not sent<=received<=min(self.wall(),sent+MAX_RESPONSE_MS): reason='RECEIPT_TIME'
         elif getattr(job,'bootstrap',False) is True and (type(wire_ms) is not int or not sent<=wire_ms<=received):
             reason='BOOTSTRAP_WIRE_TIME'
-        elif type(job) in (SweepMinuteJob,DirectQuarterJob):
-            # Exact subset is specific to the data-only historical sweep.
-            # Never create typed terminal evidence from this response.
+        elif type(job) in (SweepMinuteJob,DirectQuarterJob,MinuteHistoryJob):
+            # Data-only requests may supply a verified subset. Never create
+            # typed terminal strategy evidence from a historical response.
             rows=None
             if (count is not None and 0<count<=job.n and job.valid(sent)
                     and job.valid(wire_ms) and job.valid(received) and self.budget.already_sent(token)):
