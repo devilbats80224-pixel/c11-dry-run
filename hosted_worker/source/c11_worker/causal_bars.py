@@ -157,6 +157,34 @@ class CausalBars:
             else:
                 self.db.execute('INSERT INTO candle VALUES (?,?,?,?,?,?,?,?,?,?)', (*key, bar.received_ms, *values))
 
+    def retain_authenticated_minute_rows(self, symbol, pairs, proof, observed, authority):
+        """Keep data-only alternate observations without changing canonical rows."""
+        need(not self.db.in_transaction and type(pairs) is tuple and type(proof) is str
+             and len(proof)==64, 'C11_RETAIN_MINUTE_SHAPE')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            need(authority() is True, 'C11_OWNER_BATCH_AUTHORITY')
+            for bar, raw in pairs:
+                need(type(bar) is ClosedBar and bar.valid(MINUTE) and bar.received_ms==observed
+                     and type(raw) is tuple and len(raw)==12 and raw[0]==bar.open_ms,
+                     'C11_RETAIN_MINUTE_SHAPE')
+                prior=self.db.execute('SELECT received_ms,op,high,low,close,volume,quote FROM candle '
+                                      'WHERE symbol=? AND width=? AND open_ms=?',
+                                      (symbol,MINUTE,bar.open_ms)).fetchone()
+                if prior is None:
+                    self._record_checked_rows(symbol,MINUTE,(bar,))
+                elif prior[1:]!=bar.payload():
+                    self.db.execute('CREATE TABLE IF NOT EXISTS retained_minute_observation ('
+                                    'symbol TEXT NOT NULL, opened_ms INTEGER NOT NULL, '
+                                    'proof TEXT NOT NULL, visible_ms INTEGER NOT NULL, '
+                                    'canonical TEXT NOT NULL, observed_raw TEXT NOT NULL, '
+                                    'PRIMARY KEY(symbol,opened_ms,proof))')
+                    self.db.execute('INSERT OR IGNORE INTO retained_minute_observation VALUES (?,?,?,?,?,?)',
+                                    (symbol,bar.open_ms,proof,observed,
+                                     json.dumps(prior,separators=(',',':'),allow_nan=False),
+                                     json.dumps(raw,separators=(',',':'),allow_nan=False)))
+            need(authority() is True, 'C11_OWNER_BATCH_AUTHORITY')
+
     def stage_retained_quarter_selection(self, symbol, listing, origin, cutoff, observed,
                                          captured, manifest, quarters):
         """Owner transaction only. Bind divergent immutable rows to a complete 1m basis."""

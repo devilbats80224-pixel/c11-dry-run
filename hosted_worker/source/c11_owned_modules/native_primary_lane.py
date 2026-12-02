@@ -23,7 +23,8 @@ class NativePrimaryLane:
         self.owner=owner
         self.thread=get_ident()
         self.pending=PendingHistoryPages(make_forwarder,self.authority,parallel_ranges=True,audit=self.audit,
-                                         receipt_authority=self.receipt_authority)
+                                         receipt_authority=self.receipt_authority,
+                                         retain_accepted=self.retain_expired_terminal_rows)
         self.recorded={}
         self.terminal_five={}
         self.vetoed=set()
@@ -87,6 +88,31 @@ class NativePrimaryLane:
                 and (j.symbol,j.generation,j.end,j.expires)==(s.symbol,s.generation,s.end,s.expires)
                 and (f.symbol,f.generation,f.boundary)==(s.symbol,s.generation,s.end)
                 and self.scope_current(f,s,now))
+
+    def retain_expired_terminal_rows(self,j,witness,data):
+        """Commit only immutable raw data accepted before its original lease closed."""
+        from typed_terminal_receipt import TerminalFragmentReceipt,TypedTerminalReceipt
+        if get_ident()!=self.thread or type(data) not in (TypedTerminalReceipt,TerminalFragmentReceipt):
+            return False
+        o=self.owner; f,s=witness.fact,witness.scope
+        accepted=data.received_ms
+        def custody():
+            now=o.run.wall()
+            return (s.expires<=now<s.end+QUARTER and self.phase()
+                    and (f.symbol,f.generation,f.boundary)==(s.symbol,s.generation,s.end)
+                    and o.tap.current(f) and data.matches(j,s,accepted))
+        if not custody():
+            return False
+        try:
+            observed=o.run.wall()
+            incoming=tuple((ClosedBar(r[0],observed,*(float(r[i]) for i in (1,2,3,4,5,7))),r)
+                           for r in data.raw)
+            o.store.retain_authenticated_minute_rows(j.symbol,incoming,data.source_proof,observed,custody)
+        except (Refused,ValueError,TypeError):
+            self.audit(j,'PERSIST_REJECTED','NATIVE_BATCH_REFUSED',response_ms=accepted)
+            return False
+        self.audit(j,'PERSISTED',response_ms=accepted)
+        return True
 
     def _verified_terminal_minutes(self,s,now):
         from typed_terminal_receipt import TerminalFragmentReceipt
@@ -187,6 +213,12 @@ class NativePrimaryLane:
                 and (self.current(f,s,self.owner.run.wall()) or
                      (terminal_fragment(j) and self._deferred_terminal_current(s,self.owner.run.wall())
                       and self.scope_current(f,s,self.owner.run.wall()))))
+
+    def drain_buffered(self):
+        # Another book can already have pumped our exact receipt this cycle.
+        # Do not add a wire or touch protection timing to observe it.
+        if self.phase():
+            self.pending.drain(self.complete,ready_only=True)
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
@@ -543,7 +575,8 @@ class NativePrimaryLane:
             # strategy proof, wider bars, or a second callback in this path.
             due=lambda:self.receipt_authority(j,witness,sent)
         if not due():
-            self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
+            if not self.retain_expired_terminal_rows(j,witness,data):
+                self.audit(j,'PERSIST_REJECTED','DELIVERY_SCOPE_LOST')
             return
         typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
         def retain_after_write():

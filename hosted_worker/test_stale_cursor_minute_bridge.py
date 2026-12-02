@@ -73,7 +73,8 @@ def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=
             owner.worker=N(freqtrade=bot)
             owner.tap.facts=lambda:tuple(roster)
             owner.pending=owner.opg_recovery=None
-            owner.primary_admission=N(tick=lambda *_,**__:None,
+            drained=[]
+            owner.primary_admission=N(drain_buffered=lambda:drained.append(1),tick=lambda *_,**__:None,
                                       tick_sweep_history=lambda *_,**__:None,pending=N(
                 busy=lambda key:key==symbol,
                 inflight_ranges=lambda key:(slot,) if key==symbol else ()))
@@ -82,6 +83,7 @@ def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=
             owner.cold_delivery_window=owner.phase_allows=lambda:False
             owner._after_protection=lambda _:None
             BoundOwnerHistory.after_protection(owner,bot)
+            assert drained==[1], 'C11_OWNER_DID_NOT_DRAIN_BUFFERED_PRIMARY'
             if primary_occupied=='overlap':
                 assert calls==[(first+PAGE,first+2*PAGE)], (
                     'C11_COLD_DUPLICATED_OVERLAPPING_NATIVE_REQUEST',calls)
