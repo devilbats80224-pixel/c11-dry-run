@@ -228,7 +228,12 @@ class SharedHistoryForwarder:
                 self.audit(job,'REPLY_ACCEPTED',**evidence)
                 self.finish(tag,(sent,received,rows))
                 return
-            reason='SWEEP_INVALID_SUBSET'
+            empty_bootstrap=(type(job) is MinuteHistoryJob and job.bootstrap is True
+                             and count==0 and job.valid(sent) and job.valid(wire_ms)
+                             and job.valid(received) and self.budget.already_sent(token) is True)
+            # An authenticated empty historical page is still absence evidence.
+            # Malformed nonempty subsets must not unlock archive fallback.
+            reason='ROW_COUNT' if empty_bootstrap else 'SWEEP_INVALID_SUBSET'
         elif terminal_fragment(job):
             # Never treat an authenticated short fragment as a full 15m
             # receipt. Preserve only its own returned, closed timestamps.

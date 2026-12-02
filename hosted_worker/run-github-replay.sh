@@ -491,6 +491,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: no callback without RPD, original same-boundary witness retained, identical typed observation not replayed, later authenticated original observation judged once.' \
                     "- Actual / first confirmed reason: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_archive_fallback_wire_evidence.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 historical archive fallback' \
+                    '- Failed step: packaged historical response routing.' \
+                    '- Case: isolated historical reply with valid wire provenance; fixture label records HTTP/clock/scope/grant and observed fallback call count.' \
+                    '- Expected: authenticated empty 200 or eligible unavailable response can request verified archive; malformed or unsent data and exchange throttling cannot.' \
+                    "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"

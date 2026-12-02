@@ -8,7 +8,7 @@ from parallel_history_pages import PendingHistoryPages
 from shared_history_forwarder import SharedHistoryForwarder
 
 
-def verify(status,wire_ms,expected,*,allowed=True,grant=True):
+def verify(status,wire_ms,expected,*,allowed=True,grant=True,confirmed=True,rows=()):
     close=1795773600000
     now=close+24
     opened=close-3*QUARTER+MINUTE
@@ -17,7 +17,8 @@ def verify(status,wire_ms,expected,*,allowed=True,grant=True):
     job=MinuteHistoryJob(fact.symbol,fact.generation,close,fact.origin,
                         'a'*32,opened,opened+MINUTE,bootstrap=True)
     calls=[]
-    budget=N(release_if_never_sent=lambda _:None,optional_wire_fault=lambda *_:None)
+    budget=N(release_if_never_sent=lambda _:None,optional_wire_fault=lambda *_:None,
+             already_sent=lambda _:confirmed)
     wire=SharedHistoryForwarder(budget,lambda:now,start=lambda:None)
     lane=wire.lane(lambda _:allowed)
     tag='b'*32
@@ -27,7 +28,7 @@ def verify(status,wire_ms,expected,*,allowed=True,grant=True):
               parallel_ranges=True,on_unreadable=lambda j,f:calls.append((j,f)))
     book.pending[(job.symbol,job.start,job.stop)]=(job,fact,lane)
     stamp=now-7 if wire_ms else None
-    wire.inbound(dict(tag=tag,status=status,used=20,rows=[],wire_ms=stamp,received=now))
+    wire.inbound(dict(tag=tag,status=status,used=20,rows=list(rows),wire_ms=stamp,received=now))
     book.drain(lambda *_:None)
     assert calls==([(job,fact)] if expected else []),(
         'C11_ARCHIVE_FALLBACK_WRONG_WIRE_TRIGGER',status,wire_ms,allowed,grant,len(calls))
@@ -43,4 +44,6 @@ if __name__=='__main__':
     verify(503,False,False)
     verify(200,True,False,allowed=False)
     verify(200,True,False,grant=False)
+    verify(200,True,False,confirmed=False)
+    verify(200,True,False,rows=([0],))  # malformed data is not an empty venue page
     print('C11_FINAL_BOUNDED_ARCHIVE_FALLBACK_REQUIRES_REAL_WIRE_EVIDENCE')
