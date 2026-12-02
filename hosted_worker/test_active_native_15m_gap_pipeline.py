@@ -83,4 +83,44 @@ with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_
     assert bot._c11_trial_native_frame_sources[key]=='direct_15m_fallback'
     assert not db.range(sym,M,lo,lo+Q,wall[0]), 'C11_ACTIVE_FALLBACK_FABRICATED_MINUTES'
     assert not wires and not pre
+    # A strictly authenticated original 15m ticket already holds the
+    # missing quarter, but it has not committed to the canonical store.
+    db.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',(sym,Q,busy))
+    db.db.commit()
+    owned_quarter=ClosedBar(busy,wall[0],100.,104.,99.,101.,150.,15000.)
+    owner.verified_native_quarters=lambda p,s,a,b,t:((owned_quarter,)
+        if (p,s,a,b,t)==(pair,sym,start,E,wall[0]) else ())
+    due,frames=refresh()
+    assert key in frames and len(frames[key])==20 and not any(due), 'C11_AUTHENTIC_OWNED_15M_NOT_VISIBLE_TO_ANALYZER'
+    assert not db.range(sym,Q,busy,busy+Q,wall[0]) and not wires and not pre
 print('C11_ACTIVE_NATIVE_REFRESH_EXACT_GAPS_AFTER_PROTECTION_AND_CANONICAL_FRAME')
+
+# The original scheduler's owner proof allows a read, not a new authority.
+from coordinator import Scope,Ticket,Receipt
+from unified_owner import UnifiedScheduler
+from threading import get_ident
+reader=UnifiedScheduler.__new__(UnifiedScheduler)
+reader.thread=get_ident();reader.closed=False
+reader.wall=lambda:wall[0]
+s=Scope(pair,sym,7,E,E+8_000)
+ticket=Ticket('test-native-15m',s,'15m',E+100,20)
+raw=tuple((at,'100','104','99','101','150',at+Q-1,'15000',10,'0','0','0')
+          for at in range(start,E,Q))
+k=(sym,Q,start,E,20)
+reader.marker=(7,E)
+reader.covers={k:s};reader.tickets={k:ticket.request_id};reader.verified={k}
+good=Receipt(ticket,E+1200,raw,'a'*64)
+reader.adapter=N(_proven={ticket.request_id:good},ready=N(authority=lambda scope,_:scope is s))
+assert reader.verified_native_quarters(pair,sym,start,E,wall[0])[-1].close==101
+assert not reader.verified_native_quarters(pair,sym,start,E,E+1000)
+assert not reader.verified_native_quarters('WRONG',sym,start,E,wall[0])
+assert not reader.verified_native_quarters(pair,'WRONG',start,E,wall[0])
+reader.marker=(8,E)
+assert not reader.verified_native_quarters(pair,sym,start,E,wall[0])
+reader.marker=(7,E)
+reader.adapter._proven[ticket.request_id]=Receipt(ticket,good.received_ms,raw[:-1],good.source_proof)
+assert not reader.verified_native_quarters(pair,sym,start,E,wall[0])
+reader.adapter._proven[ticket.request_id]=good
+wall[0]=s.expires
+assert not reader.verified_native_quarters(pair,sym,start,E,wall[0])
+print('C11_OWNER_AUTHENTIC_15M_ANALYSIS_WITHOUT_NEW_WIRE_OR_COMMIT')

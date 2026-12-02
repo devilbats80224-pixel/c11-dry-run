@@ -41,7 +41,7 @@ def _only_terminal_minute_missing(store, symbol, start, end, observed):
             and all(row.open_ms == start + i * MINUTE for i, row in enumerate(prefix)))
 
 
-def _active_closed_15m(store,symbol,start,end,observed):
+def _active_closed_15m(store,symbol,start,end,observed,owned=lambda:()):
     # One scan of admitted rows for this symbol/as-of. Don't reuse another
     # contract or promote a wider backup row to one of its minutes.
     sql=('SELECT open_ms,received_ms,op,high,low,close,volume,quote FROM candle '
@@ -56,18 +56,25 @@ def _active_closed_15m(store,symbol,start,end,observed):
         if local:
             return local,False,False
     backup=read(QUARTER)
-    selected=[]
+    selected={}
     direct=False
     for t in range(start,end,QUARTER):
         projected=project_closed_minutes(_MinuteView(minutes),symbol,QUARTER,t,t+QUARTER,observed)
         if projected:
-            selected.append(projected[0])
+            selected[t]=projected[0]
         elif t in backup and backup[t].valid(QUARTER):
-            selected.append(backup[t])
+            selected[t]=backup[t]
             direct=True
+    if len(selected)!=(end-start)//QUARTER:
+        for row in owned():
+            if (row.open_ms not in selected and start<=row.open_ms<end and row.received_ms<=observed
+                    and row.valid(QUARTER)):
+                selected[row.open_ms]=row
+                direct=True
     need_terminal=(end-MINUTE not in minutes and
                    all(t in minutes for t in range(end-QUARTER,end-MINUTE,MINUTE)))
-    return (tuple(selected) if len(selected)==(end-start)//QUARTER else ()),direct,need_terminal
+    opens=range(start,end,QUARTER)
+    return (tuple(selected[t] for t in opens) if all(t in selected for t in opens) else ()),direct,need_terminal
 
 
 class _MinuteView:
@@ -81,7 +88,7 @@ class _MinuteView:
 def refresh_with_local_basis(*, native_refresh, cache_view, store, market_id, now_ms,
                              pair_list, since_ms=None, cache=True, drop_incomplete=None,
                              allow_native_15m_fallback=False, provenance=None,
-                             fallback_cache=None, due_terminal=None, owned_backup_due=None):
+                             fallback_cache=None, due_terminal=None, owned_backup_due=None, authenticated_quarters=None):
     """Prefer admitted 1m; optionally use a separate noncanonical 15m frame.
 
     Never use a wider fallback for 5m or promote it to raw 1m, history state
@@ -108,7 +115,11 @@ def refresh_with_local_basis(*, native_refresh, cache_view, store, market_id, no
         active_exact=(owned_backup_due is not None and allow_native_15m_fallback
                       and timeframe=='15m' and symbol and start<end)
         if active_exact:
-            bars,direct_local,need_terminal=_active_closed_15m(store,symbol,start,end,observed)
+            def original_verified():
+                return (authenticated_quarters(pair,symbol,start,end,observed)
+                        if callable(authenticated_quarters) else ())
+            bars,direct_local,need_terminal=_active_closed_15m(
+                store,symbol,start,end,observed,original_verified)
             if not bars:
                 if cache:
                     cache_view.pop(key,None)

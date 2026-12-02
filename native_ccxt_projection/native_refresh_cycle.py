@@ -26,13 +26,14 @@ def flat_native_refresh(bot):
         if not hasattr(bot,'_c11_trial_15m_fallback_cache'):
             bot._c11_trial_15m_fallback_cache={}
         bot._c11_trial_native_frame_sources={}
+        owner=getattr(bot,'_c11_owned_data_lane',None)
         return refresh_with_local_basis(
             native_refresh=refresh, cache_view=ex._klines, store=bot.policy.bars,
             market_id=market_id, now_ms=lambda: time.time_ns() // 1000000,
             pair_list=pairs, allow_native_15m_fallback=True,
             provenance=bot._c11_trial_native_frame_sources,
             fallback_cache=bot._c11_trial_15m_fallback_cache, due_terminal=due_terminal,
-            owned_backup_due=due_backup, **opts,
+            owned_backup_due=due_backup, authenticated_quarters=getattr(owner,'verified_native_quarters',None), **opts,
         )
 
     ex.refresh_latest_ohlcv = scoped
