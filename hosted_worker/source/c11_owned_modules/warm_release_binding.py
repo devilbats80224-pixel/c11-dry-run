@@ -12,11 +12,13 @@ from warm_store_prefix import warm_prefix
 from previous_five_from_minute import local_previous_five_plan, fill_previous_five
 from causal_bars import FIVE,QUARTER,MINUTE
 
-def _durable_terminal_matches(stored, bar, width):
-    # record_owner_primary_batch deliberately preserves the first valid receipt
-    # for equal candle content. A new native receipt may corroborate that row.
+def _durable_terminal_matches(stored, bar, width, as_of):
+    # The first committed row and the authenticated receipt may arrive in
+    # either order. Require exact content and evidence available by this
+    # callback; availability of the later observation is bound below.
     return (stored is not None and type(stored[0]) is int
-            and bar.open_ms+width<=stored[0]<=bar.received_ms
+            and bar.open_ms+width<=stored[0]<=as_of
+            and bar.open_ms+width<=bar.received_ms<=as_of
             and stored[1:]==(bar.op,bar.high,bar.low,bar.close,bar.volume,bar.quote))
 
 
@@ -339,6 +341,16 @@ class WarmReleaseBinding:
             if not armed:
                 self.data_scope=None
 
+    def _typed_rpd_witness(self,s,now):
+        """Read the exact original RPD prefix/terminal state, never advance it here."""
+        store=self.sc.adapter.ready.store
+        try:
+            return optional_observation(lambda:tuple(
+                store.rpd_sample(s.symbol,clock,now) for clock in (s.end-QUARTER,s.end)
+            ),(store.db,))
+        except (Refused,ValueError):
+            return None
+
     def _typed_candidate_batches(self,first,s):
         from native_minute_projection import project
         from typed_terminal_receipt import TerminalConstituentReceipt,TypedTerminalReceipt
@@ -359,12 +371,14 @@ class WarmReleaseBinding:
         row=sc.typed_warm_terminal(s,now)
         if type(row) not in (TerminalConstituentReceipt,TypedTerminalReceipt):
             return None
-        # This exact authenticated optional receipt already reached its
-        # publisher, but did not carry usable RPD. Leave original queued
-        # input to its owner; do not re-adopt the same typed observation.
+        # Do not retry a refused receipt indefinitely or require another
+        # wire merely because its original durable RPD prefix arrived later.
         self.typed_rpd_refused={k:v for k,v in self.typed_rpd_refused.items() if k[1]>=s.end}
-        if self.typed_rpd_refused.get((s.pair,s.end,s.generation))==row.source_proof:
-            return None
+        failed=self.typed_rpd_refused.get((s.pair,s.end,s.generation))
+        if failed is not None and failed[0]==row.source_proof:
+            witness=self._typed_rpd_witness(s,now)
+            if witness is None or not any(sample is not None for sample in witness) or witness==failed[1]:
+                return None
         prefix=self.prefix[s]
         if type(prefix) is not tuple:
             prefix=fill_previous_five(prefix,s.end,row.raw,row.received_ms)
@@ -626,7 +640,8 @@ class WarmReleaseBinding:
             # This never records a strategy verdict and cannot be reached
             # after callback ownership was acquired.
             if receipt is self.data_typed_proof and self._current(s):
-                self.typed_rpd_refused[(s.pair,s.end,s.generation)]=receipt.source_proof
+                self.typed_rpd_refused[(s.pair,s.end,s.generation)]=(
+                    receipt.source_proof,self._typed_rpd_witness(s,sc.wall()))
                 callback.typed_rpd_pending=(s.pair,s.end)
             return 'HOLD_NATIVE_RPD_LINEAGE',None
         if st is None or isinstance(st,str):return no_rpd_input()
@@ -644,7 +659,7 @@ class WarmReleaseBinding:
         for width,incoming in terminal:
             bar=terminal_retained.get(incoming.open_ms,incoming) if width==MINUTE else incoming
             saved=store.db.execute(query,(s.symbol,width,bar.open_ms)).fetchone()
-            if selection is None and not _durable_terminal_matches(saved,bar,width):
+            if selection is None and not _durable_terminal_matches(saved,bar,width,sc.wall()):
                 return 'HOLD_NATIVE_RPD_LINEAGE',None
             if selection is not None and (saved is None or saved[0]>sc.wall()):
                 return 'HOLD_NATIVE_RPD_LINEAGE',None
@@ -695,7 +710,7 @@ class WarmReleaseBinding:
             proof=(*proof,('IMMUTABLE_SELECTED_MINUTE_BASIS',selection))
         provenance=canonical(proof)
         lineage=canonical((provenance,packed,origin.open_ms,origin.proven_at_ms))
-        last=max(receipt.received_ms,st.observed,*(r.observed_ms for r in material[0]),*(r.received_ms for r in material[1]))
+        last=max(receipt.received_ms,st.observed,*(saved[0] for _,_,saved in durable),*(r.observed_ms for r in material[0]),*(r.received_ms for r in material[1]))
         at=sc.wall()
         if not s.end<=last<=at or not still():return 'HOLD_NATIVE_RPD_LINEAGE',None
         seal=AuthoritativePrimaryCommit(*key,at,s.expires,last,provenance,identity,
