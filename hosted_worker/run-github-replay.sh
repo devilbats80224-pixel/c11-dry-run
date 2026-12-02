@@ -475,6 +475,14 @@ if Path("/nov01-input-tools").is_dir():
     sys.path.append("/nov01-input-tools")
 runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
             cat "$provenance_log"
+            if [ "$test_name" = test_prepared_cold_checkpoint.py ]; then
+                failure="$(grep -E '^(AssertionError|ValueError):' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 sealed historical catalogue' \
+                    '- Failed step: packaged startup source verification.' \
+                    '- Case: reviewed checkpoint before expiry and at the exact expiry boundary; invalid pin/chronology controls.' \
+                    '- Expected: trust only valid evidence; retire expired source without interrupting startup or reauthorizing it.' \
+                    "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
@@ -884,9 +892,12 @@ reviewed_opg() {
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/original,readonly" \
       -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 \
       --entrypoint python "$image" -B /replay-opg.py >"$out/opg-replay.log" 2>&1 &&
+      grep -Fq 'C11_EXPIRED_OPG_REVIEW_STARTUP_NONBLOCKING_NO_REAUTHORIZATION' "$out/opg-replay.log" &&
       grep -Fq 'PASS_WHOLE_RECONFIRMED_OPG_WORKER_CORRECTED_NATIVE_CALLBACK_ONCE' "$out/opg-replay.log" || {
         reason=ORIGINAL_CORRECTION_CALLBACK_NOT_PROVEN
-        if grep -q 'Permission denied' "$out/opg-replay.log"; then
+        if grep -q 'C11_EXPIRED_OPG_REVIEW_ABORTS_PAPER_STARTUP' "$out/opg-replay.log"; then
+            reason=EXPIRED_HISTORY_REVIEW_ABORTS_UNRELATED_PAPER_STARTUP
+        elif grep -q 'Permission denied' "$out/opg-replay.log"; then
             reason=FIXTURE_NOT_READABLE
         elif grep -q 'RUNTIME_MANIFEST_PIN' "$out/opg-replay.log"; then
             reason=IMAGE_PIN_INVALID

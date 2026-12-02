@@ -46,7 +46,7 @@ def pinned(raw, expected):
     return type(expected) is str and HASH.fullmatch(expected) is not None and digest(raw)==expected
 
 
-def record(raw, pin, now):
+def record(raw, pin, now, *, allow_expired=False):
     require(pinned(raw,pin),'C11_COLD_CATALOG_PIN')
     data = parse(raw)
     require(type(data) is dict and set(data)=={'schema','sources'} and data['schema']==SCHEMA
@@ -60,7 +60,8 @@ def record(raw, pin, now):
                 'C11_COLD_SOURCE_SHAPE')
         origin,cutoff,reviewed,expires=(src[k] for k in ('origin_ms','cutoff_ms','reviewed_at_ms','use_until_ms'))
         require(all(type(x) is int for x in (origin,cutoff,reviewed,expires))
-                and origin%Q==cutoff%Q==0 and 0<origin<cutoff<=reviewed<=now<expires,
+                and origin%Q==cutoff%Q==0 and 0<origin<cutoff<=reviewed<=now
+                and reviewed<expires and (allow_expired or now<expires),
                 'C11_COLD_SOURCE_CLOCK')
         require(all(type(src[k]) is str and HASH.fullmatch(src[k]) is not None
                     for k in ('contract_sha256','manifest_sha256')),'C11_COLD_SOURCE_PIN')
@@ -113,9 +114,9 @@ def checked_parts(raw, symbol, src):
     return parts
 
 
-def verified_catalog(root, pin, now, read_file, *, verify_content):
+def verified_catalog(root, pin, now, read_file, *, verify_content, allow_expired=False):
     """Parse all metadata with the same policy in packaging and readback."""
-    sources=record(read_file(root/INDEX,128*1024),pin,now)
+    sources=record(read_file(root/INDEX,128*1024),pin,now,allow_expired=allow_expired)
     parts_by_symbol={}
     for symbol,src in sources.items():
         base=root/symbol
@@ -164,10 +165,12 @@ def installed_sources(verified_manifest, now, *, verify_content=False):
     pin=verified_manifest['files'].get(str(ROOT/INDEX))
     require(pin is not None,'C11_COLD_CATALOG_UNPINNED')
     sources,_=verified_catalog(ROOT,pin,now,lambda path,n:read_bounded(path,n,immutable=True),
-                               verify_content=verify_content)
+                               verify_content=verify_content,allow_expired=True)
+    # Expiration retires operational use, not the pinned evidence. Verify the
+    # catalogue and all reviewed metadata before filtering expired sources.
     return {symbol:ClosedPrefixSource(ROOT/symbol,src['manifest_sha256'],src['origin_ms'],
                                       src['cutoff_ms'],review_expires_ms=src['use_until_ms'],
                                       download_only=src.get('transport')=='pinned_official_download',
                                       prepared_sha256=src.get('prepared_sha256'),
                                       reviewed_at_ms=src['reviewed_at_ms'])
-            for symbol,src in sources.items()}
+            for symbol,src in sources.items() if now<src['use_until_ms']}

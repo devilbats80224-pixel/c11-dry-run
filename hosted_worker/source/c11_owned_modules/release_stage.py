@@ -155,6 +155,8 @@ def activate():
        native_worker.OWNED_SCHEDULER_FACTORY=installed_site_factory(RUNTIME_SHA,record,diagnostic_sink=sink,
            prior_seed_factory=seed.open,history_startup=history_channel,prepared_history_quarantine=reviewed_history,reviewed_revision=revision,archive_prep=archive_prep)
        native_worker.OWNED_SCHEDULER_EXPECTED_SEAL=RUNTIME_SHA
+       if revision is not None and now()>=revision.manifest['use_until_ms']:
+           status('OPG_HISTORY_REVIEW_EXPIRED_NO_AUTHORITY')
        status('VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE')
        run_locked(REVIEWED_SCOPE,REVIEWED_MOUNT,PaperState,verify_state_file,open_intake,startup_config,
                   build_policy,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
