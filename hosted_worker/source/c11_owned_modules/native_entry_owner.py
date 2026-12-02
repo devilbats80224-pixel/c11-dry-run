@@ -68,6 +68,7 @@ class NativeEntryOwner:
         self.revisit_frame=revisit_frame
         self.revisit_frame_current=revisit_frame_current
         self.staged_frame=None
+        self.revisit_attempt=None
         self.fallback_frame=None
         self.discard_revisit_frame=discard_revisit_frame
         self.requires_staged_revisit_frame=requires_staged_revisit_frame
@@ -153,6 +154,7 @@ class NativeEntryOwner:
         self.spent={v for v in self.spent if v[1]>=proof.end}
         self.spent.add(key)
         self.holds.pop(pair,None)
+        self.revisit_attempt=proof
         if renewal is not None:
             self.renewal_pending.pop(key,None)
             self.renewal_spent.add(key)
@@ -160,6 +162,7 @@ class NativeEntryOwner:
 
     def reset_revisit_frame(self):
         self.staged_frame=None
+        self.revisit_attempt=None
         self.fallback_frame=None
         if callable(self.discard_revisit_frame):self.discard_revisit_frame()
 
@@ -260,7 +263,19 @@ class NativeEntryOwner:
                 self._record_provisional(pair,end,status)
             publish(pair,end,'primary',verdict[0] or 'NATIVE_UNRECORDED_PRIMARY')
             return original_output
-        if type(pair) is str and callable(self.provisional):self._record_provisional(pair,end,status)
+        original_proof=self.revisit_attempt
+        if (status=='HOLD_NATIVE_RPD_LINEAGE'
+                and getattr(native_callback,'typed_rpd_pending',None)==(pair,end)
+                and original_proof is not None
+                and (original_proof.pair,original_proof.end)==(pair,end)
+                and (pair,end) not in self.renewal_spent):
+            # Uninvoked optional input did not decide the candidate. Keep
+            # the original proof/clock, not a new or extended opportunity.
+            self.revisit_attempt=None
+            self.spent.discard((pair,end))
+            self.holds[pair]=original_proof
+        elif type(pair) is str and callable(self.provisional):
+            self._record_provisional(pair,end,status)
         if status=='ORIGINAL_NATIVE_CALLBACK':raise RuntimeError('NATIVE_PRIMARY_CALLBACK_SKIPPED')
         if self.fallback_frame is not None:
             saved,indicators=self.fallback_frame
