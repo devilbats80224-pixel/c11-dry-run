@@ -1,4 +1,4 @@
-"""Recover at most three older 5m rows already covered by the native 30×1m receipt."""
+"""Recover older missing 5m rows covered by the exact required native minute span."""
 from dataclasses import dataclass
 from causal_bars import ClosedBar,FIVE,QUARTER,MINUTE
 from minute_rollup import roll
