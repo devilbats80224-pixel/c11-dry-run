@@ -105,9 +105,9 @@ class NativePrimaryLane:
             return False
         try:
             observed=o.run.wall()
-            incoming=tuple(ClosedBar(r[0],observed,*(float(r[i]) for i in (1,2,3,4,5,7)))
+            incoming=tuple((ClosedBar(r[0],observed,*(float(r[i]) for i in (1,2,3,4,5,7))),r)
                            for r in data.raw)
-            o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,()),(QUARTER,())),custody)
+            o.store.retain_authenticated_minute_rows(j.symbol,incoming,data.source_proof,observed,custody)
         except (Refused,ValueError,TypeError):
             self.audit(j,'PERSIST_REJECTED','NATIVE_BATCH_REFUSED',response_ms=accepted)
             return False

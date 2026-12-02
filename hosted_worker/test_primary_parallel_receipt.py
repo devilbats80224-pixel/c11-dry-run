@@ -11,7 +11,7 @@ end=3_600_000
 def already_granted_primary_survives_same_scope_original_wire(*, historical=False, fault=None, delayed_owner=False):
     sys.path[:0] = [str(root.parent.parent / "native_ccxt_projection"), str(root / "c11_worker" / "ports")]
 
-    from causal_bars import CausalBars
+    from causal_bars import CausalBars,ClosedBar
     from native_primary_lane import NativePrimaryLane
     from primary_only_route import PrimaryMinuteJob
     from shared_history_forwarder import SharedHistoryForwarder
@@ -48,6 +48,9 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
         assert not native.authority(job,witness), 'NO_NEW_OVERLAPPING_GO'
     rows=[[t,'100','104','99','101','10',t+60_000-1,'1000',5,'4','400','0']
           for t in range(job.start,job.stop,60_000)]
+    conflict=job.start+120_000
+    if fault=='mixed_terminal':
+        store.record(sym,60_000,(ClosedBar(conflict,end+3000,100.,104.,99.,102.,10.,1000.),))
     if delayed_owner:
         data=(end+56_532,end+56_620,rows)
     else:
@@ -65,16 +68,30 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
     wire.inbound(dict(tag=lane.tag,status=200,used=3,rows=rows,wire_ms=data[0],received=data[1]))
     if delayed_owner:
         assert lane.result is not None and lane.result[1] is not None, 'C11_FIXTURE_RECEIPT_NOT_ACCEPTED'
+        accepted_proof=lane.result[1].source_proof
         now[0]=end+61_671
         if fault=='withdrawn_before_drain':held.current=False
         if fault=='next_close':now[0]=end+900_000
     native.pending.drain(native.complete)
     landed=store.range(sym,60_000,job.start,job.stop,owner.run.wall())
-    expected=0 if fault is not None else 15
+    expected=15 if fault in (None,'mixed_terminal') else 0
     code='C11_GRANTED_HISTORY_LOST_WHEN_ORIGINAL_PLAN_MINTED' if historical else 'C11_GRANTED_TERMINAL_PRIMARY_LOST_DURING_ORIGINAL_WIRE'
     if delayed_owner:
         code='C11_AUTHENTIC_HTTP_200_BEFORE_EXPIRY_LOST_AT_LATE_OWNER_DRAIN'
     assert len(landed)==expected, (code,fault,expected,len(landed))
+    if fault=='mixed_terminal':
+        import json
+        prior=store.range(sym,60_000,conflict,conflict+60_000,end+56_912)
+        assert len(prior)==1 and prior[0].open_ms==conflict and prior[0].close==102
+        found=store.db.execute('SELECT opened_ms,proof,visible_ms,canonical,observed_raw '
+                               'FROM retained_minute_observation WHERE symbol=?',(sym,)).fetchall()
+        assert len(found)==1
+        at,pin,visible,before,alternate=found[0]
+        assert (at,pin,visible)==(conflict,accepted_proof,end+61_671)
+        assert json.loads(before)[4]==102 and json.loads(alternate)[4]=='101'
+        assert not native.authority(job,witness), 'C11_LATE_MIXED_RECEIPT_MINTED_ENTRY_AUTHORITY'
+        assert [(x.open_ms,x.close,x.received_ms) for x in landed if x.open_ms==conflict]==[(conflict,102,end+3000)]
+        assert all(x.received_ms==end+61_671 for x in landed if x.open_ms!=conflict)
     assert not store.range(sym,900_000,job.start,job.stop,owner.run.wall()),'C11_OVERLAP_CREATED_WIDE_BAR'
     if delayed_owner and fault is None:
         assert not store.range(sym,60_000,job.start,job.stop,end+56_912), 'C11_LATE_OWNER_DRAIN_BACKDATED_READABLE_CLOCK'
@@ -88,6 +105,6 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
 already_granted_primary_survives_same_scope_original_wire()
 for bad in (None,'source','interval','unmetered','ticket'):
     already_granted_primary_survives_same_scope_original_wire(historical=True,fault=bad)
-for delayed in (None,'withdrawn_before_drain','next_close'):
+for delayed in (None,'withdrawn_before_drain','next_close','mixed_terminal'):
     already_granted_primary_survives_same_scope_original_wire(delayed_owner=True,fault=delayed)
 print('C11_GRANTED_TERMINAL_DATA_SHARES_ORIGINAL_WIRE_PASS')
