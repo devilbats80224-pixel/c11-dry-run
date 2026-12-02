@@ -33,6 +33,7 @@ class NativePrimaryLane:
         self.sweep_marker=None
         self.sweep_hints={}
         self._typed_evidence={}
+        self._renewable_terminal={}
         self._terminal_constituents={}
         self._deferred_native={}
         self._deferred_terminal_facts={}
@@ -205,6 +206,39 @@ class NativePrimaryLane:
             return None
         return proof if proof.matches(proof.job,scope,now) else None
 
+    def renewed_terminal_input(self,scope,now,authority):
+        """Read exact durable terminal data; never return the old typed grant."""
+        from native_minute_custody import ArchivedMinuteInput
+        from typed_terminal_receipt import TypedTerminalReceipt
+        store=self.owner.store
+        if (get_ident()!=self.thread or store.db.in_transaction
+                or not scope.end<=now<min(scope.expires,scope.end+MINUTE)
+                or authority() is not True):
+            return None
+        saved=self._renewable_terminal.get((scope.symbol,scope.end))
+        if saved is None:return None
+        old,proof,observed=saved
+        if (type(proof) is not TypedTerminalReceipt
+                or (scope.pair,scope.symbol,scope.end)!=(old.pair,old.symbol,old.end)
+                or old.generation>=scope.generation
+                or not proof.received_ms<=observed<=now
+                or not proof.matches(proof.job,old,observed)):
+            return None
+        from no_sqlite_busy import optional_observation
+        def check():
+            rows=store.range(scope.symbol,MINUTE,scope.end-QUARTER,scope.end,now)
+            if len(rows)!=len(proof.raw):return None
+            for bar,raw in zip(rows,proof.raw,strict=True):
+                if (bar.open_ms!=raw[0] or
+                        bar.payload()!=tuple(float(raw[k]) for k in (1,2,3,4,5,7))):
+                    return None
+            # A second writer path may have observed identical rows later;
+            # never let their availability be backdated by this receipt.
+            visible=max(observed,max(bar.received_ms for bar in rows))
+            if authority() is not True:return None
+            return ArchivedMinuteInput(proof.raw,proof.received_ms,visible,proof.source_proof)
+        return optional_observation(check,(store.db,))
+
     def authority(self,j,witness):
         if type(j) is SweepMinuteJob:
             return self.sweep_authority(j,witness)
@@ -233,6 +267,7 @@ class NativePrimaryLane:
             return
         if end!=self.marker:
             self._typed_evidence.clear()
+            self._renewable_terminal={k:v for k,v in self._renewable_terminal.items() if k[1]==end}
             self._terminal_constituents.clear()
             self._deferred_native.clear()
             self._deferred_terminal_facts.clear()
@@ -580,8 +615,13 @@ class NativePrimaryLane:
             return
         typed=type(data) is TypedTerminalReceipt and data.matches(j,s,o.run.wall())
         def retain_after_write():
-            if typed and due():
+            observed=o.run.wall()
+            if typed and due() and data.matches(j,s,observed):
                 self._typed_evidence[j.symbol]=data
+                key=(j.symbol,j.end)
+                saved=self._renewable_terminal.get(key)
+                if saved is None or saved[0].generation<s.generation:
+                    self._renewable_terminal[key]=(s,data,observed)
         if not j.stop<=sent<=received<=o.run.wall() or not j.valid(sent) or not j.valid(received):
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
             return
