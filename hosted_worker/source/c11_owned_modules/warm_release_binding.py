@@ -293,9 +293,17 @@ class WarmReleaseBinding:
             return None
         return row,values
 
+    def renewed_source(self,s,authority):
+        from native_minute_custody import load_renewed_source
+        sc=self.sc
+        native=load_renewed_source(sc.adapter.ready.store,s,sc.wall(),authority)
+        if native is not None:return native
+        shared=getattr(getattr(sc,'isolated_history',None),'primary_admission',None)
+        read=getattr(shared,'renewed_terminal_input',None)
+        return read(s,sc.wall(),authority) if callable(read) else None
+
     def prepare_archived(self,first,s):
         """Candidate authority is new; data carries only archived source and cutoff."""
-        from native_minute_custody import load_renewed_source
         from native_minute_projection import project
         sc=self.sc
         if (first.generation>=s.generation or (first.pair,first.symbol,first.end)!=(s.pair,s.symbol,s.end)
@@ -321,7 +329,7 @@ class WarmReleaseBinding:
             def valid():
                 return (self._current(s) and sc.wall()-s.end<60_000
                         and sc.worker.freqtrade.native_paper_exchange())
-            row=load_renewed_source(sc.adapter.ready.store,s,sc.wall(),valid)
+            row=self.renewed_source(s,valid)
             if row is None:
                 return False
             prefix=self.prefix[s]
@@ -552,11 +560,11 @@ class WarmReleaseBinding:
             def write():
                 store.owner_atomic_phases=()
                 try:
-                    from native_minute_custody import ArchivedMinuteInput,load_renewed_source
+                    from native_minute_custody import ArchivedMinuteInput
                     archived=type(row) is ArchivedMinuteInput
                     typed=row is getattr(self,'data_typed_proof',None) and self.data_scope is s
                     archive_verified=(archived and self.data_scope is s
-                                      and row==load_renewed_source(store,s,sc.wall(),lambda:self._current(s)))
+                                      and row==self.renewed_source(s,lambda:self._current(s)))
                     if archived and not archive_verified:
                         raise Refused('C11_WARM_SELECTION_SOURCE')
                     self._retained_minutes=store.record_owner_primary_batch(
