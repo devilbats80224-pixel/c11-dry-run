@@ -46,6 +46,8 @@ jobs:
           sh -n native_history_scheduler/run_prior_invariants.sh
       - name: Reject tracked local-only files
         run: python3 -I -B release_regressions/check_public_tracked_files.py
+      - name: Require packaged continuation coverage
+        run: python3 -I -B hosted_worker/test_required_native_handoff_ci.py
       - name: Verify safe native replay failure diagnostics
         run: python3 -I -B hosted_worker/test_replay_public_diagnostics.py
       - name: Run portable regression tests
@@ -152,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [package-entry, warm, warm-missing-analysis, warm-primary-renewal-race, warm-unicode, warm-ready-basis, warm-terminal-gap, warm-divergent-fallback, warm-mixed-history-pressure, early-roster-return, auto-stale, reviewed-partial, reviewed-opg, cached-blank, cached-stale, pinned-remote-blank, pinned-remote-stale, pinned-remote-no-listing, prepared-blank, prepared-stale, prepared-return, unseeded-on-demand, archive-source-outage, background-blank, mixed-blank, mixed-unusable, mixed-retained-blank, mixed-advanced, mixed-retained-thin-classifier, mixed-advanced-direct-conflict]
+        case: [package-entry, warm, warm-missing-analysis, warm-renewed-custody, warm-renewed-custody-held, warm-primary-renewal-race, warm-unicode, warm-ready-basis, warm-terminal-gap, warm-divergent-fallback, warm-mixed-history-pressure, early-roster-return, auto-stale, reviewed-partial, reviewed-opg, cached-blank, cached-stale, pinned-remote-blank, pinned-remote-stale, pinned-remote-no-listing, prepared-blank, prepared-stale, prepared-return, unseeded-on-demand, archive-source-outage, background-blank, mixed-blank, mixed-unusable, mixed-retained-blank, mixed-advanced, mixed-retained-thin-classifier, mixed-advanced-direct-conflict]
     steps:
       - name: Check out candidate merge
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
