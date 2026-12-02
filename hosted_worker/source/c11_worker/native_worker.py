@@ -130,7 +130,11 @@ class PaperBot(C11PaperRecoveryRunner):
 
     def _refresh_active_whitelist(self, trades=None):
         # Exact installed Freqtrade passes its in-cycle open-trade list.
-        # Unknown and any open/pending simulated position disable early work.
+        # Unknown positions fail closed. Protection still owns every held pair.
+        self._owned_protection_pairs=(frozenset(t.pair for t in trades)
+            if type(trades) is list and all(type(getattr(t,'pair',None)) is str and t.pair for t in trades)
+            else None)
+        # Unknown and any open/pending simulated position disable early advice.
         self._owned_revisit_no_positions=(type(trades) is list and not trades
             and getattr(self,'_owned_revisit_reconciled',False) is True
             and self._owned_exit_projection_unchanged())
@@ -147,6 +151,7 @@ class PaperBot(C11PaperRecoveryRunner):
         return self.position_observer.observe(Trade.get_open_trades(),self.entry_journal)
 
     def process(self):
+        self._owned_protection_pairs=None
         self._owned_revisit_no_positions=False
         self._owned_revisit_reconciled=False
         self._owned_revisit_protection_completed=False

@@ -107,6 +107,28 @@ with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_
     assert not wires and not pre
 print('C11_ACTIVE_NATIVE_REFRESH_EXACT_GAPS_AFTER_PROTECTION_AND_CANONICAL_FRAME')
 
+# A genuine held peer keeps its original protective DP market call. An
+# independently ranked flat candidate must not get a synchronous broad 15m
+# fetch merely because an unrelated peer is held.
+held='HELD/USDT:USDT'
+held_req=(held,'15m',CandleType.FUTURES)
+bot._owned_revisit_no_positions=False
+bot._owned_protection_pairs=frozenset((held,))
+with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_000), \
+     patch('native_refresh_cycle.time.monotonic_ns',return_value=1000):
+    with flat_native_refresh(bot) as due:
+        frames=exchange.refresh_latest_ohlcv([held_req,key],since_ms=start)
+    assert pre==[([held_req],start)], ('C11_MANAGED_REFRESH_SENT_UNOWNED_CANDIDATE_15M',pre)
+    assert key in frames and not any(due)
+    pre.clear()
+    # Unknown positions cannot be classified from a prior cycle or from
+    # the last runtime's whitelist; leave original protection data intact.
+    bot._owned_protection_pairs=None
+    with flat_native_refresh(bot):
+        exchange.refresh_latest_ohlcv([held_req,key],since_ms=start)
+    assert pre==[([held_req,key],start)], 'C11_MANAGED_UNKNOWN_POSITIONS_CHANGED_NATIVE_REFRESH'
+print('C11_MANAGED_CANDIDATE_INPUT_DOES_NOT_OVERRIDE_HELD_PROTECTION')
+
 # The original scheduler's owner proof allows a read, not a new authority.
 from coordinator import Scope,Ticket,Receipt
 from unified_owner import UnifiedScheduler

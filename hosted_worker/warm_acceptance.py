@@ -1000,6 +1000,15 @@ def main(outer):
             replay_verified_provider_cooldown(observed,clock[0])
             baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
             baseline_request_offset=len(exact_requests)
+            if custody_held:
+                # A volatile DataProvider cache may or may not survive the
+                # roster renewal. Always verify the cache-miss ordering: only
+                # this flat candidate's raw 15m cache disappears. The original
+                # held peer, analyzed frame, durable custody and prior HOLD
+                # all remain genuine and unchanged.
+                for k in tuple(w.freqtrade.exchange._klines):
+                    if k[:2]==(PAIR,'15m'):
+                        del w.freqtrade.exchange._klines[k]
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER

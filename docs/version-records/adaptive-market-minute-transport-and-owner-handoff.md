@@ -86,3 +86,23 @@ generation, ticket, original lease and observation clock are current. It
 cannot fabricate data, replace durable rows, write candles, award a strategy
 verdict, or cause another request. The existing original atomic commit and
 applicable proof checks are unchanged.
+
+### Managed peer protection and an independent candidate's 15m cache
+
+With a reconciled open peer, Freqtrade intentionally bypassed early flat
+strategy advice, but the same bypass also sent an unrelated active
+candidate to the original broad asynchronous refresh. The sealed 1f50
+fixture reproduced a 499-row request on a missing volatile candidate cache,
+even with its authentic raw custody already capable of reconstructing the
+correct decision after the protected phase. It did not produce an extra
+decision. This is market-data routing, not a strategy change.
+
+Use the original in-cycle held-pair snapshot and current accepted candidate
+source to route only non-held candidate futures 15m to the direct owned gap
+path. The exact original refresh of held peers and other inputs happens
+first and is preserved when the snapshot is unknown. Do not grant early
+strategy advice, change the held ledger, or use a missing candidate cache
+as permission for a broad 499-row request. The replay now deliberately
+drops only the independent candidate's volatile 15m cache before renewal,
+and retains one genuine native callback plus unchanged actual held
+protection and zero new wires as acceptance criteria.
