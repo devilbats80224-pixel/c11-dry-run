@@ -5,7 +5,7 @@ from hashlib import sha256
 import json,math,re
 from threading import get_ident
 from primary_coverage_gate import NativePrimaryEvidence
-from c11_nw15_primary_signal_port_v1.primary15 import Candle15, Signal15, classify
+from c11_nw15_primary_signal_port_v1.primary15 import Candle15, IndependentBackupCandle15, Signal15, classify
 from c11_primary_decision_seam_v1.primary_seam import Scope
 from c11_primary_decision_seam_v1.exact_rpd5_join import ClosedRpdState
 from causal_bars import ClosedBar
@@ -75,7 +75,7 @@ class CommittedProjection:
   self.verified_ready_at=verified_ready_at
   self._projected=None
 
- def project(self,receipt,candidate,frame,primary,rpd_state):
+ def project(self,receipt,candidate,frame,primary,rpd_state,*,direct_terminal=None):
   if get_ident()!=self._owner:raise RuntimeError('ORIGINAL_WORKER_OWNER_THREAD_ONLY')
   self._projected=None
   if type(receipt) is not AuthoritativePrimaryCommit:raise TypeError('NATIVE_COMMITTED_RECEIPT_REQUIRED')
@@ -88,8 +88,19 @@ class CommittedProjection:
   require(r.rpd_source_sha256==self.rpd_pin(candidate,r.end_ms,self.wall()),'PRIMARY_UNTRUSTED_RPD_SOURCE')
   require(type(primary) is tuple and len(primary)==3 and type(primary[0]) is tuple and type(primary[1]) is tuple,'PRIMARY_EXACT_CLOSED_ROWS')
   candles,minutes,signal=primary
+  independent=False
+  if direct_terminal is not None:
+   from direct_quarter_lane import DirectTerminalView
+   require(type(direct_terminal) is DirectTerminalView and direct_terminal.material is primary and
+           r.symbol==direct_terminal.job.symbol and r.generation==direct_terminal.job.generation and
+           r.end_ms==direct_terminal.job.end and r.owner_committed_ms<direct_terminal.job.expires and
+           direct_terminal.row.open_ms==r.end_ms-QUARTER and
+           direct_terminal.received_ms<=r.last_receipt_ms,'PRIMARY_DIRECT_BACKUP_SCOPE')
+   independent=True
   require(len(candles)==260 and len(minutes)==10 and type(signal) is Signal15 and signal.end_ms==r.end_ms and
-          signal.status!='UNKNOWN' and all(type(x) is Candle15 for x in candles) and all(type(x) is ClosedBar and x.valid(MINUTE) for x in minutes),
+          signal.status!='UNKNOWN' and all(type(x) is Candle15 for x in candles[:-1]) and
+          type(candles[-1]) is (IndependentBackupCandle15 if independent else Candle15) and
+          all(type(x) is ClosedBar and x.valid(MINUTE) for x in minutes),
           'PRIMARY_EXACT_CLOSED_ROWS')
   require(type(rpd_state) is ClosedRpdState and type(rpd_state.scope) is Scope,'ORIGINAL_NATIVE_RPD_TYPE')
   require(classify(r.end_ms,r.owner_committed_ms,candles,minutes[-1].close)==signal,'NATIVE_NW15_CLASSIFICATION_MISMATCH')
@@ -98,7 +109,7 @@ class CommittedProjection:
           all(x.open_ms==r.end_ms-(10-i)*MINUTE and x.open_ms+MINUTE<=x.received_ms<=r.last_receipt_ms for i,x in enumerate(minutes)), 'PRIMARY_INPUT_AGE')
   frame_pin,rows=frame_sha(frame,r.end_ms)
   require(len(rows)>=260 and all(x.open_ms==row[0] and float(x.close).hex()==row[4].hex() for x,row in zip(candles,rows[-260:])) and
-         float(candles[-1].close).hex()==float(minutes[-1].close).hex(),'PRIMARY_NATIVE_FRAME_PARITY')
+         (independent or float(candles[-1].close).hex()==float(minutes[-1].close).hex()),'PRIMARY_NATIVE_FRAME_PARITY')
   require((frame_pin,canonical(primary),canonical(rpd_state))==(r.canonical_frame_sha256,r.primary_sha256,r.rpd_state_sha256),'PRIMARY_COMMIT_CONTENT')
   require(self._valid(r,k,candidate,self.wall()) and r.rpd_source_sha256==self.rpd_pin(candidate,r.end_ms,self.wall()),'PRIMARY_SCOPE_CHANGED_DURING_PROJECTION')
   # Source-pin metadata remains in the native seal; current crossing receives only its exact existing schema.

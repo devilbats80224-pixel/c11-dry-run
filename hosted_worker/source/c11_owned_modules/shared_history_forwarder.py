@@ -45,8 +45,9 @@ def owner_may_receive(lane,job,granted):
     # data-only receipt authority. No effect on original strategy scopes.
     if granted is not None:
         from admission_minute_job import MinuteHistoryJob
+        from primary_only_route import PrimaryMinuteJob
         allowed=getattr(lane,'receipt_authority',None)
-        if type(job) is MinuteHistoryJob and callable(allowed) and allowed(job,granted) is True:
+        if type(job) in (MinuteHistoryJob,PrimaryMinuteJob) and callable(allowed) and allowed(job,granted) is True:
             return True
     return lane.authority(job)
 
@@ -75,7 +76,7 @@ class SharedHistoryForwarder:
         self.peer=Peer() if start is None else None
         self.start=start or self.peer.start
         self.future=None;self.sock=None;self.closed=False
-        self.waiting={};self.tx=deque();self.rx=b''
+        self.waiting={};self.physical={};self.tx=deque();self.rx=b''
         self.trace=trace
         self.trace_window=None
         self.trace_seen=set()
@@ -141,14 +142,27 @@ class SharedHistoryForwarder:
         return True
     def finish(self,tag,payload,*,cancel=False):
         lane,job,token,_,_=self.waiting.pop(tag)
+        self.physical.pop(tag,None)
         self.budget.release_if_never_sent(token)
         lane.tag=None;lane.result=(job,payload)
         if cancel and (self.sock is not None or self.future is not None):
             self.tx.append((frame({'cancel':tag},256),None))
     def inbound(self,x):
-        tag=x.get('ready',x.get('tag'))
+        tag=x.get('wire_started',x.get('ready',x.get('tag')))
         if type(tag) is not str or tag not in self.waiting:return
         lane,job,token,delivery_until,sent=self.waiting[tag]
+        if set(x)=={'wire_started','wire_ms','headers_ms'}:
+            from typed_terminal_receipt import terminal,terminal_fragment
+            started,arrived=x['wire_ms'],x['headers_ms']
+            if ((terminal(job) or terminal_fragment(job)) and tag not in self.physical
+                    and type(sent) is type(started) is type(arrived) is int
+                    and sent<=started<=arrived<=min(self.wall(),sent+MAX_RESPONSE_MS)
+                    and monotonic()<delivery_until and job.valid(arrived)
+                    and self.budget.already_sent(token) is True
+                    and owner_may_receive(lane,job,sent)):
+                self.physical[tag]=(job,sent,min(job.expires,sent+MAX_RESPONSE_MS))
+                self.audit(job,'PHYSICAL_200_HEADERS',grant_ms=sent,wire_ms=started,response_ms=arrived)
+            return
         base={'tag','status','used','rows','received'}
         valid_keys=set(x) in (base,base|{'wire_ms'}) and sent is not None
         status=x.get('status')
@@ -187,20 +201,52 @@ class SharedHistoryForwarder:
             self.waiting[tag][3]=monotonic()+POLL
             self.tx.append((frame({'go':tag,'until':min(expires,now+950)},256),(job,now)))
             self.audit(job,'GRANT_QUEUED',grant_ms=now);return
+        from primary_only_route import SweepMinuteJob,terminal_fragment
+        from direct_quarter_lane import DirectQuarterJob
         if not valid_keys: reason='PROTOCOL'
         elif status!=200: reason='HTTP_STATUS' if status else 'NO_HTTP_RECEIPT' if type(wire_ms) is int else 'NOT_DISPATCHED_BY_CHILD'
         elif type(used) is not int or not 0<=used<=50000: reason='WEIGHT_HEADER'
         elif type(received) is not int or not sent<=received<=min(self.wall(),sent+MAX_RESPONSE_MS): reason='RECEIPT_TIME'
         elif getattr(job,'bootstrap',False) is True and (type(wire_ms) is not int or not sent<=wire_ms<=received):
             reason='BOOTSTRAP_WIRE_TIME'
+        elif type(job) in (SweepMinuteJob,DirectQuarterJob):
+            # Exact subset is specific to the data-only historical sweep.
+            # Never create typed terminal evidence from this response.
+            rows=None
+            if (count is not None and 0<count<=job.n and job.valid(sent)
+                    and job.valid(wire_ms) and job.valid(received) and self.budget.already_sent(token)):
+                try:
+                    from capture import sanitize_sweep_subset
+                    rows=sanitize_sweep_subset(x['rows'],job.start,job.stop,wire_ms,
+                                               width=900_000 if type(job) is DirectQuarterJob else 60_000)
+                except (ValueError,TypeError,ArithmeticError):
+                    pass
+            if rows is not None:
+                self.audit(job,'REPLY_ACCEPTED',**evidence)
+                self.finish(tag,(sent,received,rows))
+                return
+            reason='SWEEP_INVALID_SUBSET'
+        elif terminal_fragment(job):
+            # Never treat an authenticated short fragment as a full 15m
+            # receipt. Preserve only its own returned, closed timestamps.
+            from typed_terminal_receipt import received_fragment
+            proof=received_fragment(job,token,x,sent,self.wall(),self.budget.already_sent)
+            if proof is None:
+                self.audit(job,'REPLY_REJECTED','UNPROVED_TERMINAL_FRAGMENT',**evidence)
+                self.finish(tag,None)
+                return
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
+            self.finish(tag,proof)
+            return
         elif count!=job.n: reason='ROW_COUNT'
         else:
-            self.audit(job,'REPLY_ACCEPTED',**evidence)
             from primary_only_route import PrimaryMinuteJob
             proof=None
             if type(job) is PrimaryMinuteJob:
-                from typed_terminal_receipt import received_terminal
-                proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+                from typed_terminal_receipt import historical_page,received_historical,received_terminal
+                decode=received_historical if historical_page(job) else received_terminal
+                proof=decode(job,token,x,sent,self.wall(),self.budget.already_sent)
+            self.audit(job,'REPLY_ACCEPTED',**evidence)
             self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
             return
         # A rejected result with a witnessed request may use independently

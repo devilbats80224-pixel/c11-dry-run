@@ -28,15 +28,13 @@ class Receipt:
     source_proof:str
 
 class Ready:
-    def __init__(self,*,wall,authority,original_store,latency_ms=30,max_requests=60,effective_expiry=None):
+    def __init__(self,*,wall,authority,original_store,latency_ms=30,effective_expiry=None):
         self.owner=get_ident()
         self.wall,self.authority,self.store=wall,authority,original_store
         self.latency_budget=latency_ms
         self.effective_expiry=effective_expiry or (lambda scope,_:scope.expires)
-        self.limit=max_requests
         self.lock=Lock()
         self.active=None
-        self.allocated=0
         self.expected={}
         self.completed={}
         self.drained=set()
@@ -49,7 +47,6 @@ class Ready:
         with self.lock:
             marker=(g,end)
             if marker==self.active:return
-            if self.active is None or end!=self.active[1]:self.allocated=0
             self.active=marker
             self.expected.clear(); self.completed.clear(); self.drained.clear()
 
@@ -61,11 +58,11 @@ class Ready:
              not 0<t.count<=499 or not self.authority(t.scope,self.wall())
              or self.wall()>=self.effective_expiry(t.scope,self.wall())):return False
         with self.lock:
-            if (t.scope.generation,t.scope.end)!=self.active or self.allocated>=self.limit:
+            if (t.scope.generation,t.scope.end)!=self.active:
                 return False
             if t.request_id in self.expected or any(x.scope==t.scope and x.lane==t.lane
                                                    for x in self.expected.values()):return False
-            self.expected[t.request_id]=t; self.allocated+=1
+            self.expected[t.request_id]=t
             return True
 
     def forget_unsent(self,ticket):
@@ -74,7 +71,6 @@ class Ready:
             if self.expected.get(ticket.request_id) is not ticket or ticket.request_id in self.completed:
                 return False
             del self.expected[ticket.request_id]
-            self.allocated-=1
             return True
 
     def complete(self, receipt, *, nowait=False):

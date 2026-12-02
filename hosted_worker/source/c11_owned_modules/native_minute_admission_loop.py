@@ -1,9 +1,11 @@
 """Data-only work for current candidates, driven by original worker cycles."""
 from collections import deque
+from dataclasses import replace
 from secrets import token_hex
 from threading import get_ident
 from admission_minute_job import MinuteHistoryJob,iter_jobs,iter_bootstrap_jobs,MAX_ANALYZER_QUARTERS,repairable_checkpoint
-from cold_minute_commit import commit,commit_bootstrap,restore_retained_derivatives
+from cold_minute_commit import commit,commit_bootstrap,commit_fragment,restore_retained_derivatives
+from primary_only_route import sweep_missing_minute_ranges
 from native_cold_minute_page import F,Q,M,bootstrap_bounds
 from parallel_history_pages import PendingHistoryPages
 from rpd_checkpoint import RpdState
@@ -215,6 +217,21 @@ class MinuteAdmissionLoop:
             except (Refused,ValueError):
                 continue
 
+    def uncovered_continuation(self,planned,occupied_intervals):
+        for original in planned:
+            store=self.owner.store
+            at=self.owner.run.wall()
+            known=tuple(r[0] for r in store.db.execute(
+                'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+                'AND open_ms<? AND received_ms<=?',(original.symbol,M,original.start,original.stop,at)))
+            if len(known)==original.n:
+                # Existing local restore completes projections without HTTP.
+                yield original
+                continue
+            for start,stop in sweep_missing_minute_ranges(original.start,original.stop,known,occupied_intervals()):
+                yield replace(original,start=start,stop=stop,ticket=token_hex(16),
+                              exact_fragment=bool(start%Q or stop%Q))
+
     def tick(self,facts,*,skip=lambda _:False,has_headroom=lambda:True,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
         self.reason={}
@@ -282,10 +299,12 @@ class MinuteAdmissionLoop:
                 have={r[0] for r in rows}
                 missing=[t for t in range(floor,cutoff,Q) if t>=cursor.open_ms and t not in have]
                 waiting=tuple((a.start,a.stop) for a,_,_ in self.granted.values() if a.symbol==f.symbol)
-                blocked=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol),*waiting)
-                planned=iter_jobs(f,rpd.next_open,missing,now,blocked,lambda:token_hex(16),
+                def blocked(symbol=f.symbol):
+                    inflight=(*self.pending.inflight_ranges(symbol),*occupied_ranges(symbol))
+                    return (*inflight,*((a.start,a.stop) for a,_,_ in self.granted.values() if a.symbol==symbol))
+                planned=iter_jobs(f,rpd.next_open,missing,now,(),lambda:token_hex(16),
                                   causal_origin=cursor.open_ms)
-                ready.append((f,planned))
+                ready.append((f,self.uncovered_continuation(planned,blocked)))
             except (Refused,ValueError):
                 self.reason[f.symbol]='NATIVE_PREPARATION_REFUSED'
         # One round per candidate, then cycle again while the same shared
@@ -297,7 +316,7 @@ class MinuteAdmissionLoop:
             if j is None:continue
             at=o.run.wall()
             try:
-                local=not j.bootstrap and restore_retained_derivatives(
+                local=not j.bootstrap and not j.exact_fragment and restore_retained_derivatives(
                     o.store,j.symbol,j.origin,j.start,j.stop,at,lambda:self.authority(j,f))
                 if local:
                     self.reason[f.symbol]='VERIFIED_LOCAL_INTERVAL_REUSED'
@@ -349,6 +368,8 @@ class MinuteAdmissionLoop:
                 if j.bootstrap:
                     commit_bootstrap(o.store,j,rows,sent,received,due,
                                      prior_is_unusable=lambda:self._eligible_bootstrap_prior(f) is not None)
+                elif j.exact_fragment:
+                    commit_fragment(o.store,j,rows,sent,received,due)
                 else:
                     commit(o.store,j.symbol,j.origin,j.start,j.stop,rows,sent,received,due)
             except (Refused,ValueError):

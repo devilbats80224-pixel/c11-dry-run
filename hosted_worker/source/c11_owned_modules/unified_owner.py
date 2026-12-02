@@ -308,10 +308,16 @@ class UnifiedScheduler:
             q=query_for(task)
             key=(scope.symbol,{'1m':60000,'5m':300000,'15m':900000}[task.tf],
                  int(q['startTime']),scope.end,int(q['limit']))
-            if (task.tf=='1m' and scope in self.warm.selected
-                    and self.warm.typed_submission_can_wait(scope)):
-                self._transition(scope,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
-                continue  # no retirement: if readiness changes, original remains eligible
+            if task.tf=='1m' and scope in self.warm.selected:
+                primary=getattr(self.isolated_history,'primary_admission',None)
+                resume=getattr(primary,'resume_deferred_native',None)
+                if callable(resume):
+                    resume(scope)
+                if self.warm.typed_submission_can_wait(scope):
+                    self._transition(scope,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
+                    continue  # verified input is ready; no extra wire
+                if self.warm.defer_original_for_physical_terminal(scope):
+                    continue  # genuine HTTP header receipt, bounded by existing clocks
             if key in self.covers or reqid in self.retired:
                 self.pending_roster.retire(reqid)
                 continue
@@ -350,6 +356,94 @@ class UnifiedScheduler:
         return (s is not None and self.marker==(s.generation,s.end) and
                 self.wall()<s.expires and self.adapter.ready.authority(s,self.wall()) and
                 (k in self.verified or self.queue.pending_or_proven(self.tickets[k])))
+
+    def covers_native_minute_interval(self,symbol,start,stop):
+        return self.covers_native_interval(symbol,60_000,start,stop)
+
+    def covers_native_interval(self,symbol,width,start,stop):
+        self._owner()
+        now=self.wall()
+        if (width not in (60_000,900_000) or type(start) is not int or type(stop) is not int
+                or not 0<=start<stop or start%width or stop%width):
+            return False
+        # Use the real owned ranges, even when earlier missing data widened
+        # an original request. A neighboring symbol/range or retired marker
+        # never owns the minute looked up by the foreground fallback.
+        spans=sorted((a,b) for (sym,w,a,b,n),scope in self.covers.items()
+                     if sym==symbol and w==width and a<stop and b>start
+                     and self.marker==(scope.generation,scope.end) and now<scope.expires
+                     and self.adapter.ready.authority(scope,now)
+                     and ((sym,w,a,b,n) in self.verified
+                          or self.queue.pending_or_proven(self.tickets[(sym,w,a,b,n)])))
+        cursor=start
+        for a,b in spans:
+            if a>cursor:
+                break
+            cursor=max(cursor,b)
+            if cursor>=stop:
+                return True
+        return False
+
+    def verified_native_minutes(self,pair,symbol,start,end,observed):
+        """Analyzer-only read of original 1m before canonical warm commit."""
+        self._owner()
+        from causal_bars import ClosedBar,MINUTE,QUARTER
+        from coordinator import Receipt as OwnerReceipt
+        from native_minute_clock import admitted_closed_clock
+        now=self.wall()
+        if not all(type(x) is int for x in (start,end,observed,now)) or not (
+                0<=start<end<=observed<=now and start%QUARTER==end%QUARTER==0):
+            return ()
+        for key,scope in self.covers.items():
+            sym,width,left,right,count=key
+            if ((sym,width,right)!=(symbol,MINUTE,end) or (scope.pair,scope.symbol)!=(pair,symbol)
+                    or self.marker!=(scope.generation,end) or not end<=now<scope.expires
+                    or key not in self.verified or not self.adapter.ready.authority(scope,now)):
+                continue
+            ticket=self.tickets.get(key)
+            receipt=self.adapter.verified_owned_minute(scope,ticket)
+            if (type(receipt) is not OwnerReceipt or receipt.ticket.scope is not scope
+                    or receipt.ticket.request_id!=ticket or receipt.ticket.lane!='1m'
+                    or receipt.ticket.count!=count or len(receipt.raw)!=count or right-left!=count*MINUTE
+                    or not admitted_closed_clock(end,scope.expires,receipt.ticket.request_ms,
+                                                 receipt.received_ms,observed,receipt.raw)):
+                continue
+            if any(r[0]!=left+i*MINUTE or r[6]!=r[0]+MINUTE-1 for i,r in enumerate(receipt.raw)):
+                continue
+            bars=tuple(ClosedBar(r[0],receipt.received_ms,*(float(r[i]) for i in (1,2,3,4,5,7)))
+                       for r in receipt.raw if start<=r[0]<end)
+            return bars if all(r.valid(MINUTE) for r in bars) else ()
+        return ()
+
+    def verified_native_quarters(self,pair,symbol,start,end,observed):
+        """Analyzer-only read of an existing original authenticated 15m wire."""
+        self._owner()
+        from causal_bars import ClosedBar,QUARTER
+        from coordinator import Receipt as OwnerReceipt
+        now=self.wall()
+        if not all(type(x) is int for x in (start,end,observed,now)) or not (
+                0<=start<end<=observed<=now and start%QUARTER==end%QUARTER==0):
+            return ()
+        for key,scope in self.covers.items():
+            sym,width,left,right,count=key
+            if ((sym,width,right)!=(symbol,QUARTER,end) or scope.pair!=pair or scope.symbol!=symbol
+                    or self.marker!=(scope.generation,end) or not end<=now<scope.expires
+                    or key not in self.verified or not self.adapter.ready.authority(scope,now)):
+                continue
+            ticket=self.tickets.get(key)
+            receipt=self.adapter._proven.get(ticket)
+            if (type(receipt) is not OwnerReceipt or receipt.ticket.scope is not scope
+                    or receipt.ticket.request_id!=ticket or receipt.ticket.lane!='15m'
+                    or receipt.ticket.count!=count or not (end<=receipt.received_ms<=observed)
+                    or len(receipt.raw)!=count or right-left!=count*QUARTER):
+                continue
+            if any(r[0]!=left+i*QUARTER or r[6]!=r[0]+QUARTER-1
+                   for i,r in enumerate(receipt.raw)):
+                continue
+            bars=tuple(ClosedBar(r[0],receipt.received_ms,*(float(r[i]) for i in (1,2,3,4,5,7)))
+                       for r in receipt.raw if start<=r[0]<end)
+            return bars if all(r.valid(QUARTER) for r in bars) else ()
+        return ()
 
     def provisional_scope(self,pair,end):
         self._owner()
@@ -430,6 +524,9 @@ class UnifiedScheduler:
                     and self.commit_and_decide.remaining()>self.adapter.ready.latency_budget)
         typed=self.typed_warm_planned_scope(pair,end)
         if typed is not None and self.warm.typed_submission_can_wait(typed):return True
+        if (still() and getattr(self.isolated_history,'direct_quarter',None) is not None
+                and fresh in self.warm.selected and self.warm._direct_view(fresh)[1] is not None):
+            return True
         return (still() and load_renewed_source(self.adapter.ready.store,fresh,self.wall(),still) is not None)
 
     def requires_staged_revisit_frame(self,proof):
@@ -466,6 +563,7 @@ class UnifiedScheduler:
         self.warm.prepared=None
         self.warm.data_scope=None
         self.warm.data_typed_proof=None
+        self.warm.data_direct_view=None
         self._owned_prepared_analysis=None
         self._owned_revisit_scope=None
         self._owned_revisit_rows=None
@@ -509,11 +607,18 @@ class UnifiedScheduler:
             self._transition(first,'REVISIT_ORIGINAL_LEASE_EXPIRED')
             return False
         warm=self.warm.revisit(first,pair,end)
-        if warm is not None:return warm
+        if warm is True:return True
         typed=self.typed_warm_planned_scope(pair,end)
-        if typed is not None and self.warm.prepare_typed(first,typed):
+        if warm is None and typed is not None and self.warm.prepare_typed(first,typed):
             self._transition(typed,'WARM_TYPED_CURRENT_RECEIPT_ADOPT_READY')
             return True
+        owned=next((r for r in self.covers.values() if (r.pair,r.end)==(pair,end)
+                    and r in self.warm.selected),None)
+        direct=owned if owned is not None else typed
+        if direct is not None and self.warm.prepare_direct(first,direct):
+            self._transition(direct,'WARM_DIRECT_15M_CURRENT_RECEIPT_ADOPT_READY')
+            return True
+        if warm is not None:return warm
         # Match first original proof and the already-owned triad. A later
         # source epoch or extension may not turn an earlier HOLD into entry.
         s=next((r for r in self.covers.values() if r.pair==pair and r.end==end),None)

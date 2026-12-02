@@ -10,6 +10,7 @@ warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
 if [ "$2" = build ]; then
+    python3 -I -B "$d/test_adaptive_source_reconciliation.py"
     python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
     python3 -I -B "$d/../release_regressions/test_c11_profit_acceptance.py"
     fixture_url=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-ci-paper-replay-v1.tar.gz
@@ -31,7 +32,7 @@ find "$out/warm" -type d -exec chmod 0755 '{}' +
 find "$out/warm" -type f -exec chmod 0444 '{}' +
 cp "$d/warm_acceptance.py" "$out/warm/warm_acceptance.py"
 chmod 0444 "$out/warm/warm_acceptance.py"
-for helper in paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
+for helper in fixture_async_quarter_owner.py paper_lifecycle_receipts.py paper_lifecycle_tape.py paper_lifecycle_replay.py; do
     cp "$d/$helper" "$out/warm/$helper"
     chmod 0444 "$out/warm/$helper"
 done
@@ -413,7 +414,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
@@ -483,6 +484,148 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_compiled_owner_no_ticket_quota.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 original paper-Worker registration has no arbitrary ticket cap' \
+                    '- Failed step: real compiled owner and native adapter registration.' \
+                    '- Case: six same-close authorized generations, each with 20 candidates and one exact warm ticket.' \
+                    '- Expected: 120 unique current tickets, no duplicates or stale generation, actual 429/418 broker pause unchanged.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_active_native_15m_gap_pipeline.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 authenticated native data ready for analysis' \
+                    '- Failed step: packaged active Worker analyzer before the original atomic commit.' \
+                    '- Case: sparse historical gaps and already verified original 1m/15m receipts; wrong scope, short and stale controls.' \
+                    '- Expected: complete current frame from authentic minutes or direct 15m, no extra wire, no premature store change, no bad inputs.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                failure="$(grep -E '^(AssertionError|[A-Za-z]+Error):' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; see packaged fixture traceback}"
+                printf '%s\n' '### C11 already-granted terminal data during native acquisition' \
+                    '- Failed step: packaged original-owner IPC and SQLite readback.' \
+                    '- Case: already-granted HTTP 200 for precisely 15 minutes; original same-symbol wire scheduled before owner drain.' \
+                    '- Expected: 15 ordinary native minutes retained; no second wire, wider bars or independent typed entry authority; removed scope refused.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_foreground_exact_gap.py ] || [ "$test_name" = test_nw_exact_gap.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 exact NW/RPD history request' \
+                    '- Failed step: packaged recent-history RPD tick and canonical write.' \
+                    '- Case: only three prior 1m timestamps missing across two quarters in the NW or RPD route; all siblings stored.' \
+                    '- Expected: request precisely three rows (2+1), preserve existing rows and rebuild the necessary wider inputs.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_protected_native_minute_custody.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 renewed same-close warm handoff' \
+                    '- Failed step: packaged native custody, canonical frame and once-only callback.' \
+                    '- Case: verified original 1m becomes visible, its rank expires, refreshed rank remains current and RPD warmup already completed the close.' \
+                    '- Expected: use saved exact anchor and second-generation authority, no new wire, callback once; absent anchor or removed rank remains refused.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_live_terminal_dynamic_coverage.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 dynamic owner coverage of the terminal minute' \
+                    '- Failed step: packaged original owner interval and foreground fallback.' \
+                    '- Case: valid original ranges of various widths, completed or retired range, previous minute and neighboring symbol.' \
+                    '- Expected: suppress only overlapping current physical ownership; otherwise fetch the missing timestamp once.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_warm_exact_gap_fallback.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 warm terminal gap planning' \
+                    '- Failed step: packaged current symbol warm fallback, partial-response readback and retry.' \
+                    '- Case: sparse local holes, separate in-flight ownership, independently validated short reply and next cycle.' \
+                    '- Expected: request only missing unowned times; preserve received subset and retry only what remains.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_ordinary_exact_history.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 ordinary checkpoint continuation gaps' \
+                    '- Failed step: packaged ordinary history planning, canonical data completion and checkpoint.' \
+                    '- Case: stored minutes around two holes and one independently in-flight minute.' \
+                    '- Expected: only two uncovered timestamps, no false wider bars, later local restore advances original checkpoint once.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_warm_effective_deadline.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 original same-close effective deadline' \
+                    '- Failed step: packaged original planner, admitted receipt, and warm frame ownership.' \
+                    '- Case: frozen ticket immutable expiry differs by one millisecond, but current strict cutoff equals the witnessed hold.' \
+                    '- Expected: reuse exact receipt only while stricter frozen cutoff is current; reject truly wider and expired cases.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_terminal_receipt_constituents.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 exact terminal receipt constituents' \
+                    '- Failed step: packaged terminal timestamp planner, shared metering, SQLite and original warm handoff.' \
+                    '- Case: one missing minute, independently verified constituent wires, uncharged pretend and wrong/stale scope.' \
+                    '- Expected: do not request an already confirmed minute; only scope-matching charged fragments compose; strategy callback once.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_direct_terminal_strategy_input.py ]; then
+                failure="$(grep -E '^(AssertionError|ValueError):' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 direct terminal and authentic minutes' \
+                    '- Step: actual shared 15m receipt, durable strategy inputs and owner publisher.' \
+                    '- Case: terminal 15m and 1m differ; ten true closing minutes and independent RPD are available.' \
+                    '- Expected: exact strategy callback once, no duplicate wire; missing one genuine minute gives input-incomplete.' \
+                    "- Actual / first confirmed reason: ${failure:-inspect isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_async_exact_quarter.py ]; then
+                failure="$(grep -E '^(AssertionError|owner_child_protocol.PeerHold):' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 parallel exact 15m data-only receipts' \
+                    '- Step: packaged async child wire and shared owner receipts.' \
+                    '- Case: two overlapping symbols, short response and dropped peer.' \
+                    '- Expected: both accepted before either finishes; only remaining open timestamp retried, no fabricated minute.' \
+                    "- Actual / first confirmed reason: ${failure:-inspect isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_backup_exact_15m_gaps.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 exact independent 15m fallback' \
+                    '- Failed step: packaged warmed basis, exact direct fallback and SQLite readback.' \
+                    '- Case: mixed existing 15m, individually projectable 1m, in-flight 15m, short direct reply and terminal unavailable.' \
+                    '- Expected: only true unowned unavailable 15m timestamps use backup. No fabricated minute or redundant wide wire.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_terminal_authenticated_subset.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 authenticated terminal partial reply' \
+                    '- Failed step: packaged child and native IPC terminal constituent retention.' \
+                    '- Case: sparse closed minutes, one physical pending range, short reply, stale/wrong scope, actual canonical strategy advice.' \
+                    '- Expected: exact missing requests, retry only the remainder, canonical strategy advice once, no foreign, uncharged, or late proof.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 already-granted historical and terminal data custody' \
+                    '- Failed step: packaged physical receipt handoff into immutable owner storage.' \
+                    '- Case: exact current scope receives an already-granted page while the original candidate plan becomes owned; stale, foreign and unmetered negatives.' \
+                    '- Expected: all admitted closed minutes are retained once without a new wire, wider candle or strategy authorization.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_reciprocal_terminal_wire_ownership.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 reciprocally owned confirmed terminal wire' \
+                    '- Failed step: packaged shared physical response headers, original planning and actual warm handoff.' \
+                    '- Case: optional actual 200 headers first, original route becomes ready, plus other symbol and reservation or expiry negatives.' \
+                    '- Expected: one physical target wire and one actual callback; different symbol proceeds; unseen/elapsed headers cannot defer.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_original_revisit_offer.py ]; then
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
@@ -495,6 +638,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
             exit 2
         fi
         cat "$provenance_log"
+        if [ "$test_name" = test_terminal_authenticated_subset.py ]; then
+            if [ "$(grep -Fxc C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT "$provenance_log")" != 1 ]; then
+                printf '%s\n' '### C11 sparse canonical callback missing' \
+                    '- Step: packaged original strategy callback evidence.' \
+                    '- Expected: exactly one real C11 strategy callback; actual: missing or repeated marker.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+                return 1
+            fi
+        fi
     done
     exit 0
 fi
@@ -729,6 +880,7 @@ reviewed_opg() {
       --tmpfs /c11-paper:rw,nosuid,nodev,uid=1000,gid=2000,mode=0700 \
       --mount "type=bind,src=$d/fixtures/reviewed-opg-public,dst=/fixture,readonly" \
       --mount "type=bind,src=$d/reviewed_opg_acceptance.py,dst=/replay-opg.py,readonly" \
+      --mount "type=bind,src=$d/fixture_async_quarter_owner.py,dst=/fixture_async_quarter_owner.py,readonly" \
       --mount "type=bind,src=$out/warm/warm_fixture,dst=/original,readonly" \
       -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 \
       --entrypoint python "$image" -B /replay-opg.py >"$out/opg-replay.log" 2>&1 &&

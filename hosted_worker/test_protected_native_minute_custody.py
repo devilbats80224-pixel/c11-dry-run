@@ -18,11 +18,11 @@ PAIR='FIXTURE/USDT:USDT'
 SYMBOL='FIXTUREUSDT'
 
 
-def run(control, *, verify_adoption=False):
+def run(control, *, verify_adoption=False, warm_finished=False, remove_renewed=False, no_anchor=False):
     now=[END+8000]
     g=10060
     pending=[N(symbol=SYMBOL,pair=PAIR,rank=3,ratio=Decimal('.31'),generation=g,
-               received_at=1,expires_ns=(END+26715)*1_000_000)]
+               received_at=1,expires_ns=(END+(40576 if warm_finished else 26715))*1_000_000)]
     clock=lambda:now[0]
     bot=N(config={'dry_run':True},feed=N(latest_owner_observation=tuple(pending)),
           _owned_revisit_reconciled=True,_owned_revisit_protection_completed=True)
@@ -40,8 +40,8 @@ def run(control, *, verify_adoption=False):
     query=query_for(task)
     rows=tuple((t,'100','101','99','100','10',t+MINUTE-1,'1000',1,'0','0','0')
          for t in range(int(query['startTime']),END,MINUTE))
-    arrival=END+21880 if control!='late' else END+26716
-    now[0]=END+26428 if control!='late' else arrival
+    arrival=END+(11021 if warm_finished else 21880) if control!='late' else END+26716
+    now[0]=END+(15411 if warm_finished else 26428) if control!='late' else arrival
     native=Receipt(task,key,task.request,arrival,arrival-task.request,200,None,None,rows)
     trace=dict(method='GET',scheme='https',host='fapi.binance.com',path='/fapi/v1/klines',
                initial_request_uses_tls_verification=True,status=200,request_query=query,
@@ -77,7 +77,8 @@ def run(control, *, verify_adoption=False):
         owner.commit_and_decide.remaining=lambda:0
     assert hasattr(owner,'_preserve_verified_warm_minutes'),'C11_OWNED_TERMINAL_DATA_LOST_AFTER_ROTATION'
     owner._preserve_verified_warm_minutes()
-    now[0]=END+31462
+    observed=now[0]
+    now[0]=END+(45546 if warm_finished else 31462)
     assert adapter.reset(g+1,END)
     assert not adapter.verified_owned_minute(scope,key)
     assert not plan.current(scope,now[0])
@@ -89,7 +90,7 @@ def run(control, *, verify_adoption=False):
         generation,arrived,observed,source,pin,body=store.db.execute(
              'SELECT generation,arrived,observed,source_pin,rows_pin,payload FROM native_closed_minute_custody '
              'WHERE symbol=? AND boundary=?',(SYMBOL,END)).fetchone()
-        assert (generation,arrived,observed)==(g,END+21880,END+26428)
+        assert (generation,arrived,observed)==(g,arrival,observed)
         assert source==capture.records[key]['row_sha256'] and pin==sha256(body.encode()).hexdigest()
         assert tuple(r[0] for r in json.loads(body))==tuple(range(END-QUARTER,END,MINUTE))
     else:
@@ -109,7 +110,7 @@ def run(control, *, verify_adoption=False):
         auth=lambda:plan.current(fresh,now[0])
         archived=load_renewed_source(store,fresh,now[0],auth)
         assert archived is not None and archived.raw==rows
-        assert (archived.arrived_ms,archived.received_ms)==(END+21880,END+26428)
+        assert (archived.arrived_ms,archived.received_ms)==(arrival,observed)
         assert not load_renewed_source(store,fresh,END+26000,lambda:True)
         assert not load_renewed_source(store,scope,now[0],lambda:True)
         assert not load_renewed_source(store,replace(fresh,pair='BAD/USDT:USDT'),now[0],lambda:True)
@@ -150,14 +151,67 @@ def run(control, *, verify_adoption=False):
         # A deterministic complete pre-existing closed prefix, not implied by
         # the observed incident. Every historical bar was visible before E.
         store.record(SYMBOL,QUARTER,tuple(
-            ClosedBar(t,t+QUARTER,100.,101.,99.,100.,150.,15000.)
+            ClosedBar(t,t+QUARTER,100.,101.,99.,100.+.1*((t//QUARTER)%9-4),150.,15000.)
             for t in range(END-260*QUARTER,END-QUARTER,QUARTER)))
         owner.warm=WarmReleaseBinding(owner)
         owner.warm.selected.add(new_scope)  # current planned input; no wire or cover claimed
         plan.verified_readiness_at=owner.warm.readiness_at
         events=[]
         owner._transition=lambda _scope,label,*args:events.append(label)
+        if warm_finished:
+            from causal_bars import FIVE,SegmentStart
+            from rpd_checkpoint import RpdState
+            # Build genuine closed state plus its exact same-lineage anchor.
+            # The production installation exposes the two validated reads as
+            # callbacks on OriginalPlan; here the SQLite proof moves during
+            # the controlled old/new publication sequence.
+            start=END-260*QUARTER
+            origin=SegmentStart(SYMBOL,start,start)
+            store.set_segment(origin)
+            rpd=RpdState.start(origin)
+            for t in range(start,END-QUARTER,FIVE):
+                rpd.advance(ClosedBar(t,t+FIVE,100.,101.,99.,100.,50.,5000.),t+FIVE)
+            with store.db:
+                if not no_anchor:
+                    store.db.execute('INSERT INTO rpd_quarter_anchor VALUES (?,?,?,?)',
+                                     (SYMBOL,start,END-QUARTER,rpd.pack()))
+                for t in range(END-QUARTER,END,FIVE):
+                    rpd.advance(ClosedBar(t,observed,100.,101.,99.,100.,50.,5000.),observed)
+                store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(SYMBOL,rpd.pack()))
+            start_reads=[]
+            def checkpoint(_bot,row,end):
+                assert (_bot,row.symbol,end)==(bot,SYMBOL,END)
+                payload=store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(SYMBOL,)).fetchone()
+                return RpdState.restore(payload[0]).next_open
+            def recover(_bot,row,end):
+                assert (_bot,row.symbol,end)==(bot,SYMBOL,END)
+                start_reads.append(end)
+                saved=store.db.execute(
+                    'SELECT payload FROM rpd_quarter_anchor WHERE (symbol,origin,clock)=(?,?,?)',
+                    (SYMBOL,origin.open_ms,END-QUARTER)).fetchone()
+                anchor=RpdState.restore(saved[0]) if saved else None
+                if (anchor is not None and (anchor.symbol,anchor.origin,anchor.n+3)==(SYMBOL,origin.open_ms,rpd.n)
+                        and anchor.next_open==END-QUARTER):
+                    return anchor.next_open
+                return None
+            plan.checkpoint_cursor=checkpoint
+            plan.recover_terminal_anchor=recover
+            if remove_renewed:
+                bot.feed.latest_owner_observation=()
+                assert owner.revisit_ready(scope,PAIR,END) is False
+                assert not start_reads and not owner.warm.prepared
+                assert not store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0])
+                store.db.close()
+                return
         ready=owner.revisit_ready(scope,PAIR,END)
+        if warm_finished and no_anchor:
+            assert not ready and start_reads==[END] and not owner.warm.prepared
+            assert not store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0])
+            store.db.close()
+            return
+        if warm_finished:
+            assert ready and start_reads==[END], (
+                'C11_SAME_CLOSE_RENEWED_CUSTODY_WARM_ALREADY_CLOSED',events,len(start_reads))
         if not ready:
             assert events==['REVISIT_ORIGINAL_LEASE_EXPIRED'], events
             assert not owner.warm.claimed and owner.warm.late is None and owner.warm.prepared is None
@@ -167,10 +221,30 @@ def run(control, *, verify_adoption=False):
             print('Expected: current scope authorizes durable data without physical-wire ownership',flush=True)
             print('Actual: empty fresh covers; no prepared native input or canonical rows',flush=True)
             raise AssertionError('C11_CUSTODY_RENEWED_SCOPE_HAS_NO_DATA_ONLY_INGRESS')
-        assert owner.warm.frame(scope)
+        quarters=owner.warm.frame(scope)
+        assert quarters
         assert tuple(b.open_ms for b in store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0]))==tuple(range(END-QUARTER,END,MINUTE))
         assert not owner.covers and not owner.tickets and not owner.warm.claimed
         print('C11_CUSTODY_FRESH_SCOPE_PERSISTED_EXACT_CANONICAL_BARS_WITHOUT_WIRE',flush=True)
+        if warm_finished:
+            import pandas as pd
+            frame=pd.DataFrame([(b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in quarters],
+                               columns=['date','open','high','low','close','volume'])
+            frame['date']=pd.to_datetime(frame['date'],unit='ms',utc=True)
+            publication=owner.warm.prepared[1]
+            called=[]
+            def cb():
+                candidate=plan.accepted_candidate(publication)
+                gate=bot._c11_native_primary_handoff
+                assert gate.resolve(PAIR,candidate,END) is not None, 'C11_CUSTODY_NATIVE_GATE_INPUT_MISSING'
+                called.append(publication.generation)
+                return store.recent_primary(SYMBOL,END,now[0])[2].status
+            status,result=owner.warm.publish(publication,lambda:frame,cb)
+            assert status=='ORIGINAL_NATIVE_CALLBACK' and result in ('NO_SIGNAL','NW15_PRIMARY_SIGNAL'), (
+                'C11_CUSTODY_SAME_CLOSE_AUTHORITATIVE_HANDOFF_MISSING',status)
+            assert owner.warm.publish(publication,lambda:frame,cb)[0]=='HOLD_ALREADY_DRAINED'
+            assert called==[g+1] and not meter.sent and not meter.pending
+            print('C11_CUSTODY_SAME_CLOSE_NEW_OWNER_ONE_CALLBACK_WITHOUT_WIRE',flush=True)
 
     store.db.close()
 
@@ -181,3 +255,6 @@ if __name__=='__main__':
     print('C11_PROTECTED_NATIVE_MINUTE_PERSISTED_DATA_ONLY_AFTER_FENCE',flush=True)
 
     run(None, verify_adoption=True)
+    run(None, verify_adoption=True, warm_finished=True)
+    run(None, verify_adoption=True, warm_finished=True, remove_renewed=True)
+    run(None, verify_adoption=True, warm_finished=True, no_anchor=True)

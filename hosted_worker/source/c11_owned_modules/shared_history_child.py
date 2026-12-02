@@ -15,9 +15,18 @@ def millis():
 
 def decode_page(p):
     fields={'symbol','start','stop','count','width'}
-    if type(p) is not dict or (set(p)!=fields and not (set(p)==fields|{'bootstrap'} and p['bootstrap'] is True)):
+    if (type(p) is not dict or set(p) not in (fields,fields|{'bootstrap'},fields|{'bootstrap','sweep_subset'},
+                          fields|{'terminal_wire'},fields|{'bootstrap','terminal_subset'},
+                          fields|{'bootstrap','terminal_subset','terminal_wire'},fields|{'direct_quarter'})
+            or any(p[k] is not True for k in set(p)-fields)):
         raise PeerHold('C11_SHARED_PAGE_SHAPE')
     s,a,b,n,w=(p[k] for k in ('symbol','start','stop','count','width'))
+    if p.get('direct_quarter') is True:
+        q=900000
+        if (not quote_contract_shape(s) or len(s)>32 or any(type(v) is not int for v in (a,b,n,w))
+                or w!=q or not 0<a<b<=millis() or a%q or b%q or not 1<=n<=495 or b-a!=n*q):
+            raise PeerHold('C11_SHARED_EXACT_CLOSED_15M')
+        return dict(symbol=s,interval='15m',startTime=a,endTime=b-1,limit=n)
     bootstrap=p.get('bootstrap') is True
     grid,min_count=(60000,1) if bootstrap else (900000,15)
     if (not quote_contract_shape(s) or len(s)>32 or any(type(v) is not int for v in (a,b,n,w))
@@ -34,7 +43,7 @@ async def serve(sock,abi,session):
         data=frame(value) if cap is None else frame(value,cap)
         async with write:
             await loop.sock_sendall(sock,data)
-    async def run(tag,params,until,bootstrap):
+    async def run(tag,params,until,bootstrap,sweep_subset,terminal_wire):
         try:
             status=0;used=None;rows=();at=millis(); wire_ms=None
             def authorize_wire():
@@ -42,9 +51,16 @@ async def serve(sock,abi,session):
                 now=millis()
                 if tag in revoked or now>=until:return False
                 wire_ms=now;return True
+            async def response_witness(started,arrived):
+                if tag not in revoked:
+                    await send({'wire_started':tag,'wire_ms':started,'headers_ms':arrived},256)
             try:
                 async with asyncio.timeout(max(0,(until-at)/1000)):
-                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap)
+                    extra={}
+                    if terminal_wire:extra['response_witness']=response_witness
+                    if params['interval']=='15m':extra['direct_quarter']=True
+                    t,rows=await e.page(params,authorize_wire,bootstrap=bootstrap,
+                                        sweep_subset=sweep_subset,**extra)
                     status,used,at=t.status or 0,t.weight,millis()
             except TimeoutError:
                 at=millis()
@@ -70,12 +86,15 @@ async def serve(sock,abi,session):
                     raise PeerHold('C11_SHARED_COMMAND_TAG')
                 if set(x)=={'tag','page'}:
                     if tag in parked or tag in running:raise PeerHold('C11_SHARED_DUPLICATE_TAG')
-                    parked[tag]=decode_page(x['page']),x['page'].get('bootstrap') is True
+                    page=x['page']
+                    parked[tag]=(decode_page(page),page.get('bootstrap') is True,
+                                 (page.get('sweep_subset') is True or page.get('terminal_subset') is True),
+                                 page.get('terminal_wire') is True)
                     await send({'ready':tag,'abi':abi},256)
                 elif set(x)=={'go','until'}:
                     until=x['until'];p=parked.pop(tag,None);now=millis()
                     if p is not None and type(until) is int and now<until<=now+950:
-                        running[tag]=asyncio.create_task(run(tag,p[0],until,p[1]))
+                        running[tag]=asyncio.create_task(run(tag,p[0],until,p[1],p[2],p[3]))
                     elif p is not None:
                         await send(dict(tag=tag,status=0,used=None,rows=[],received=now,wire_ms=None),256)
                 elif set(x)=={'cancel'}:

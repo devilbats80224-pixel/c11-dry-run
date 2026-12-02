@@ -217,7 +217,7 @@ def old_listing_with_blank_state_uses_recent_required_rows():
             assert not replace(span,gap_stop=gap+510*MINUTE).valid(WALL)
             assert not replace(span,gap_stop=END).valid(WALL)
             assert j.child()==dict(symbol=SYMBOL,start=gap+MINUTE,stop=gap+2*MINUTE,
-                                   count=1,width=MINUTE,bootstrap=True)
+                                   count=1,width=MINUTE,bootstrap=True,sweep_subset=True)
             from shared_history_child import decode_page
             assert decode_page(j.child())==dict(symbol=SYMBOL,interval='1m',
                                                 startTime=j.start,endTime=j.stop-1,limit=1)
