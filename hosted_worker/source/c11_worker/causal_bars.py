@@ -423,7 +423,7 @@ class CausalBars:
                     return True
         return False
 
-    def _stage_warm_minute_selection(self, symbol, batches, scope, receipt, as_of):
+    def _stage_warm_minute_selection(self, symbol, batches, scope, receipt, as_of, archive_verified):
         """Append a complete native minute observation; never replace raw history."""
         import re
 
@@ -435,8 +435,18 @@ class CausalBars:
         seen=receipt.received_ms
         raw=receipt.raw
         expiry=scope.expires
-        need(self.db.in_transaction and receipt.ticket.scope is scope
-             and receipt.ticket.lane=='1m' and isinstance(proof,str)
+        from native_minute_custody import ArchivedMinuteInput
+        from typed_terminal_receipt import TerminalConstituentReceipt,TypedTerminalReceipt
+        if type(receipt) is TypedTerminalReceipt:
+            source_current=receipt.matches(receipt.job,scope,as_of)
+        elif type(receipt) is TerminalConstituentReceipt:
+            source_current=receipt.matches_scope(scope,as_of)
+        elif type(receipt) is ArchivedMinuteInput:
+            source_current=archive_verified is True
+        else:
+            ticket=getattr(receipt,'ticket',None)
+            source_current=(ticket is not None and ticket.scope is scope and ticket.lane=='1m')
+        need(self.db.in_transaction and source_current and isinstance(proof,str)
              and re.fullmatch(r'[0-9a-f]{64}',proof) is not None
              and type(seen) is type(as_of) is type(expiry) is int
              and end<=seen<=as_of<expiry and type(raw) is tuple,
@@ -502,7 +512,7 @@ class CausalBars:
                      for width,rows in result),'C11_WARM_SELECTION_SOURCE')
         return result
 
-    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False, warm_receipt=None):
+    def record_owner_primary_batch(self, symbol, batches, authority, *, historical=None, scope=None, multi=None, wall=None, revision_append=None, preserve_warm_prefix=False, warm_receipt=None, warm_archive_verified=False):
         # Only the original owner may call through its guarded session. Scope
         # callback belongs to the actual current original worker, not receipt data.
         phases=['ATOMIC_PRECHECK']
@@ -562,7 +572,7 @@ class CausalBars:
                     if (warm_receipt is not None and
                             self._warm_has_terminal_conflict(symbol,batches,scope,clock)):
                         revised=self._stage_warm_minute_selection(
-                            symbol,batches,scope,warm_receipt,clock)
+                            symbol,batches,scope,warm_receipt,clock,warm_archive_verified)
                         reviewed_keys+=revised
                         if revised:
                             phases.append('ATOMIC_WARM_MINUTE_SELECTION_RETAINED')

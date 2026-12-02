@@ -531,9 +531,17 @@ class WarmReleaseBinding:
             def write():
                 store.owner_atomic_phases=()
                 try:
+                    from native_minute_custody import ArchivedMinuteInput,load_renewed_source
+                    archived=type(row) is ArchivedMinuteInput
+                    typed=row is getattr(self,'data_typed_proof',None) and self.data_scope is s
+                    archive_verified=(archived and self.data_scope is s
+                                      and row==load_renewed_source(store,s,sc.wall(),lambda:self._current(s)))
+                    if archived and not archive_verified:
+                        raise Refused('C11_WARM_SELECTION_SOURCE')
                     self._retained_minutes=store.record_owner_primary_batch(
                         s.symbol,batches,lambda:self._current(s),scope=s,wall=sc.wall,preserve_warm_prefix=True,
-                        warm_receipt=row if hasattr(row,'ticket') else None)
+                        warm_receipt=row if typed or archive_verified or hasattr(row,'ticket') else None,
+                        warm_archive_verified=archive_verified)
                     return True
                 finally:
                     for phase in store.owner_atomic_phases:
