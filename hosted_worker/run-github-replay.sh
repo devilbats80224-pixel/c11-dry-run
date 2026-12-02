@@ -491,6 +491,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: no callback without RPD, original same-boundary witness retained, identical typed observation not replayed, later authenticated original observation judged once.' \
                     "- Actual / first confirmed reason: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_prepared_cold_checkpoint.py ]; then
+                failure="$(grep -E '^(AssertionError|ValueError):' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 sealed historical catalogue' \
+                    '- Failed step: packaged startup source verification.' \
+                    '- Case: reviewed checkpoint before expiry and at the exact expiry boundary; invalid pin/chronology controls.' \
+                    '- Expected: trust only valid evidence; retire expired source without interrupting startup or reauthorizing it.' \
+                    "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"

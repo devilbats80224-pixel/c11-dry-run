@@ -7,7 +7,7 @@ from threading import Event
 from unittest.mock import patch
 
 from causal_bars import QUARTER
-from cold_archive_release import installed_sources
+from cold_archive_release import INDEX, ROOT, installed_sources, record
 from cold_prefix import derive
 from prepared_cold_checkpoint import NAME, decode
 
@@ -44,6 +44,30 @@ def run():
         pass
     else:
         raise AssertionError('checkpoint detached from reviewed source')
+    expiry = source.review_expires_ms
+    live = installed_sources(m,expiry-1,verify_content=True)
+    assert live.get(SYMBOL)==source, 'C11_COLD_CATALOG_SOURCE_RETIRED_EARLY'
+    expired = installed_sources(m,expiry,verify_content=True)
+    assert expired=={name:item for name,item in live.items() if item.review_expires_ms>expiry}, (
+        'C11_COLD_CATALOG_EXPIRED_SOURCE_REMAINED_ACTIONABLE', len(expired))
+    raw_index = (ROOT/INDEX).read_bytes()
+    try:
+        installed_sources({'files':{str(ROOT/INDEX):'f'*64}},expiry,verify_content=True)
+    except ValueError as exc:
+        assert str(exc)=='C11_COLD_CATALOG_PIN'
+    else:
+        raise AssertionError('expired catalogue digest mismatch accepted')
+    forged = json.loads(raw_index)
+    forbidden = forged['sources'][SYMBOL]
+    forbidden['use_until_ms'] = forbidden['reviewed_at_ms']
+    encoded = json.dumps(forged).encode()
+    try:
+        record(encoded,sha256(encoded).hexdigest(),expiry,allow_expired=True)
+    except ValueError as exc:
+        assert str(exc)=='C11_COLD_SOURCE_CLOCK'
+    else:
+        raise AssertionError('invalid expired clock chronology accepted')
+    print('C11_COLD_CATALOG_EXPIRES_WITHOUT_STARTUP_FAILURE_OR_REAUTHORIZATION')
     print('C11_REVIEWED_PREPARED_CHECKPOINT_OLD_ARCHIVE_NOT_OPENED')
 
 if __name__=='__main__':
