@@ -74,7 +74,8 @@ assert not BACKGROUND_REVIEWED or (CACHED and AUTO_MODE and not PREPARED_CHECKPO
 assert not NO_LISTING_ORIGIN or (AUTO_MODE and not (CACHED or PINNED_REMOTE or PREPARED_CHECKPOINT))
 assert not PREPARED_CHECKPOINT or (CACHED and AUTO_MODE)
 MIXED=os.environ.get('C11_JCT_MIXED_PACKAGED','')
-assert MIXED in ('','blank','unusable','retained-blank','advanced','retained-thin-classifier','advanced-direct-conflict')
+assert MIXED in ('','blank','unusable','retained-blank','advanced','retained-thin-classifier','advanced-direct-conflict','adaptive-partial')
+ADAPTIVE_PARTIAL=MIXED=='adaptive-partial'
 DIRECT_CONFLICT=MIXED=='advanced-direct-conflict'
 ADVANCED=MIXED in ('advanced','advanced-direct-conflict')
 THIN_RANK=MIXED=='retained-thin-classifier'
@@ -310,6 +311,11 @@ else:
         print('C11_MIXED_STAGE REQUIRED_CANONICAL_TAPE_VERIFIED',flush=True)
         # A real missing closed minute, rather than an artificial response or fabricated candle.
         mixed_hole=None if RETAINED else mixed_start+8*M
+        # Fixtures only: sparse runs and a contiguous gap wider than one transport page.
+        adaptive_missing=({mixed_start+i*M for i in (*range(8,13),*range(30,550),*range(700,704))}
+                          if ADAPTIVE_PARTIAL else set())
+        adaptive_delivered=set()
+        adaptive_reply_lengths=[]
         c=Clock()
         feed,observer,mixed_observer,publication=observer_feed(ROOT,SYMBOL,PAIR,
             (DATA/'contract.json').read_bytes(),lambda:now,c.monotonic_ns,thin_classifier=THIN_RANK)
@@ -375,6 +381,17 @@ else:
                     return []
                 for row in rows:
                     assert mixed_rows[row[0]].available_at<=now, 'C11_MIXED_USED_FUTURE_SOURCE'
+                if ADAPTIVE_PARTIAL and stop<=mixed_cutoff and width==M:
+                    requested=set(range(start,stop,M))
+                    assert requested<=adaptive_missing-adaptive_delivered, (
+                        'C11_ADAPTIVE_REQUESTED_DURABLE_OR_PREVIOUSLY_RETURNED',len(requested),
+                        len(requested & adaptive_delivered))
+                    assert {x[0] for x in rows}==requested
+                    if not adaptive_reply_lengths:
+                        # Real short HTTP result, no persistence or owner hooks.
+                        rows=rows[::2] if len(rows)>1 else rows
+                    adaptive_delivered.update(r[0] for r in rows)
+                    adaptive_reply_lengths.append((limit,len(rows)))
                 mixed_shared.append((generation,start,stop,limit,len(rows)))
             if shared:
                 if HAN_MODE:
@@ -527,7 +544,7 @@ else:
             # Both variants have the same real one-minute history hole.
             # Each must acquire it before its respective initial-state path.
             h.store.record(SYMBOL,M,tuple(mixed_rows[t].closed() for t in range(mixed_start,mixed_cutoff,M)
-                if ADVANCED or t!=mixed_hole))
+                if ADVANCED or (t not in adaptive_missing if ADAPTIVE_PARTIAL else t!=mixed_hole)))
             if RETAINED:
                 # The observed blank candidates also had an existing 15m
                 # cache, all 260 overlapping bars equal to the 1m basis.
@@ -901,7 +918,19 @@ else:
                     assert proof and proof.open_ms==mixed_start
                     late=[(a,b,n,k) for _g,a,b,n,k in mixed_shared if b<=mixed_cutoff]
                     expected=[] if ADVANCED or mixed_hole is None else [(mixed_hole,mixed_hole+M,1,1)]
-                    assert late==expected, ('C11_MIXED_HISTORY_REQUESTS',late,expected)
+                    if ADAPTIVE_PARTIAL:
+                        assert any(actual<asked for asked,actual in adaptive_reply_lengths), (
+                            'C11_ADAPTIVE_PARTIAL_RESPONSE_NOT_EXERCISED',adaptive_reply_lengths)
+                        assert len(late)>2 and adaptive_delivered==adaptive_missing, (
+                            'C11_ADAPTIVE_MISSING_INTERVALS_NOT_COMPLETED',len(adaptive_delivered),
+                            len(adaptive_missing))
+                        persisted=history.store.range(SYMBOL,M,mixed_start,mixed_cutoff,now)
+                        assert len(persisted)==(mixed_cutoff-mixed_start)//M
+                        assert all(tuple(bar.payload())==tuple(mixed_rows[bar.open_ms].closed().payload())
+                                   for bar in persisted), 'C11_ADAPTIVE_DURABLE_HISTORY_DIFFERED'
+                        print('C11_ADAPTIVE_AUTONOMOUS_HISTORY_TO_ORIGINAL_DECISION',len(late),flush=True)
+                    else:
+                        assert late==expected, ('C11_MIXED_HISTORY_REQUESTS',late,expected)
                     assert not Trade.get_open_trades()
                     check_mixed_ledger()
                     old_archived=False
