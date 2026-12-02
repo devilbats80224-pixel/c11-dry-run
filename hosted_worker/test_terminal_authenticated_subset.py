@@ -76,6 +76,65 @@ assert not lane.typed_terminal_receipt(scope,scope.expires)
 print('C11_TERMINAL_PHYSICAL_SUBSET_RECALC_ONLY_ACTUAL_REMAINDER')
 
 
+# Ordinary owner planned its 1m ticket after 11 authenticated rows and
+# independent HTTP headers for one other minute. The still missing ranges
+# have no reservation. Preserve original scope; ask only for actual gaps.
+from unittest.mock import patch
+db=CausalBars(':memory:')
+owner.store=db
+lane=NativePrimaryLane(owner,lambda _:None)
+a,b,c,d=(start+2*M,start+3*M,start+7*M,start+11*M)
+new_missing={a,b,c,d}
+for boundary, index in (((start,a),1),((b+M,c),2),((c+M,d),3),((d+M,E),4)):
+    receive(*boundary,str(index)*32)
+assert request_times()==sorted(new_missing)
+assert not lane.typed_terminal_receipt(scope,clock)
+physical=PrimaryMinuteJob(sym,scope.generation,E,scope.expires,c,c+M,'6'*32,True)
+tag='7'*32
+peer=N(tag=tag,wire=N(physical={tag:(physical,E+8000,E+16000)}),tick=lambda:None)
+lane.pending.pending[sym,c,c+M]=(physical,witness,peer)
+owner.run.plan.last[(scope.generation,E,scope.pair)]='native-ticket-not-registered'
+assert lane.defer_native_for_headers(scope,original_until=E+15_000), 'C11_SPARSE_OWNED_WINDOW_NOT_DEFERRED'
+granted=[]
+def schedule(job,w):
+    assert lane.authority(job,w), 'C11_SPARSE_DATA_ONLY_RETRY_NOT_AUTHORIZED'
+    granted.append((job.start,job.stop))
+    lane.pending.pending[job.symbol,job.start,job.stop]=(job,w,N(tick=lambda:None))
+    return True
+with patch.object(lane.pending,'offer',side_effect=schedule):
+    lane.resume_deferred_native(scope)
+    lane.resume_deferred_native(scope)
+assert granted==[(a,b+M),(d,d+M)]
+assert not lane.typed_terminal_receipt(scope,clock), 'C11_INFLIGHT_MUST_NOT_MINT_PROOF'
+# After rollover the former fact and lease no longer grant retry.
+owner.tap.current=lambda _:False
+with patch.object(lane.pending,'offer',side_effect=AssertionError('C11_ROLLED_OWNER_SENT_WIRE')):
+    lane.resume_deferred_native(scope)
+    assert not lane.defer_native_for_headers(scope,original_until=E+15_000)
+owner.tap.current=lambda f:f is fact
+# Feed independently validated simulated HTTP back through the real IPC
+# validator; only the admitted short reply bits advance the proof.
+lane.pending.pending.clear()
+receive(a,b+M,'8'*32,(a,))
+receive(c,c+M,'9'*32)
+receive(d,d+M,'0'*32)
+assert request_times()==[b]
+assert not lane.typed_terminal_receipt(scope,clock)
+granted.clear()
+with patch.object(lane.pending,'offer',side_effect=schedule):
+    lane.resume_deferred_native(scope)
+    lane.resume_deferred_native(scope)
+assert granted==[(b,b+M)]
+lane.pending.pending.clear()
+receive(b,b+M,'1a'*16)
+restored=lane.typed_terminal_receipt(scope,clock)
+assert restored is not None and len(restored.raw)==15
+assert restored.matches_scope(scope,clock)
+assert not restored.matches_scope(Scope(scope.pair,sym,11,E,scope.expires),clock)
+assert not restored.matches_scope(Scope('WRONG/USDT:USDT',sym,10,E,scope.expires),clock)
+assert not restored.matches_scope(scope,scope.expires)
+print('C11_SPARSE_CURRENT_TERMINAL_WINDOW_REUSES_PROOF_AND_PHYSICAL_PARTIAL_WITHOUT_DUPLICATE')
+
 # The sealed child's route receives a distinct terminal-only mode flag. Its
 # provider contract keeps sparse rows only under the explicitly parsed mode.
 import asyncio
