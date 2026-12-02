@@ -484,6 +484,15 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_active_native_15m_gap_pipeline.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 authenticated native data ready for analysis' \
+                    '- Failed step: packaged active Worker analyzer before the original atomic commit.' \
+                    '- Case: sparse historical gaps and already verified original 1m/15m receipts; wrong scope, short and stale controls.' \
+                    '- Expected: complete current frame from authentic minutes or direct 15m, no extra wire, no premature store change, no bad inputs.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_primary_parallel_receipt.py ]; then
                 failure="$(grep -E '^(AssertionError|[A-Za-z]+Error):' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"

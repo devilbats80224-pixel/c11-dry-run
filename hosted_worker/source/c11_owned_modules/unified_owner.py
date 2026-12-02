@@ -384,6 +384,37 @@ class UnifiedScheduler:
                 return True
         return False
 
+    def verified_native_minutes(self,pair,symbol,start,end,observed):
+        """Analyzer-only read of original 1m before canonical warm commit."""
+        self._owner()
+        from causal_bars import ClosedBar,MINUTE,QUARTER
+        from coordinator import Receipt as OwnerReceipt
+        from native_minute_clock import admitted_closed_clock
+        now=self.wall()
+        if not all(type(x) is int for x in (start,end,observed,now)) or not (
+                0<=start<end<=observed<=now and start%QUARTER==end%QUARTER==0):
+            return ()
+        for key,scope in self.covers.items():
+            sym,width,left,right,count=key
+            if ((sym,width,right)!=(symbol,MINUTE,end) or (scope.pair,scope.symbol)!=(pair,symbol)
+                    or self.marker!=(scope.generation,end) or not end<=now<scope.expires
+                    or key not in self.verified or not self.adapter.ready.authority(scope,now)):
+                continue
+            ticket=self.tickets.get(key)
+            receipt=self.adapter.verified_owned_minute(scope,ticket)
+            if (type(receipt) is not OwnerReceipt or receipt.ticket.scope is not scope
+                    or receipt.ticket.request_id!=ticket or receipt.ticket.lane!='1m'
+                    or receipt.ticket.count!=count or len(receipt.raw)!=count or right-left!=count*MINUTE
+                    or not admitted_closed_clock(end,scope.expires,receipt.ticket.request_ms,
+                                                 receipt.received_ms,observed,receipt.raw)):
+                continue
+            if any(r[0]!=left+i*MINUTE or r[6]!=r[0]+MINUTE-1 for i,r in enumerate(receipt.raw)):
+                continue
+            bars=tuple(ClosedBar(r[0],receipt.received_ms,*(float(r[i]) for i in (1,2,3,4,5,7)))
+                       for r in receipt.raw if start<=r[0]<end)
+            return bars if all(r.valid(MINUTE) for r in bars) else ()
+        return ()
+
     def verified_native_quarters(self,pair,symbol,start,end,observed):
         """Analyzer-only read of an existing original authenticated 15m wire."""
         self._owner()

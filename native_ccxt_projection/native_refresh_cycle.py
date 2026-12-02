@@ -33,7 +33,8 @@ def flat_native_refresh(bot):
             pair_list=pairs, allow_native_15m_fallback=True,
             provenance=bot._c11_trial_native_frame_sources,
             fallback_cache=bot._c11_trial_15m_fallback_cache, due_terminal=due_terminal,
-            owned_backup_due=due_backup, authenticated_quarters=getattr(owner,'verified_native_quarters',None), **opts,
+            owned_backup_due=due_backup, authenticated_quarters=getattr(owner,'verified_native_quarters',None),
+            authenticated_minutes=getattr(owner,'verified_native_minutes',None), **opts,
         )
 
     ex.refresh_latest_ohlcv = scoped

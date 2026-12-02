@@ -72,3 +72,17 @@ immutable raw minutes under the same receipt, with 0 for the unmetered,
 wrong-ticket, out-of-range and removed-source controls. It creates neither a
 wider candle nor authorization to evaluate the strategy. The original plan,
 no-new-overlap guard, and genuine terminal receipt type remain separate.
+
+### Original minute receipt visible to the analyzer
+
+The cached-stale candidate had a separate ordering: its original one-minute
+ticket went out before optional history was admitted; the receipt verified,
+but the analyzer only looked for persisted candles (or an original 15m
+receipt). Canonical storage remained correctly uncommitted until the original
+strategy callback, so the analyzer could not produce the very frame needed
+to call it. An authenticated original 1m receipt now supplies only missing
+minute rows to the in-memory analyzer while its exact pair, symbol, close,
+generation, ticket, original lease and observation clock are current. It
+cannot fabricate data, replace durable rows, write candles, award a strategy
+verdict, or cause another request. The existing original atomic commit and
+applicable proof checks are unchanged.

@@ -100,6 +100,11 @@ class OwnedWrapper:
                 if not(type(code) is int and (code&255) in (SQLITE_BUSY,SQLITE_LOCKED)):
                     raise
 
+    def verified_native_minutes(self,pair,symbol,start,end,observed):
+        if get_ident()!=self.owner or not self.yielded:return ()
+        lookup=getattr(self.scheduler,'verified_native_minutes',None)
+        return lookup(pair,symbol,start,end,observed) if callable(lookup) else ()
+
     def verified_native_quarters(self,pair,symbol,start,end,observed):
         if get_ident()!=self.owner or not self.yielded:return ()
         lookup=getattr(self.scheduler,'verified_native_quarters',None)
@@ -176,6 +181,10 @@ class DeferredOwnedWrapper:
         self._owner()
         if self.active is not None:
             self.active.reconcile_direct_quarters(bot,candidates,due)
+
+    def verified_native_minutes(self,*args):
+        self._owner()
+        return self.active.verified_native_minutes(*args) if self.active is not None else ()
 
     def verified_native_quarters(self,*args):
         self._owner()

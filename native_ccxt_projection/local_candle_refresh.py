@@ -41,7 +41,7 @@ def _only_terminal_minute_missing(store, symbol, start, end, observed):
             and all(row.open_ms == start + i * MINUTE for i, row in enumerate(prefix)))
 
 
-def _active_closed_15m(store,symbol,start,end,observed,owned=lambda:()):
+def _active_closed_15m(store,symbol,start,end,observed,owned=lambda:(),owned_minutes=lambda:()):
     # One scan of admitted rows for this symbol/as-of. Don't reuse another
     # contract or promote a wider backup row to one of its minutes.
     sql=('SELECT open_ms,received_ms,op,high,low,close,volume,quote FROM candle '
@@ -51,6 +51,11 @@ def _active_closed_15m(store,symbol,start,end,observed,owned=lambda:()):
     if start>=end or start<0:
         return (),False,False
     minutes=read(MINUTE)
+    if len(minutes)<(end-start)//MINUTE:
+        for row in owned_minutes():
+            if (start<=row.open_ms<end and row.open_ms%MINUTE==0 and row.received_ms<=observed
+                    and row.valid(MINUTE)):
+                minutes.setdefault(row.open_ms,row)
     if len(minutes)==(end-start)//MINUTE:
         local=project_closed_minutes(_MinuteView(minutes),symbol,QUARTER,start,end,observed)
         if local:
@@ -88,7 +93,8 @@ class _MinuteView:
 def refresh_with_local_basis(*, native_refresh, cache_view, store, market_id, now_ms,
                              pair_list, since_ms=None, cache=True, drop_incomplete=None,
                              allow_native_15m_fallback=False, provenance=None,
-                             fallback_cache=None, due_terminal=None, owned_backup_due=None, authenticated_quarters=None):
+                             fallback_cache=None, due_terminal=None, owned_backup_due=None, authenticated_quarters=None,
+                             authenticated_minutes=None):
     """Prefer admitted 1m; optionally use a separate noncanonical 15m frame.
 
     Never use a wider fallback for 5m or promote it to raw 1m, history state
@@ -118,8 +124,11 @@ def refresh_with_local_basis(*, native_refresh, cache_view, store, market_id, no
             def original_verified():
                 return (authenticated_quarters(pair,symbol,start,end,observed)
                         if callable(authenticated_quarters) else ())
+            def original_verified_minutes():
+                return (authenticated_minutes(pair,symbol,start,end,observed)
+                        if callable(authenticated_minutes) else ())
             bars,direct_local,need_terminal=_active_closed_15m(
-                store,symbol,start,end,observed,original_verified)
+                store,symbol,start,end,observed,original_verified,original_verified_minutes)
             if not bars:
                 if cache:
                     cache_view.pop(key,None)

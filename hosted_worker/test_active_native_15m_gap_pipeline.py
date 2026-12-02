@@ -93,6 +93,18 @@ with patch('native_refresh_cycle.time.time_ns',side_effect=lambda:wall[0]*1_000_
     due,frames=refresh()
     assert key in frames and len(frames[key])==20 and not any(due), 'C11_AUTHENTIC_OWNED_15M_NOT_VISIBLE_TO_ANALYZER'
     assert not db.range(sym,Q,busy,busy+Q,wall[0]) and not wires and not pre
+    # An accepted original minute ticket can be visible to the analyzer
+    # before the unchanged atomic canonical commit; no keeper may insert it here.
+    db.record(sym,Q,(owned_quarter,))
+    db.db.execute('DELETE FROM candle WHERE symbol=? AND ((width=? AND open_ms>=?) OR (width=? AND open_ms=?))',
+                  (sym,M,E-Q,Q,E-Q))
+    db.db.commit()
+    closed_minutes=tuple(ClosedBar(t,wall[0],100.,104.,99.,102.,10.,1000.) for t in range(E-Q,E,M))
+    owner.verified_native_minutes=lambda p,s,a,b,t:(closed_minutes if (p,s,a,b,t)==(pair,sym,start,E,wall[0]) else ())
+    due,frames=refresh()
+    assert key in frames and len(frames[key])==20 and not any(due), 'C11_AUTHENTIC_OWNED_1M_NOT_VISIBLE_TO_ANALYZER'
+    assert frames[key].iloc[-1]['close']==102 and not db.range(sym,M,E-Q,E,wall[0])
+    assert not wires and not pre
 print('C11_ACTIVE_NATIVE_REFRESH_EXACT_GAPS_AFTER_PROTECTION_AND_CANONICAL_FRAME')
 
 # The original scheduler's owner proof allows a read, not a new authority.
@@ -124,3 +136,32 @@ reader.adapter._proven[ticket.request_id]=good
 wall[0]=s.expires
 assert not reader.verified_native_quarters(pair,sym,start,E,wall[0])
 print('C11_OWNER_AUTHENTIC_15M_ANALYSIS_WITHOUT_NEW_WIRE_OR_COMMIT')
+
+# Same original receipt all the way through the installed scheduler's read
+# boundary, with an exact full shape, current authority and as-of controls.
+wall[0]=E+4000
+minute_start=E-2*Q
+minute_count=(E-minute_start)//M
+mt=Ticket('test-native-1m',s,'1m',E+100,minute_count)
+mk=(sym,M,minute_start,E,minute_count)
+mraw=tuple((at,'100','104','99','102','10',at+M-1,'1000',10,'0','0','0')
+           for at in range(minute_start,E,M))
+native_minute=[Receipt(mt,E+1200,mraw,'b'*64)]
+reader.covers={mk:s};reader.tickets={mk:mt.request_id};reader.verified={mk}
+reader.adapter.verified_owned_minute=lambda sc,tid:(native_minute[0]
+    if sc is s and tid==mt.request_id else None)
+def load_minutes(observed=None):
+    return reader.verified_native_minutes(pair,sym,start,E,wall[0] if observed is None else observed)
+assert tuple(x.open_ms for x in load_minutes())==tuple(range(minute_start,E,M))
+assert not load_minutes(E+900), 'C11_ANALYZER_MINUTES_VISIBLE_BEFORE_OWNER_RECEIPT'
+assert not reader.verified_native_minutes('WRONG',sym,start,E,wall[0])
+assert not reader.verified_native_minutes(pair,'WRONG',start,E,wall[0])
+reader.marker=(8,E)
+assert not load_minutes()
+reader.marker=(7,E)
+native_minute[0]=Receipt(mt,E+1200,mraw[:-1],'b'*64)
+assert not load_minutes()
+native_minute[0]=Receipt(mt,E+1200,mraw,'b'*64)
+wall[0]=s.expires
+assert not load_minutes()
+print('C11_OWNER_AUTHENTIC_1M_ANALYSIS_WITHOUT_NEW_WIRE_OR_COMMIT')
