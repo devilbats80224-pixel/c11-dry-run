@@ -582,6 +582,13 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: exact strategy callback once, no duplicate wire; missing one genuine minute gives input-incomplete.' \
                     "- Actual / first confirmed reason: ${failure:-inspect isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                printf '%s\n' '### C11 accepted market receipt drained after transport expiry' \
+                    '- Step: packaged shared forwarder → owner drain → causal SQLite readback.' \
+                    '- Case: grant E+56.532s, HTTP 200 E+56.620s, accepted E+56.912s, owner commit E+61.671s.' \
+                    '- Expected: all 15 authenticated closed minutes persist without a duplicate request or a trade permission.' \
+                    "- Actual / first confirmed reason: $(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_async_exact_quarter.py ]; then
                 failure="$(grep -E '^(AssertionError|owner_child_protocol.PeerHold):' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 parallel exact 15m data-only receipts' \
