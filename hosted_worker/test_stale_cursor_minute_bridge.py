@@ -73,6 +73,8 @@ def owner_replay(*, gap_quarters=None, primary_occupied=None, atr_must_continue=
             owner.worker=N(freqtrade=bot)
             owner.tap.facts=lambda:tuple(roster)
             owner.pending=owner.opg_recovery=None
+            # The isolated owner calls the real class method without a constructor.
+            owner.reviewed_history_reserved=BoundOwnerHistory.reviewed_history_reserved.__get__(owner)
             drained=[]
             owner.primary_admission=N(drain_buffered=lambda:drained.append(1),tick=lambda *_,**__:None,
                                       tick_sweep_history=lambda *_,**__:None,pending=N(

@@ -184,10 +184,19 @@ class BoundOwnerHistory:
                 and not self.run.closed and type(due) is int
                 and time.monotonic_ns()+BACKGROUND_OWNER_MIN_HEADROOM_NS<due)
 
+    def reviewed_history_reserved(self,symbol):
+        recovery=self.opg_recovery
+        if recovery is None:
+            return False
+        source=recovery.selector.source
+        now=self.run.wall()
+        return (source.prior.symbol==symbol
+                and source.manifest['reviewed_available_ms']<=now<source.manifest['use_until_ms'])
+
     def cold_delivery_allows(self,f):
         return (self.cold_delivery_window()
                 and f.boundary<=self.run.wall()<f.boundary+900000
-                and not (self.opg_recovery is not None and f.symbol=='OPGUSDT')
+                and not self.reviewed_history_reserved(f.symbol)
                 and not (self.pending is not None and self.pending[2].symbol==f.symbol)
                 and not any(j.symbol==f.symbol for j,_,_ in self.run.queue.inflight.values())
                 and not self.primary_admission.pending.busy(f.symbol)
@@ -262,7 +271,7 @@ class BoundOwnerHistory:
                     self.minute_admission.tick(
                         facts,
                         skip=lambda s:(self.pending is not None and self.pending[2].symbol==s)
-                               or (self.opg_recovery is not None and s=='OPGUSDT'),
+                               or self.reviewed_history_reserved(s),
                         has_headroom=self.minute_headroom,
                         occupied_ranges=self.primary_admission.pending.inflight_ranges)
                     self.primary_admission.tick_sweep_history(
@@ -303,9 +312,9 @@ class BoundOwnerHistory:
         archive=self.archive_prep
         sr=self.opg_recovery
         if sr is not None:
-            sr.reset_if(lambda f:allowed and self.tap.current(f))
+            sr.reset_if(lambda f:allowed and self.reviewed_history_reserved(f.symbol) and self.tap.current(f))
             if not allowed:self.note_opg_history('HISTORY_HEADROOM_OR_HOT_IO')
-            elif not any(f.symbol=='OPGUSDT' for f in self.facts):self.note_opg_history('HISTORY_NO_CURRENT_OPG')
+            elif not any(self.reviewed_history_reserved(f.symbol) for f in self.facts):self.note_opg_history('HISTORY_NO_CURRENT_OPG')
         if self.pending is not None and self.pending[1]=='archive':
             j,_,_=self.pending
             if not allowed or not self.due_to_send(j):
@@ -375,7 +384,7 @@ class BoundOwnerHistory:
                 # An authenticated blank old listing uses only its exact
                 # missing recent raw minutes, even if shared budget is held.
                 continue
-            if sr is not None and f.symbol=='OPGUSDT':
+            if sr is not None and self.reviewed_history_reserved(f.symbol):
                 try:
                     choice=sr.offer(f,width,self.tap.current)
                     if choice is not None:

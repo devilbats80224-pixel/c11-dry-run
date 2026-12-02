@@ -924,10 +924,13 @@ reviewed_opg() {
       -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e C11_ARCHIVE_CATALOG_CHECK_MS=1795773600000 \
       --entrypoint python "$image" -B /replay-opg.py >"$out/opg-replay.log" 2>&1 &&
       grep -Fq 'C11_EXPIRED_OPG_REVIEW_STARTUP_NONBLOCKING_NO_REAUTHORIZATION' "$out/opg-replay.log" &&
+      grep -Fq 'C11_RETIRED_HISTORY_RELEASES_ADAPTIVE_RAW_ACQUISITION' "$out/opg-replay.log" &&
       grep -Fq 'PASS_WHOLE_RECONFIRMED_OPG_WORKER_CORRECTED_NATIVE_CALLBACK_ONCE' "$out/opg-replay.log" || {
         reason=ORIGINAL_CORRECTION_CALLBACK_NOT_PROVEN
         if grep -q 'C11_EXPIRED_OPG_REVIEW_ABORTS_PAPER_STARTUP' "$out/opg-replay.log"; then
             reason=EXPIRED_HISTORY_REVIEW_ABORTS_UNRELATED_PAPER_STARTUP
+        elif grep -q 'C11_EXPIRED_REVIEW_STILL_BLOCKS_AUTOMATIC_DATA_RECOVERY' "$out/opg-replay.log"; then
+            reason=EXPIRED_REVIEW_STILL_EXCLUDES_CANDIDATE_FROM_RAW_QUEUE
         elif grep -q 'Permission denied' "$out/opg-replay.log"; then
             reason=FIXTURE_NOT_READABLE
         elif grep -q 'RUNTIME_MANIFEST_PIN' "$out/opg-replay.log"; then
