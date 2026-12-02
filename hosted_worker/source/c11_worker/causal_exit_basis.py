@@ -14,6 +14,7 @@ from archived_routes import MatureState, advance_mature, contour_exit, queued_ex
 from atr_component import ATRState, ceil_tick, close_update, initial
 from bridge_protocol import Refused, need
 from causal_bars import FIVE, HOUR, MINUTE, QUARTER
+from entry_verdict_receipt import unavailable_order_fact
 from firstproof import should_exit
 from guard_state_v2 import Guard
 from hour_stage import transport
@@ -156,7 +157,7 @@ def advance_close(state, bar, *, hour, feature, tick, buffer, supplemental, weak
     if contour or orig:
         return replace(state,blocked='UNSETTLED_'+(contour[0] if contour else orig['why']))
     if feature is None:
-        return None
+        return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_FEATURE_UNAVAILABLE')
     atr,_=close_update(state.atr,E=E,close=bar.close,high=bar.high,atr15=feature['loss_atr15'],
         atr5=feature['guard_atr5'],mult=feature['guard_multiplier'],er=feature['signed_er'],
         previous_er=feature['previous_signed_er'],tick=tick,boundary=buffer,
@@ -210,7 +211,7 @@ class NativeHoldingEvidence:
         # backdate a new public read or turn a closed-bar touch into a fill.
         deadline=min(now,E+MINUTE-1)
         if row.received_ms>deadline:
-            return None
+            return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE')
         store=bot.policy.bars
         features=bot.policy.facts.features
         original=getattr(features,'read_original_clock',None)
@@ -365,12 +366,14 @@ class NativeHoldingEvidence:
             binding=sha256(f'{binding}:post-fill:{first_open}'.encode()).hexdigest()
         saved=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
         if saved is not None and saved[0]!=binding:
-            return None
+            return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_HOLDING_BINDING_MISMATCH')
         state=Holding.restore(saved[1]) if saved else Holding.start(entered,trade.open_rate,hard)
         if not saved and first_open!=entered:
             state=replace(state, old=replace(state.old,last_E=first_open),
                           atr=replace(state.atr,last_E=first_open))
-        if state.blocked or state.old.last_E>active:
+        if state.blocked:
+            return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_PRIOR_EXIT_UNSETTLED')
+        if state.old.last_E>active:
             return None
         now=wall_ms()
         now=self._refill_actionable_leading_context(bot,symbol,state,now,supp is not None)
@@ -397,7 +400,9 @@ class NativeHoldingEvidence:
                     db.execute('INSERT INTO c11_holding VALUES (?,?,?) ON CONFLICT(trade_id) '
                                'DO UPDATE SET payload=excluded.payload WHERE c11_holding.binding=excluded.binding',
                                (trade.id,binding,state.pack()))
-        if state.blocked or state.old.last_E!=active or wall_ms()>=active+MINUTE:
+        if state.blocked:
+            return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_PRIOR_EXIT_UNSETTLED')
+        if state.old.last_E!=active or wall_ms()>=active+MINUTE:
             return None
         previous,highs=contour_context(store,symbol,active,wall_ms())
         return CausalExitBasis(trade.id,trade.pair,entered,active,state,previous,highs)
