@@ -1,20 +1,24 @@
-# Original compiled paper-Worker ticket registration
+# C11 原生 Worker：移除固定票券額度
 
-Base: integration #169 at `1f50be25a408445f49576cbef6f2fae523d5c359`.
-This change is separate from the integration draft, and authorizes no merge,
-deployment, active service changes, or real trades.
+## 基於哪一版
+1f50be25a408445f49576cbef6f2fae523d5c359
 
-An inherited coordinator limit admitted at most 96 original scheduled
-tickets per close, even across newly verified roster generations. It ran
-before any exchange I/O and was not provider rate limiting. Removing that
-limit does not change row/page size, exact scope, current feed eligibility,
-same-lane idempotency, warm input, any strategy rule, or exchange-directed
-429/418 pauses. Old generations still clear their coordinator state and
-cannot register against the new current marker.
+以整合草稿 #169 的確切提交為基底，另開獨立草稿驗證，不變更整合草稿或現役服務。
 
-In the isolated installed production binding, six successive same-close
-generations each offer 20 genuine-shaped original warm tasks. Before the
-change 96 of 120 register, with ticket 97 first rejected. After it all 120
-register, old generations and same-scope duplicate IDs/lane claims refuse,
-and the same broker still respects action on 429/418 and Retry-After. This
-is owner admission evidence, not an exchange traffic or resource promise.
+## 改了什麼
+移除原生行情協調器的固定 96 張票券上限及該上限的累計欄位。
+保留同一張票券、同一候選與同一行情寬度不得重複登記，以及當前發布世代和有效期的核對。
+加入實際封裝的 compiled Worker 回歸測試和 GitHub Actions 失敗摘要。
+
+## 解決了什麼
+同一個收盤區間若連續發布數份有效候選名單，累積超過 96 張時，本機原本會在任何行情請求送出前擋掉其餘有效票券。
+隔離環境重建六份各 20 候選的同收盤名單，修前 120 張有 96 張通過，第 97 張首先被拒；修後 120 張皆可登記。
+
+## 尚未解決或未驗證
+本次只證明原生票券登記，不承諾交易所可承受任意頻率，未對實際 Binance 發送測試流量。
+不包含原生 1m 尾段最小化、整合版切換或任何實盤交易。此草稿需要最新提交的 GitHub Actions 完整驗證後才能討論整合。
+
+## 保留項目與驗證
+沒有變更任何策略、行情頁大小、原始租約、重複票券規則或交易所狀態處置。
+在同一個編譯後的共享 broker 測試中注入 429/418 狀態，確認原本的暫停與按 Retry-After 恢復規則仍有效；兩個狀態皆為隔離測試輸入，不是實際交易所發生限流。
+舊世代、相同票號及相同候選／時間框的第二次登記一律仍拒絕。
