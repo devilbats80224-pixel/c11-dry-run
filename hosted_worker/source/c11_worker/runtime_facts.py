@@ -187,10 +187,12 @@ class NativeEvidence:
             held = basis.state
             state,atr,mark = held.old,held.atr,basis.previous_close
             if (held.blocked or held.queue() or state.pending or atr.pending
-                    or not state.held or mark is None
+                    or not state.held
                     or (state.last_E,atr.last_E)!=(end_ms,end_ms)
                     or state.entry!=trade.open_rate or state.hard_stop!=trade.initial_stop_loss):
                 return None
+            if mark is None:
+                return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_CURRENT_MARK_UNAVAILABLE')
         result=PositionFacts(trade.pair,trade.amount,trade.open_rate,mark,trade.initial_stop_loss,
                              state.passed_stage,atr.published,atr.guard.loss.author_armed,trade.funding_fees)
         # The frozen entry sizing uses hard/hour/ARM floors. Mature line
