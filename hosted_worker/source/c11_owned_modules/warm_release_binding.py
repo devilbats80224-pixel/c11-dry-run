@@ -224,9 +224,9 @@ class WarmReleaseBinding:
         return True
 
     def minute_span(self,s):
-        from dynamic_minute_span import select_minute_span,DEFAULT
+        from dynamic_minute_span import select_minute_span,TERMINAL_MINUTES
         x=self.prefix[s]
-        return DEFAULT if type(x) is tuple else select_minute_span(s.end,x.items)
+        return TERMINAL_MINUTES if type(x) is tuple else select_minute_span(s.end,x.items)
 
     def _current_reason(self,s):
         sc=self.sc
