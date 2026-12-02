@@ -71,14 +71,14 @@ class NativePrimaryLane:
                 and o.tap.current(f) and o.run.plan.current(s,now))
 
     def current(self,f,s,now):
-        # No new overlapping GO. An already granted terminal page has a
-        # separate, data-only receipt path, under the same current authority.
+        # No new overlapping GO. An already granted exact historical or
+        # terminal page has separate data-only custody under current authority.
         return (self.scope_current(f,s,now) and not self.original_wire_pending(s)
                 and (s.generation,s.end,s.pair) not in self.owner.run.plan.last)
 
     def receipt_authority(self,j,witness,grant):
-        from typed_terminal_receipt import terminal,terminal_fragment
-        if get_ident()!=self.thread or not (terminal(j) or terminal_fragment(j)):
+        from typed_terminal_receipt import historical_page,terminal,terminal_fragment
+        if get_ident()!=self.thread or not (terminal(j) or terminal_fragment(j) or historical_page(j)):
             return False
         f,s=witness.fact,witness.scope
         now=self.owner.run.wall()
@@ -499,10 +499,12 @@ class NativePrimaryLane:
         sent,received,raw=data
         due=lambda:self.authority(j,witness) or self._deferred_receipt_current(j,witness,sent)
         retain_raw_only=not due() and self.receipt_authority(j,witness,sent)
-        from typed_terminal_receipt import TerminalFragmentReceipt,TypedTerminalReceipt,terminal_fragment
+        from typed_terminal_receipt import HistoricalPageReceipt,TerminalFragmentReceipt,TypedTerminalReceipt,terminal_fragment
         if retain_raw_only:
-            if type(data) not in (TypedTerminalReceipt,TerminalFragmentReceipt) or not data.matches(j,s,o.run.wall()):
-                self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
+            if type(data) not in (HistoricalPageReceipt,TypedTerminalReceipt,TerminalFragmentReceipt) or not data.matches(j,s,o.run.wall()):
+                from typed_terminal_receipt import historical_page
+                why='HISTORICAL_RECEIPT_UNPROVED' if historical_page(j) else 'TERMINAL_RECEIPT_UNPROVED'
+                self.audit(j,'PERSIST_REJECTED',why)
                 return
             # The original job still owns its strategy handoff. Only write
             # immutable admitted minute rows; never synthesize a terminal
@@ -519,7 +521,12 @@ class NativePrimaryLane:
             self.audit(j,'PERSIST_REJECTED','INVALID_RECEIPT_CLOCK')
             return
         try:
-            if terminal_fragment(j):
+            if type(data) is HistoricalPageReceipt:
+                if not data.matches(j,s,o.run.wall()):
+                    self.audit(j,'PERSIST_REJECTED','HISTORICAL_RECEIPT_UNPROVED')
+                    return
+                ar=data.raw
+            elif terminal_fragment(j):
                 if type(data) is not TerminalFragmentReceipt or not data.matches(j,s,o.run.wall()):
                     self.audit(j,'PERSIST_REJECTED','TERMINAL_RECEIPT_UNPROVED')
                     return
@@ -528,7 +535,8 @@ class NativePrimaryLane:
                 ar=sanitize(raw,'1m',j.stop,j.n,sent,bootstrap=j.exact_partial)
             def bar(r):return ClosedBar(r[0],received,*(float(r[u]) for u in (1,2,3,4,5,7)))
             if retain_raw_only:
-                o.store.record_owner_primary_batch(j.symbol,((MINUTE,tuple(map(bar,ar))),(FIVE,()),(QUARTER,())),due)
+                incoming=tuple(map(bar,ar))
+                o.store.record_owner_primary_batch(j.symbol,((MINUTE,incoming),(FIVE,()),(QUARTER,())),due)
                 self.audit(j,'PERSISTED',response_ms=received)
                 return
             if terminal_fragment(j):

@@ -590,6 +590,15 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: persist the two proven physical rows, ask only for remaining one, never accept foreign or fake data.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
+                printf '%s\n' '### C11 already-granted historical and terminal data custody' \
+                    '- Failed step: packaged physical receipt handoff into immutable owner storage.' \
+                    '- Case: exact current scope receives an already-granted page while the original candidate plan becomes owned; stale, foreign and unmetered negatives.' \
+                    '- Expected: all admitted closed minutes are retained once without a new wire, wider candle or strategy authorization.' \
+                    "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_reciprocal_terminal_wire_ownership.py ]; then
                 failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"

@@ -243,8 +243,9 @@ class SharedHistoryForwarder:
             from primary_only_route import PrimaryMinuteJob
             proof=None
             if type(job) is PrimaryMinuteJob:
-                from typed_terminal_receipt import received_terminal
-                proof=received_terminal(job,token,x,sent,self.wall(),self.budget.already_sent)
+                from typed_terminal_receipt import historical_page,received_historical,received_terminal
+                decode=received_historical if historical_page(job) else received_terminal
+                proof=decode(job,token,x,sent,self.wall(),self.budget.already_sent)
             self.audit(job,'REPLY_ACCEPTED',**evidence)
             self.finish(tag,proof if proof is not None else (sent,received,x['rows']))
             return

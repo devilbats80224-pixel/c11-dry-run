@@ -99,6 +99,55 @@ def received_fragment(job,token,message,grant,now,charged):
     return TerminalFragmentReceipt(job,grant,wire,received,raw,_pin(job,grant,wire,received,raw))
 
 
+def historical_page(job):
+    return type(job) is PrimaryMinuteJob and job.start<job.stop<=job.end-QUARTER
+
+
+@dataclass(frozen=True)
+class HistoricalPageReceipt:
+    """Metered historical closed minutes; cannot substitute terminal proof."""
+    job:PrimaryMinuteJob
+    grant_ms:int
+    wire_ms:int
+    received_ms:int
+    raw:tuple
+
+    def __iter__(self):
+        return iter((self.grant_ms,self.received_ms,self.raw))
+
+    def matches(self,job,scope,now):
+        if (self.job is not job or not historical_page(job)
+                or (job.symbol,job.generation,job.end,job.expires)!=
+                   (scope.symbol,scope.generation,scope.end,scope.expires)
+                or job.symbol[:-4]+'/USDT:USDT'!=scope.pair
+                or not job.end<=self.grant_ms<=self.wire_ms<=self.received_ms<=now<scope.expires):
+            return False
+        try:
+            return self.raw==_historical_rows(job,list(map(list,self.raw)),self.wire_ms)
+        except (ValueError,TypeError,ArithmeticError):
+            return False
+
+
+def _historical_rows(job,rows,wire):
+    raw=tuple(map(tuple,sanitize(rows,'1m',job.stop,job.n,wire,bootstrap=job.exact_partial)))
+    if tuple(r[0] for r in raw)!=tuple(range(job.start,job.stop,MINUTE)):
+        raise ValueError('HISTORICAL_PAGE_INTERVAL')
+    return raw
+
+
+def received_historical(job,token,message,grant,now,charged):
+    if not historical_page(job) or charged(token) is not True or token.ticket!=job.ticket:
+        return None
+    try:
+        wire,received=message['wire_ms'],message['received']
+        if (type(grant) is not int or type(wire) is not int or type(received) is not int
+                or not job.end<=grant<=wire<=received<=now<job.expires or message['status']!=200):
+            return None
+        return HistoricalPageReceipt(job,grant,wire,received,_historical_rows(job,message['rows'],wire))
+    except (KeyError,TypeError,ValueError,ArithmeticError):
+        return None
+
+
 @dataclass(frozen=True)
 class TerminalConstituentReceipt:
     fragments:tuple

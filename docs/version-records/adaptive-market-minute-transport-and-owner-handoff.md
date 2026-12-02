@@ -59,3 +59,16 @@ OPG 收到原生 15m 完整真實回覆，但既有回呼需要先分析該資�
 這個 PR 不宣稱所有 Mac 真實候選都能收到原策略判斷，或不需確認最終映像、現役帳本及回測一致性。保留既有安全的完整單段證明和已驗證 15m 備援協議；不是所有上游回應都可當有效歷史、亦不延伸到任何下單或實盤部署。
 ## 保留項目與驗證
 維持原策略買賣與歷史輸入、原始候選有效授權、時間界線、持倉與帳本，不新增策略門檻或固定總列數。CI 必須使用同一候選 ARM64 封裝驗證全部案例，再對 exact 最新 HEAD 與 GitHub 合併候選產生報告。此草稿不得合併或切換現役。
+
+### Granted historical page during original scope ownership
+
+The automatic stale-checkpoint replay exposed a same-generation race: the
+native plan claimed its warm 1m ticket while a distinct, earlier historical
+1m page was already granted. The page remained inside its exact lease and
+current publication, but the no-new-overlapping-wire guard rejected its
+delivery. The packaged parallel custody regression reproduces this as 15
+expected closed minutes versus 0 before the fix. Afterward it retains 15
+immutable raw minutes under the same receipt, with 0 for the unmetered,
+wrong-ticket, out-of-range and removed-source controls. It creates neither a
+wider candle nor authorization to evaluate the strategy. The original plan,
+no-new-overlap guard, and genuine terminal receipt type remain separate.
