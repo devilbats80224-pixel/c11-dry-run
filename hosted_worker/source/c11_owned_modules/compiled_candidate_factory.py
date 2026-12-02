@@ -229,6 +229,17 @@ class OriginalPlan:
                 return self._scope_deadline(key,row,scope,now)
         return 0
 
+    def strict_scope_within(self,scope,deadline,now):
+        # Only previously frozen original tickets have a strict retry floor.
+        # For the same exact contract/publication/close it can only tighten;
+        # the immutable ticket's original expiry is not rewritten.
+        key=(scope.generation,scope.end,scope.pair)
+        prior=self.last.get(key,())
+        saved=self.strict_retry.get(key)
+        return (saved is not None and saved[1]<=deadline
+                and any(owned is scope for _,owned,_ in prior)
+                and self.current(scope,now))
+
     def transport_still_due(self,j,now):
         if not j.end<=now<j.expires<=j.end+60_000:
             return False
@@ -318,6 +329,19 @@ class OriginalPlan:
             lease=min(end+60000,now+max(0,(row.expires_ns-self.mono())//1_000_000))
             if k in self.provisional_caps:lease=self._provisional_cap(k,row,lease,now)
             if lease<=now:continue
+            original=self.original_warm_offers.get(k)
+            if original is not None:
+                identity,held,_=original
+                if (identity!=self._id(row) or (held.pair,held.symbol,held.generation,held.end)
+                        !=(row.pair,row.symbol,g,end)):
+                    continue
+                if (held.expires>now or not self.can_rebind_provisional(
+                        held,Scope(row.pair,row.symbol,g,end,lease),now)):
+                    # The earlier actual HOLD is part of the original
+                    # authority. A later fresh observation may shorten the
+                    # first ticket, but clock jitter may not widen it.
+                    lease=min(lease,held.expires)
+                    if lease<=now:continue
             scope=Scope(row.pair,row.symbol,g,end,lease)
             prior=self.last.get(k)
             if prior is not None:

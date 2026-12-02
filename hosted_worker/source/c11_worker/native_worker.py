@@ -130,7 +130,11 @@ class PaperBot(C11PaperRecoveryRunner):
 
     def _refresh_active_whitelist(self, trades=None):
         # Exact installed Freqtrade passes its in-cycle open-trade list.
-        # Unknown and any open/pending simulated position disable early work.
+        # Unknown positions fail closed. Protection still owns every held pair.
+        self._owned_protection_pairs=(frozenset(t.pair for t in trades)
+            if type(trades) is list and all(type(getattr(t,'pair',None)) is str and t.pair for t in trades)
+            else None)
+        # Unknown and any open/pending simulated position disable early advice.
         self._owned_revisit_no_positions=(type(trades) is list and not trades
             and getattr(self,'_owned_revisit_reconciled',False) is True
             and self._owned_exit_projection_unchanged())
@@ -147,6 +151,7 @@ class PaperBot(C11PaperRecoveryRunner):
         return self.position_observer.observe(Trade.get_open_trades(),self.entry_journal)
 
     def process(self):
+        self._owned_protection_pairs=None
         self._owned_revisit_no_positions=False
         self._owned_revisit_reconciled=False
         self._owned_revisit_protection_completed=False
@@ -169,7 +174,7 @@ class PaperBot(C11PaperRecoveryRunner):
         try:
             self._owned_revisit_reconciled=self.policy.reconcile_restart(self) is True
             from native_refresh_cycle import flat_native_refresh
-            with flat_native_refresh(self) as due_terminal:
+            with flat_native_refresh(self) as (due_terminal,due_backup):
                 self._owned_inside_original_process=True
                 try:
                     super().process()
@@ -183,7 +188,7 @@ class PaperBot(C11PaperRecoveryRunner):
             # again while dispatched detached sends recheck owner authority.
             observed_now=self.feed.warmup_observation_since(observed_before)
             self.feature_warmup.after_protection(
-                self,verified_cycle_rows=observed_now,due_terminal=due_terminal)
+                self,verified_cycle_rows=observed_now,due_terminal=due_terminal,due_backup=due_backup)
             self._owned_exit_projection_cache=self._owned_exit_projection()
         except BaseException:
             self._owned_exit_projection_cache=None

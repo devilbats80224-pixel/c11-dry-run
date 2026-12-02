@@ -133,7 +133,7 @@ if status == "JCT_REPLAY_HELD":
     # symbols, timing, exception messages, receipts, or wire data.
     safe_persist = (
         "DELIVERY_SCOPE_LOST", "INVALID_RECEIPT_CLOCK",
-        "NATIVE_BATCH_REFUSED", "SQLITE_BUSY",
+        "NATIVE_BATCH_REFUSED", "SQLITE_BUSY", "HISTORICAL_RECEIPT_UNPROVED",
     )
     first_persist = None
     if isinstance(r.get("persist_refusals"), list) and r["persist_refusals"]:

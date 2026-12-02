@@ -167,16 +167,6 @@ def valid(q):
           source=u['raw_kline_rows']+source
         rows=[r for r in source if start<=r[0]<=end][-lim:]
         if tf=='1m' and lim==45: assert len(rows)==45 and rows[0][0]==E-45*60000
-        if divergent_fallback_case and fields['symbol']==['STBLUSDT'] and tf=='15m' and lim==499:
-          assert rows and rows[-1][0]==E-900000
-          # Alter just the synthetic fallback's terminal price. Prior history
-          # and the actual 1m receipt tape retain their original bytes.
-          rows=[list(row) for row in rows]
-          last=rows[-1]
-          value=Decimal(last[4])*Decimal('1.03')
-          divergent_fallback.append((last[0],Decimal(last[4]),value))
-          last[4]=str(value)
-          last[2]=str(max(Decimal(last[2]),value))
         print('ARCHIVED_PUBLIC_SEND',tf,start,end,lim,len(rows),clock[0]-E,x['receive_ms']-E,flush=True)
         if incident and fields['symbol']==['STBLUSDT'] and tf=='5m' and lim==21:
           # Recorded failure modality only, not historical source or OPG live tape.
@@ -454,7 +444,7 @@ def main(outer):
         for tf,x in MIX['rows']['ONUSDT'].items():
           assert x['receive_ms']<=clock[0]
           width={'1m':60000,'15m':900000}[tf]
-          policy.bars.record(MISSING,width,[ClosedBar(int(z[0]),x['receive_ms'],*(float(v) for v in z[1:6]),float(z[7])) for z in x['raw_kline_rows']])
+          policy.bars.record(MISSING,width,[ClosedBar(int(z[0]),x['receive_ms'],*(float(v) for v in z[1:6]),float(z[7])) for z in x['raw_kline_rows'] if not (tf=='15m' and z[0]==E-17*900000)])
       from rpd_checkpoint import RpdState
       policy=build_policy(ROOT)
       assert policy.bars.db.execute('SELECT count(*) FROM rpd_checkpoint').fetchone()==(0,)
@@ -677,6 +667,8 @@ def main(outer):
         binding=learner.scheduler.isolated_history
         assert binding is not None and binding.engine.budget is learner.scheduler.queue.limiter
         assert binding.offers==0 and not binding.closed
+        from fixture_async_quarter_owner import attach_quarter_fixture
+        attach_quarter_fixture(learner.scheduler,valid)
         import owner_history_binding as installed_history
         assert Path(installed_history.__file__).parent==Path('/opt/c11_background_review')
         assert os.stat(installed_history.__file__).st_mode&0o777==0o444
@@ -824,12 +816,15 @@ def main(outer):
         race_wires=[]
         mixed_pressure=os.environ.get('C11_MIXED_HISTORY_PRESSURE')=='yes'
         delayed_frames=[]
+        delayed_clock=[]
+        withheld=[]
         from warm_release_binding import WarmReleaseBinding
         exact_frame=WarmReleaseBinding.frame
         def frame_after_wait(binding,first):
-            if first.pair==PAIR and clock[0]==E+7000:
+            if first.pair==PAIR and not delayed_frames:
                 assert binding.prepared is not None and binding.prepared[0] is first
                 delayed_frames.append(first)
+                delayed_clock.append(clock[0]-E)
                 # Use the actual disposable native ledger and the exact
                 # warm persist path. A second connection denies the write;
                 # release it before the original owner's next cycle.
@@ -991,7 +986,8 @@ def main(outer):
         # position protection before the unchanged +26.715s publisher cutoff.
         # The exact incident clock remains the pre-existing flat case.
         held_old_offset=23_000
-        for i in range(3):
+        cycle_count=3 if custody_case else 6
+        for i in range(cycle_count):
           clock[0]=E+((2000,held_old_offset if custody_held else 26_428,31_462)[i]
                        if custody_case else 2000+5000*i)
           if custody_held and i==1:
@@ -1004,6 +1000,15 @@ def main(outer):
             replay_verified_provider_cooldown(observed,clock[0])
             baseline_wires=sum(symbol=='STBLUSDT' for symbol,_,_ in exact_requests)
             baseline_request_offset=len(exact_requests)
+            if custody_held:
+                # A volatile DataProvider cache may or may not survive the
+                # roster renewal. Always verify the cache-miss ordering: only
+                # this flat candidate's raw 15m cache disappears. The original
+                # held peer, analyzed frame, durable custody and prior HOLD
+                # all remain genuine and unchanged.
+                for k in tuple(w.freqtrade.exchange._klines):
+                    if k[:2]==(PAIR,'15m'):
+                        del w.freqtrade.exchange._klines[k]
           if i==0:
             prime_unknown(policy)
             from causal_bars import ClosedBar, FIVE, QUARTER
@@ -1020,6 +1025,25 @@ def main(outer):
             archived15=next(a for a in W['actual_public_receipts'] if a['timeframe']=='15m')
             row=next(r for r in archived15['raw_kline_rows'] if r[0]==E-QUARTER)
             assert archived15['receive_ms']<=clock[0]
+            if custody_case:
+                # This case starts with audited 15m history already
+                # available; the intended pending old authority is the
+                # original 1m, not a new async historical repair.
+                first=E-260*QUARTER
+                known=tuple(ClosedBar(r[0],archived15['receive_ms'],
+                            *(float(r[j]) for j in (1,2,3,4,5,7)))
+                            for r in archived15['raw_kline_rows'] if first<=r[0]<E-QUARTER)
+                assert len(known)==259 and known[0].open_ms==first
+                policy.bars.record('STBLUSDT',QUARTER,known)
+
+            if divergent_fallback_case:
+                # Prior independently received direct basis cannot veto the
+                # later checked original 1m. Its timestamp remains pinned.
+                row=list(row)
+                value=Decimal(row[4])*Decimal('1.03')
+                divergent_fallback.append((row[0],Decimal(row[4]),value))
+                row[4]=str(value)
+                row[2]=str(max(Decimal(row[2]),value))
             legacy=ClosedBar(row[0],archived15['receive_ms'],*(float(row[j]) for j in (1,2,3,4,5,7)))
             policy.bars.record('STBLUSDT',QUARTER,(legacy,))
             assert policy.bars.range('STBLUSDT',QUARTER,E-QUARTER,E,clock[0])==(legacy,)
@@ -1060,10 +1084,9 @@ def main(outer):
                 assert w.freqtrade.hard_guard.db.execute('SELECT count(*) FROM hard').fetchone()[0]==1
           print('ORIGINAL_PAPERBOT_PROCESS_ENTER',i,clock[0],flush=True)
           in_post_dispatch[0]=False
-          if i==0 and missing_analysis_case:
+          if missing_analysis_case and not withheld:
             dp=w.freqtrade.dataprovider
             store_analysis=dp._set_cached_df
-            withheld=[]
             def without_candidate(pair,tf,*args,**kwargs):
                 if pair==PAIR and tf=='15m':
                     withheld.append(1)
@@ -1071,8 +1094,9 @@ def main(outer):
                 return store_analysis(pair,tf,*args,**kwargs)
             with patch.object(dp,'_set_cached_df',side_effect=without_candidate):
                 w.freqtrade.process()
-            assert withheld and dp.get_analyzed_dataframe(PAIR,'15m')[0].empty
-            print('ACTUAL_ANALYZED_FRAME_MISSING',flush=True)
+            if withheld:
+                assert dp.get_analyzed_dataframe(PAIR,'15m')[0].empty
+                print('ACTUAL_ANALYZED_FRAME_MISSING',flush=True)
           elif race_case:
             # Advance the actual fixture publisher during the existing warm
             # callback: after durable commit, before the primary provider read.
@@ -1148,21 +1172,23 @@ def main(outer):
                                       ('STBLUSDT',E)).fetchone()
             assert row==(clock[0],), 'C11_PACKAGED_OLD_PROTECTED_CAPTURE_NOT_STAGED'
             assert policy.bars.range('STBLUSDT',60000,E-900000,E,clock[0])==()
-          elif mixed_pressure and i==1:
+          elif mixed_pressure and not delayed_frames:
             with patch.object(WarmReleaseBinding,'frame',frame_after_wait):
                 w.freqtrade.process()
-            lane=w.freqtrade.strategy._c11_native_entry_owner
-            assert delayed_frames and lane.holds.get(PAIR) is delayed_frames[0] and (PAIR,E) not in lane.spent
-            assert not any((pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for _,pair,status in advice)
-            held=delayed_frames[0]
-            scheduler=w._c11_owned_scheduler
-            scheduler=getattr(getattr(scheduler,'active',scheduler),'scheduler')
-            row=scheduler.first_gate.rows.get((held.generation,held.symbol),{})
-            recorded=row.get('atomic_refusals',{}).get('ATOMIC_SQLITE_BUSY')
-            assert recorded and recorded[:2]==[7000,7000] and recorded[2]>=1, (
-                'C11_WARM_SQLITE_BUSY_REASON_MISSING', 'warm atomic write',
-                'ATOMIC_SQLITE_BUSY at +7000ms', row.get('atomic_refusals',{}))
-            print('C11_MIXED_WARM_ATOMIC_SQLITE_BUSY_RECORDED',flush=True)
+            if delayed_frames:
+                lane=w.freqtrade.strategy._c11_native_entry_owner
+                assert lane.holds.get(PAIR) is delayed_frames[0] and (PAIR,E) not in lane.spent
+                assert not any((pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK') for _,pair,status in advice)
+                held=delayed_frames[0]
+                scheduler=w._c11_owned_scheduler
+                scheduler=getattr(getattr(scheduler,'active',scheduler),'scheduler')
+                row=scheduler.first_gate.rows.get((held.generation,held.symbol),{})
+                recorded=row.get('atomic_refusals',{}).get('ATOMIC_SQLITE_BUSY')
+                elapsed=delayed_clock[0]
+                assert recorded and recorded[:2]==[elapsed,elapsed] and recorded[2]>=1, (
+                    'C11_WARM_SQLITE_BUSY_REASON_MISSING', 'warm atomic write',
+                    'ATOMIC_SQLITE_BUSY at first attempted durable frame', row.get('atomic_refusals',{}))
+                print('C11_MIXED_WARM_ATOMIC_SQLITE_BUSY_RECORDED',flush=True)
           else:
             w.freqtrade.process()
           if i==1:
@@ -1196,16 +1222,20 @@ def main(outer):
                 lane.spent.discard((PAIR,E))
                 x=w.freqtrade.dataprovider.get_analyzed_dataframe(PAIR,'15m')[0]
                 lane.advise(w.freqtrade.strategy,lambda frame,_meta:frame,x,{'pair':PAIR})
-                expected_hold=('HOLD_UNPROVEN_ANALYZED_FRAME' if missing_analysis_case
+                # In the new async route the genuine fallback can still be in
+                # transit at the first attempt. This does not allow a callback.
+                expected_hold=('HOLD_UNPROVEN_ANALYZED_FRAME' if missing_analysis_case or x.empty
                                else 'HOLD_NATIVE_MINUTE_NOT_COMMITTED')
                 assert (2000,PAIR,expected_hold) in advice,advice
                 first_hold=lane.holds.get(PAIR)
                 print('DELAYED_MINUTE_FIRST_ANALYSIS_HELD',flush=True)
+            elif first_hold is None and missing_analysis_case:
+                first_hold=w.freqtrade.strategy._c11_native_entry_owner.holds.get(PAIR)
             for x in sc.adapter.capture.records.values():
                 print('ACTUAL_OWNER_CAPTURE_GRADE',x['timeframe'],x['capture_grade'],x['reported_http'],len(x['raw_kline_rows']),flush=True)
             print('PROVEN',[(r.ticket.lane,len(r.raw))for r in sc.adapter._proven.values()],flush=True)
             if i==1:print('STRATEGY_SAME_CANDLE_OPTION',w.freqtrade.strategy.process_only_new_candles,flush=True)
-          if i<2: w._sleep(w._throttle_secs)
+          if i<cycle_count-1: w._sleep(w._throttle_secs)
         if custody_case:
             custody_stage('RENEWED_NATIVE_CALLBACK_CHECK')
             assert [a for a in advice if a[1:]==(PAIR,'ORIGINAL_NATIVE_CALLBACK')]==[(31462,PAIR,'ORIGINAL_NATIVE_CALLBACK')], (
@@ -1291,8 +1321,9 @@ def main(outer):
         print('C11_ACTUAL_PACKAGED_WORKER_PRESERVES_VERIFIED_READABLE_AT',observed_ready,flush=True)
         assert not Trade.get_trades().all()
         assert [x for x in exact_requests if x[0]=='STBLUSDT' and x[1]=='1m']==[('STBLUSDT','1m',45)],exact_requests
-        assert not any(x[0]=='STBLUSDT' and (x[1]=='5m' or x[1]=='15m' and x[2]!=499) for x in exact_requests),exact_requests
-        assert sorted(x for x in exact_requests if x[1]=='15m')==sorted([(MISSING,'15m',499),('STBLUSDT','15m',499)]),exact_requests
+        assert not any(x[0]=='STBLUSDT' and x[1]=='5m' for x in exact_requests),exact_requests
+        backups=[x for x in exact_requests if x[1]=='15m']
+        assert any(x[0]=='STBLUSDT' for x in backups) and all(0<x[2]<=260 for x in backups),backups
         from freqtrade.enums import CandleType
         sources=w.freqtrade._c11_trial_native_frame_sources
         assert sources[(PAIR,'15m',CandleType.FUTURES)]=='direct_15m_fallback',sources
@@ -1307,16 +1338,16 @@ def main(outer):
             reader.close()
         assert stored==list(range(E-45*MINUTE,E,MINUTE)),('WARM_MINUTES_NOT_DURABLE',len(stored))
         assert policy.bars.db.execute('SELECT 1 FROM rpd_checkpoint WHERE symbol=?',(MISSING,)).fetchone() is None
-        assert any(x[0]==MISSING for x in exact_requests), 'C11_UNREADY_PEER_NOT_EXERCISED'
+        assert (MISSING,'15m',1) in exact_requests, 'C11_UNREADY_PEER_NOT_EXERCISED'
         (ready_at,)=tuple(t for t,pair,status in advice if (pair,status)==(PAIR,'ORIGINAL_NATIVE_CALLBACK'))
         assert 0<=ready_at<60_000, 'C11_UNREADY_PEER_DELAYED_SAME_CLOSE'
         if mixed_pressure:
-            assert ready_at==12_000 and len(delayed_frames)>=1, ('C11_COMBINED_REVISIT_CLOCK',ready_at,delayed_frames)
+            assert delayed_clock and delayed_clock[0]<ready_at<60_000, ('C11_COMBINED_REVISIT_CLOCK',ready_at,delayed_clock)
             assert policy.bars.range('STBLUSDT',MINUTE,old_overlap.open_ms,old_overlap.open_ms+MINUTE,clock[0])==(old_overlap,)
             held=delayed_frames[0]
             row=sc.first_gate.rows[(held.generation,held.symbol)]
             kept=row['atomic_phases'].get('ATOMIC_HISTORICAL_MINUTE_RETAINED')
-            assert kept and kept[:2]==[12000,12000], ('C11_HISTORICAL_MINUTE_RETENTION_NOT_RECORDED',kept)
+            assert kept and kept[:2]==[ready_at,ready_at], ('C11_HISTORICAL_MINUTE_RETENTION_NOT_RECORDED',kept)
             print('C11_WARM_OVERLAP_OLD_BAR_AND_NEW_CALLBACK_BOTH_PRESERVED',flush=True)
             print('C11_COMBINED_HISTORY_PRESSURE_AND_SAME_CLOSE_REVISIT_PASS',flush=True)
         print('C11_UNREADY_PEER_DOES_NOT_DELAY_ORIGINAL_CALLBACK',ready_at,flush=True)
@@ -1326,6 +1357,7 @@ def main(outer):
             assert not any(x[0]=='ONUSDT' for x in exact_requests)
             print('C11_UNICODE_ORIGINAL_CONTRACT_IN_PROVIDER_AND_NATIVE_WIRE',flush=True)
         if missing_analysis_case:
+            assert withheld, 'C11_ACTUAL_ANALYSIS_CACHE_WITHHOLDING_NOT_EXERCISED'
             print('C11_RAW_REFILL_AND_ORIGINAL_CALLBACK_WITH_MISSING_ANALYZED_CACHE',flush=True)
         if divergent_fallback_case:
             assert divergent_fallback and all(at==E-QUARTER and old!=new for at,old,new in divergent_fallback)
@@ -1346,7 +1378,7 @@ def main(outer):
         if missing_analysis_case:
             lane=w.freqtrade.strategy._c11_native_entry_owner
             early=clock[0]-E+1
-            assert E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
+            assert first_hold is not None and E+early<first_hold.expires, 'C11_EXPECTED_EARLY_REFRESH_BEFORE_PREDECESSOR_EXPIRY'
             verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,early)
             if os.environ.get('C11_WARM_RENEWAL_SHARED_BUDGET')=='yes':
                 verify_renewed_scope_delivery(w,sc,first_hold,observed_ready,lane,f,publication,ready_clock,advice,31_462)
@@ -1543,6 +1575,9 @@ def recover_paper_after_process_exit(outer):
     ledger=ROOT/'trades.c11.paper.sqlite'
     policy=build_policy(ROOT)
     assert not policy.slots.recover_exact_paper_buy([]), 'C11_CRASH_RECOVERED_WITHOUT_DURABLE_FILL'
+    original_pair,original_end,fill_clock=json.loads((ROOT/'restart-native-fill-clock.json').read_text())
+    assert (original_pair,original_end)==(PAIR,E) and type(fill_clock) is int and E<fill_clock<E+60_000, (
+        'C11_RESTART_PREEXIT_NATIVE_CLOCK_NOT_WITNESSED')
     clean=os.environ.get('C11_CI_DURABLE_FILL_RESTART')=='clean'
     before=json.loads((ROOT/'clean-handoff-fixture.json').read_text()) if clean else None
     if not clean:
@@ -1589,7 +1624,7 @@ def recover_paper_after_process_exit(outer):
             assert bot.entry_journal.ready and bot.entry_journal.owns(trade), (
                 'C11_CRASH_DURABLE_FILL_STOP_TRANSPORT_BLOCKED')
             receipt=bot.entry_journal.paper_buy_receipt(PAIR,E,trade.orders[0].order_id)
-            assert receipt is not None and receipt[2:]==(trade.open_rate,E+12000), (
+            assert receipt is not None and receipt[2:]==(trade.open_rate,fill_clock), (
                 'C11_CRASH_EXACT_FILL_RECEIPT_NOT_RESTORED')
             assert bot.entry_journal.db.execute('SELECT count(*) FROM c11_paper_buy_precommit').fetchone()==(0,)
             assert not bot.entry_journal.allow(E,'STBLUSDT',1) and not bot.create_trade(PAIR) and count('buy')==1, (

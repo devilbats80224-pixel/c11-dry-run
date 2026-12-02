@@ -56,6 +56,7 @@ class WarmReleaseBinding:
         self.late=None
         self.data_scope=None
         self.data_typed_proof=None
+        self.data_direct_view=None
         self.typed_consumed={}
 
     def readiness_at(self,candidate,end,now):
@@ -246,6 +247,9 @@ class WarmReleaseBinding:
         typed=getattr(self,'data_typed_proof',None)
         if typed is not None and self.data_scope is s and sc.typed_warm_terminal(s,now) is not typed:
             return 'WARM_REVISIT_SOURCE_LEASE_LOST'
+        direct=self.data_direct_view
+        if direct is not None and self.data_scope is s and not self._direct_current(s,direct):
+            return 'WARM_REVISIT_DIRECT_RECEIPT_CHANGED'
         if sc.commit_and_decide.remaining()<=sc.adapter.ready.latency_budget:
             return 'WARM_REVISIT_OWNER_HEADROOM'
         return None
@@ -295,7 +299,15 @@ class WarmReleaseBinding:
                 or not sc.plan.can_rebind_provisional(first,s,sc.wall())):
             return False
         active=sc.plan.accepted_candidate(s)
-        start=sc.plan.checkpoint_cursor(sc.worker.freqtrade,active,s.end) if active is not None else None
+        bot=sc.worker.freqtrade
+        start=sc.plan.checkpoint_cursor(bot,active,s.end) if active is not None else None
+        if start==s.end and callable(getattr(sc.plan,'recover_terminal_anchor',None)):
+            # Feature warmup advanced the original cursor to this close.
+            # The reviewed preterminal checkpoint is an exact same-lineage
+            # readback; reuse it to read archived data, never to open a wire.
+            anchor=sc.plan.recover_terminal_anchor(bot,active,s.end)
+            if anchor==s.end-QUARTER:
+                start=anchor
         if type(start) is not int or not self.eligible(s,start):
             return False
         self.data_scope=s
@@ -328,7 +340,7 @@ class WarmReleaseBinding:
 
     def _typed_candidate_batches(self,first,s):
         from native_minute_projection import project
-        from typed_terminal_receipt import TypedTerminalReceipt
+        from typed_terminal_receipt import TerminalConstituentReceipt,TypedTerminalReceipt
         sc=self.sc
         bot=sc.worker.freqtrade
         now=sc.wall()
@@ -344,7 +356,7 @@ class WarmReleaseBinding:
                 or sc.plan.accepted_candidate(s) is None):
             return None
         row=sc.typed_warm_terminal(s,now)
-        if type(row) is not TypedTerminalReceipt:
+        if type(row) not in (TerminalConstituentReceipt,TypedTerminalReceipt):
             return None
         prefix=self.prefix[s]
         if type(prefix) is not tuple:
@@ -377,6 +389,34 @@ class WarmReleaseBinding:
             return False
         return self._typed_candidate_batches(first,s) is not None
 
+    def defer_original_for_physical_terminal(self,s):
+        sc=self.sc; bot=sc.worker.freqtrade; now=sc.wall()
+        # Previous-five plans still require separately verified older 1m
+        # context, so optional terminal traffic must not delay them.
+        if type(self.prefix.get(s)) is not tuple or (s.pair,s.end) in self.claimed:
+            return False
+        owner=getattr(bot.strategy,'_c11_native_entry_owner',None)
+        first=getattr(owner,'holds',{}).get(s.pair)
+        if (first is None or (first.pair,first.symbol,first.generation,first.end)!=
+                (s.pair,s.symbol,s.generation,s.end) or s.expires>first.expires
+                or sc.plan.current(s,now) is not True):
+            return False
+        from native_entry_owner import exact_frame_end
+        try:
+            provider=bot.strategy.dp.ohlcv(s.pair,'15m',copy=False,candle_type=bot.strategy.config['candle_type_def'])
+            if exact_frame_end(provider)!=s.end:return False
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+            return False
+        ready=sc.adapter.ready
+        reserve=ready.latency_budget
+        margin=sc.commit_and_decide.remaining()
+        if margin<=reserve:
+            return False
+        until=min(s.expires,first.expires,ready.effective_expiry(s,now),now+margin)-reserve
+        primary=getattr(getattr(sc,'isolated_history',None),'primary_admission',None)
+        wait=getattr(primary,'defer_native_for_headers',None)
+        return callable(wait) and wait(s,original_until=until) is True
+
     def prepare_typed(self,first,s):
         if (s.pair,s.end) in self.claimed:
             return False
@@ -386,11 +426,57 @@ class WarmReleaseBinding:
         row,batches=candidate
         self.data_scope=s
         self.data_typed_proof=row
+        self.data_direct_view=None
         if not self._current(s):
             self.data_scope=None
             self.data_typed_proof=None
             return False
         self.prepared=(first,s,row,batches,False)
+        return True
+
+    def _direct_view(self,s):
+        sc=self.sc
+        lane=getattr(getattr(sc,'isolated_history',None),'direct_quarter',None)
+        c=sc.plan.accepted_candidate(s)
+        if lane is None or c is None:return 'DIRECT_15M_RECEIPT_UNAVAILABLE',None
+        return optional_observation(lambda:lane.direct_terminal_view(sc.worker.freqtrade,c,s),
+                (sc.adapter.ready.store.db,)) or ('DIRECT_15M_STORE_BUSY',None)
+
+    def _direct_current(self,s,view):
+        sc=self.sc
+        lane=getattr(getattr(sc,'isolated_history',None),'direct_quarter',None)
+        c=sc.plan.accepted_candidate(s)
+        return (lane is not None and c is not None and optional_observation(
+            lambda:lane.still_terminal_view(sc.worker.freqtrade,c,s,view),(sc.adapter.ready.store.db,)) is True)
+
+    def prepare_direct(self,first,s):
+        # Reuse the original selected scope and once-only analyzed callback;
+        # this separate data type never makes itself a typed minute receipt.
+        sc=self.sc
+        bot=sc.worker.freqtrade
+        if (s is None or s not in self.selected or sc.marker!=(s.generation,s.end)
+                or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
+                or (first.pair,first.symbol,first.generation,first.end)!=(s.pair,s.symbol,s.generation,s.end)
+                or not s.expires<=first.expires or not sc.plan.current(s,sc.wall())
+                or (s.pair,s.end) in self.claimed or (s.pair,s.end) in self.renewal_only):
+            return False
+        status,view=self._direct_view(s)
+        if view is None:
+            if status not in ('DIRECT_15M_RECEIPT_UNAVAILABLE','DIRECT_15M_NOT_SELECTED'):
+                self._report_hold(s,status)
+            return False
+        self.data_scope=s
+        self.data_typed_proof=None
+        self.data_direct_view=view
+        if not self._current(s):
+            self.data_scope=None
+            self.data_direct_view=None
+            return False
+        self._retained_minutes=()
+        batches=((MINUTE,view.material[1]),(FIVE,()),(QUARTER,view.quarters))
+        # Direct rows and the final real minute rows were already committed
+        # by their own authenticated data paths. Do not insert synthetic bars.
+        self.prepared=(first,s,view,batches,True)
         return True
 
     def revisit(self,first,pair,end,*,fresh_source=None):
@@ -402,9 +488,12 @@ class WarmReleaseBinding:
         # Across a roster change, the fresh observed rank, selected native
         # scope, and witnessed terminal data must all be from the new rank.
         source=first if fresh_source is None else fresh_source
+        within=getattr(getattr(sc,'plan',None),'strict_scope_within',None)
         if ((first.pair,first.symbol,first.end)!=(s.pair,s.symbol,s.end)
              or (source.pair,source.symbol,source.generation,source.end)!=(s.pair,s.symbol,s.generation,s.end)
-             or s.expires>source.expires or (pair,end) in self.claimed
+             or (s.expires>source.expires and not
+                 (callable(within) and within(s,source.expires,sc.wall())))
+             or (pair,end) in self.claimed
              or (fresh_source is not None and
                  not (sc.plan.can_rebind_provisional(first,source,sc.wall())
                       if callable(getattr(sc.plan,'can_rebind_provisional',None))
@@ -496,17 +585,18 @@ class WarmReleaseBinding:
         _,_,receipt,batches,_=p
         now=sc.wall()
         before=frame()
+        direct=receipt is self.data_direct_view
         terminal_batches=tuple((w,tuple(r for r in rows if r.open_ms>=s.end-QUARTER)) for w,rows in batches)
         def stored_selection():
             read=getattr(store,'warm_minute_selection',None)
-            return read(s.symbol,s.end,s.generation,receipt.source_proof,sc.wall()) if callable(read) else None
+            return read(s.symbol,s.end,s.generation,receipt.source_proof,sc.wall()) if callable(read) and not direct else None
         try:
             selection=stored_selection()
         except (Refused,ValueError):
             return 'HOLD_NATIVE_RPD_LINEAGE',None
         if selection is not None and selection!=terminal_batches:
             return 'HOLD_NATIVE_RPD_LINEAGE',None
-        quarters=batches[-1][1] if selection is not None else None
+        quarters=batches[-1][1] if selection is not None or direct else None
         identity=(same_native_frame(store,s,before,now,quarter_view=quarters)
                   if quarters is not None else same_native_frame(store,s,before,now))
         if identity is None:return 'HOLD_ANALYZER_NOT_DURABLE_NATIVE_FRAME',None
@@ -524,7 +614,7 @@ class WarmReleaseBinding:
         packed=st.pack()
         closed=st.closed()
         if closed.known is not True:return 'HOLD_NATIVE_RPD_LINEAGE',None
-        material=(store.recent_primary(s.symbol,s.end,sc.wall(),scoped_quarters=quarters,
+        material=receipt.material if direct else (store.recent_primary(s.symbol,s.end,sc.wall(),scoped_quarters=quarters,
                    scoped_minutes=selection[0][1]) if selection is not None
                   else store.recent_primary(s.symbol,s.end,sc.wall()))
         durable=[]
@@ -570,7 +660,8 @@ class WarmReleaseBinding:
         # The archived incoming receipt and the already-durable old raw
         # rows are distinct. No retained old minute is a new 5m/15m input.
         typed=receipt is self.data_typed_proof
-        source_label=('AUTHENTIC_TYPED_SHARED_CCXT_MINUTE_DERIVED'
+        source_label=('AUTHENTIC_DIRECT_15M_WITH_ACTUAL_FINAL_TEN' if direct
+                      else 'AUTHENTIC_TYPED_SHARED_CCXT_MINUTE_DERIVED'
                       if typed else 'AUTHENTIC_ORIGINAL_CCXT_MINUTE_DERIVED')
         proof=(source_label,key,receipt.source_proof,batches,durable)
         prior=tuple(r for r in self._retained_minutes if r.open_ms<s.end-QUARTER)
@@ -590,7 +681,8 @@ class WarmReleaseBinding:
         projector=CommittedProjection(wall=sc.wall,native_owner_lookup=lambda *k:seal if k==key and still() else None,
             current_authority=lambda _c,r,_t:r is seal and still(),
             trusted_rpd_pin=lambda c,e,_t:lineage if (c.pair,c.symbol,c.generation,e)==key and still() else None)
-        event=projector.project(seal,candidate,before,material,closed)
+        event=projector.project(seal,candidate,before,material,closed,
+                                direct_terminal=receipt if direct else None)
         if selection is not None:
             try:
                 ready=optional_observation(lambda:store.accept_warm_basis(s.symbol,s.end,s.generation,
@@ -602,8 +694,9 @@ class WarmReleaseBinding:
         # Record the earliest actual owner-proved complete input. This grants
         # no stale rank permission, and source-clock refresh never restamps it.
         key_input=(s.pair,s.symbol,s.end)
-        self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
-                          provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters,selection,feature))
+        if not direct:
+            self.readable.setdefault(key_input,ReadableWarmInput(*key_input,at,identity,material,closed,
+                              provenance,lineage,last,durable_check,tuple(batches[-1][1]),quarters,selection,feature))
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
             frame_sha=lambda _p,e:frame_sha(frame(),e)[0],renewal_scope=s,
             scoped_warm=selection,scoped_candidate=candidate,scoped_warm_feature=feature)
