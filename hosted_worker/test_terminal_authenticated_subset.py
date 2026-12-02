@@ -26,7 +26,7 @@ owner=N(run=N(wall=lambda:clock,closed=False,queue=N(inflight={},protection_due=
         worker=N(freqtrade=N(config={'dry_run':True})),minute_admission=N(cycle_headroom=lambda:True),
         tap=N(current=lambda f:f is fact),store=store)
 lane=NativePrimaryLane(owner,lambda _:None)
-witness=N(fact=fact,scope=scope,projection_only=False,rpd_refill=False)
+witness=N(symbol=sym,fact=fact,scope=scope,projection_only=False,rpd_refill=False)
 def request_times():
     spans=tuple(lane.exact_primary_pages(sym,E,clock,{start},()))
     return [t for a,b,_ in spans for t in range(a,b,M)]
@@ -89,44 +89,52 @@ for boundary, index in (((start,a),1),((b+M,c),2),((c+M,d),3),((d+M,E),4)):
     receive(*boundary,str(index)*32)
 assert request_times()==sorted(new_missing)
 assert not lane.typed_terminal_receipt(scope,clock)
+wire.start=lambda:object()  # synthetic child; use genuine parent offer/ready/headers/receipt IPC
+lane.pending.make=wire.lane
 physical=PrimaryMinuteJob(sym,scope.generation,E,scope.expires,c,c+M,'6'*32,True)
-tag='7'*32
-peer=N(tag=tag,wire=N(physical={tag:(physical,E+8000,E+16000)}),tick=lambda:None)
-lane.pending.pending[sym,c,c+M]=(physical,witness,peer)
+assert lane.pending.offer(physical,witness)
+peer=lane.pending.pending[sym,c,c+M][2]
+def ready_and_headers(socket):
+    global clock
+    wire.inbound(dict(ready=socket.tag,abi=3))
+    grant=wire.waiting[socket.tag][4]
+    assert grant is not None
+    clock=grant+3
+    wire.inbound(dict(wire_started=socket.tag,wire_ms=grant+1,headers_ms=grant+2))
+    assert socket.tag in wire.physical
+ready_and_headers(peer)
 owner.run.plan.last[(scope.generation,E,scope.pair)]='native-ticket-not-registered'
 assert lane.defer_native_for_headers(scope,original_until=E+15_000), 'C11_SPARSE_OWNED_WINDOW_NOT_DEFERRED'
-granted=[]
-def schedule(job,w):
-    assert lane.authority(job,w), 'C11_SPARSE_DATA_ONLY_RETRY_NOT_AUTHORIZED'
-    granted.append((job.start,job.stop))
-    lane.pending.pending[job.symbol,job.start,job.stop]=(job,w,N(tick=lambda:None))
-    return True
-with patch.object(lane.pending,'offer',side_effect=schedule):
-    lane.resume_deferred_native(scope)
-    lane.resume_deferred_native(scope)
-assert granted==[(a,b+M),(d,d+M)]
+lane.resume_deferred_native(scope)
+lane.resume_deferred_native(scope)
+assert set(lane.pending.pending)=={(sym,c,c+M),(sym,a,b+M),(sym,d,d+M)}
 assert not lane.typed_terminal_receipt(scope,clock), 'C11_INFLIGHT_MUST_NOT_MINT_PROOF'
-# After rollover the former fact and lease no longer grant retry.
 owner.tap.current=lambda _:False
 with patch.object(lane.pending,'offer',side_effect=AssertionError('C11_ROLLED_OWNER_SENT_WIRE')):
     lane.resume_deferred_native(scope)
     assert not lane.defer_native_for_headers(scope,original_until=E+15_000)
 owner.tap.current=lambda f:f is fact
-# Feed independently validated simulated HTTP back through the real IPC
-# validator; only the admitted short reply bits advance the proof.
-lane.pending.pending.clear()
-receive(a,b+M,'8'*32,(a,))
-receive(c,c+M,'9'*32)
-receive(d,d+M,'0'*32)
+for left,right in ((a,b+M),(d,d+M)):
+    ready_and_headers(lane.pending.pending[sym,left,right][2])
+def resolve(left,right,opens):
+    socket=lane.pending.pending[sym,left,right][2]
+    tag=socket.tag
+    grant=wire.waiting[tag][4]
+    assert tag in wire.physical and grant is not None
+    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in opens]
+    wire.inbound(dict(tag=tag,status=200,used=3,rows=rows,wire_ms=grant+1,received=grant+2))
+    lane.pending.drain(lane.complete)
+resolve(a,b+M,(a,))
+resolve(c,c+M,(c,))
+resolve(d,d+M,(d,))
 assert request_times()==[b]
 assert not lane.typed_terminal_receipt(scope,clock)
-granted.clear()
-with patch.object(lane.pending,'offer',side_effect=schedule):
-    lane.resume_deferred_native(scope)
-    lane.resume_deferred_native(scope)
-assert granted==[(b,b+M)]
-lane.pending.pending.clear()
-receive(b,b+M,'1a'*16)
+lane.resume_deferred_native(scope)
+lane.resume_deferred_native(scope)
+assert set(lane.pending.pending)=={(sym,b,b+M)}
+ready_and_headers(lane.pending.pending[sym,b,b+M][2])
+resolve(b,b+M,(b,))
+assert not lane.pending.pending
 restored=lane.typed_terminal_receipt(scope,clock)
 assert restored is not None and len(restored.raw)==15
 assert restored.matches_scope(scope,clock)
