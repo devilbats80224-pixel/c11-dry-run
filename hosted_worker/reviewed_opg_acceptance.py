@@ -256,6 +256,56 @@ class ReplayPublication:
         raw=W['actual_page']
         return {**raw,'nonce':nonce,'status':'FRESH','left_ms':W['expiry']-clock[0]}
 
+def prove_expiry_returns_candidate_to_adaptive_data_queue():
+    from prepared_owner_history import BoundOwnerHistory
+    from admission_minute_job import MinuteHistoryJob
+    from native_minute_admission_loop import MinuteAdmissionLoop
+    q=QUARTER
+    m=MINUTE
+    t=1796201100000
+    source=N(prior=N(symbol='OPGUSDT'),manifest={'reviewed_available_ms':t-q,'use_until_ms':t})
+    fact=N(symbol='OPGUSDT',boundary=t-1,pair=PAIR)
+    owner=N(opg_recovery=N(selector=N(source=source)),pending=None,
+        run=N(wall=lambda:t-1,queue=N(inflight={})),tap=N(current=lambda _:True),
+        cold_delivery_window=lambda:True,primary_admission=N(pending=N(busy=lambda _:False)),
+        minute_admission=N(pending=N(busy=lambda _:False)))
+    if hasattr(BoundOwnerHistory,'reviewed_history_reserved'):
+        owner.reviewed_history_reserved=lambda s:BoundOwnerHistory.reviewed_history_reserved(owner,s)
+    assert not BoundOwnerHistory.cold_delivery_allows(owner,fact)
+    owner.run.wall=lambda:t
+    assert BoundOwnerHistory.cold_delivery_allows(owner,fact), 'C11_EXPIRED_REVIEW_STILL_BLOCKS_AUTOMATIC_DATA_RECOVERY'
+    owner.minute_admission.pending.busy=lambda _:True
+    assert not BoundOwnerHistory.cold_delivery_allows(owner,fact)
+    owner.minute_admission.pending.busy=lambda _:False
+    owner.tap.current=lambda _:False
+    assert not BoundOwnerHistory.cold_delivery_allows(owner,fact)
+    source.prior.symbol='NATIVEUSDT'
+    owner.run.wall=lambda:t-1
+    assert owner.reviewed_history_reserved(source.prior.symbol)
+    assert not owner.reviewed_history_reserved(fact.symbol)
+
+    # Real shared planner: independent non-contiguous durable rows plus a
+    # separate in-flight interval. Replan on each partial durable delivery.
+    left=t-q*5
+    stop=left+3*q
+    plan=MinuteHistoryJob(symbol=source.prior.symbol,generation=3,end=t,origin=left,
+                          ticket='1'*32,start=left,stop=stop)
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE candle(symbol,width,open_ms,received_ms)')
+        runner=N(owner=N(run=N(wall=lambda:t),store=N(db=db)))
+        received=(left,left+6*m,left+39*m)
+        db.executemany('INSERT INTO candle VALUES(?,?,?,?)',[(plan.symbol,m,x,t) for x in received])
+        inflight=((left+8*m,left+26*m),)
+        def owing():
+            return {x for j in MinuteAdmissionLoop.uncovered_continuation(runner,[plan],lambda:inflight)
+                      for x in range(j.start,j.stop,m)}
+        expected=set(range(left,stop,m))-set(received)-set(range(*inflight[0],m))
+        assert owing()==expected
+        partial=tuple(sorted(expected)[:7])
+        db.executemany('INSERT INTO candle VALUES(?,?,?,?)',[(plan.symbol,m,x,t) for x in partial])
+        assert owing()==expected-set(partial)
+    print('C11_RETIRED_HISTORY_RELEASES_ADAPTIVE_RAW_ACQUISITION',flush=True)
+
 def main(outer):
     import stage_pin,release_stage
     from history_factory_admission import FactoryAdmission
@@ -264,6 +314,7 @@ def main(outer):
     import prepared_owner_history as prep
     assert stage_pin.AUTH_SHA is getattr(stage_pin, 'OPG_REVISION_REVIEW_SHA', None) is None
     prove_expired_review_does_not_prevent_other_paper_start(stage_pin.RUNTIME_SHA)
+    prove_expiry_returns_candidate_to_adaptive_data_queue()
     with patch.object(time, 'time_ns', lambda: 1795773600000000000):
         release_stage.check()
     o=DockerObserver(ROOT/'docker-observer.sqlite',B)
