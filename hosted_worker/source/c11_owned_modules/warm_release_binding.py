@@ -58,6 +58,7 @@ class WarmReleaseBinding:
         self.data_typed_proof=None
         self.data_direct_view=None
         self.typed_consumed={}
+        self.typed_rpd_refused={}
 
     def readiness_at(self,candidate,end,now):
         if get_ident()!=self.owner or type(now) is not int or not end<=now<end+QUARTER:
@@ -358,6 +359,12 @@ class WarmReleaseBinding:
         row=sc.typed_warm_terminal(s,now)
         if type(row) not in (TerminalConstituentReceipt,TypedTerminalReceipt):
             return None
+        # This exact authenticated optional receipt already reached its
+        # publisher, but did not carry usable RPD. Leave original queued
+        # input to its owner; do not re-adopt the same typed observation.
+        self.typed_rpd_refused={k:v for k,v in self.typed_rpd_refused.items() if k[1]>=s.end}
+        if self.typed_rpd_refused.get((s.pair,s.end,s.generation))==row.source_proof:
+            return None
         prefix=self.prefix[s]
         if type(prefix) is not tuple:
             prefix=fill_previous_five(prefix,s.end,row.raw,row.received_ms)
@@ -531,9 +538,17 @@ class WarmReleaseBinding:
             def write():
                 store.owner_atomic_phases=()
                 try:
+                    from native_minute_custody import ArchivedMinuteInput,load_renewed_source
+                    archived=type(row) is ArchivedMinuteInput
+                    typed=row is getattr(self,'data_typed_proof',None) and self.data_scope is s
+                    archive_verified=(archived and self.data_scope is s
+                                      and row==load_renewed_source(store,s,sc.wall(),lambda:self._current(s)))
+                    if archived and not archive_verified:
+                        raise Refused('C11_WARM_SELECTION_SOURCE')
                     self._retained_minutes=store.record_owner_primary_batch(
                         s.symbol,batches,lambda:self._current(s),scope=s,wall=sc.wall,preserve_warm_prefix=True,
-                        warm_receipt=row if hasattr(row,'ticket') else None)
+                        warm_receipt=row if typed or archive_verified or hasattr(row,'ticket') else None,
+                        warm_archive_verified=archive_verified)
                     return True
                 finally:
                     for phase in store.owner_atomic_phases:
@@ -607,13 +622,20 @@ class WarmReleaseBinding:
                 authority=lambda:self._current(s),selected_fives=selection[1][1]),(store.db,))
         else:
             st=optional_observation(lambda:store.rpd_progress(s.symbol,s.end,sc.wall()),(store.db,))
-        if st is None or isinstance(st,str):return 'HOLD_NATIVE_RPD_LINEAGE',None
+        def no_rpd_input():
+            # This never records a strategy verdict and cannot be reached
+            # after callback ownership was acquired.
+            if receipt is self.data_typed_proof and self._current(s):
+                self.typed_rpd_refused[(s.pair,s.end,s.generation)]=receipt.source_proof
+                callback.typed_rpd_pending=(s.pair,s.end)
+            return 'HOLD_NATIVE_RPD_LINEAGE',None
+        if st is None or isinstance(st,str):return no_rpd_input()
         origin=store.segment(s.symbol)
         if origin is None or (st.symbol,st.next_open,st.origin)!=(s.symbol,s.end,origin.open_ms):
-            return 'HOLD_NATIVE_RPD_LINEAGE',None
+            return no_rpd_input()
         packed=st.pack()
         closed=st.closed()
-        if closed.known is not True:return 'HOLD_NATIVE_RPD_LINEAGE',None
+        if closed.known is not True:return no_rpd_input()
         material=receipt.material if direct else (store.recent_primary(s.symbol,s.end,sc.wall(),scoped_quarters=quarters,
                    scoped_minutes=selection[0][1]) if selection is not None
                   else store.recent_primary(s.symbol,s.end,sc.wall()))

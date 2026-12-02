@@ -64,6 +64,8 @@ class Lane:
         return self.wire.offer(self,job)
     def tick(self):
         self.wire.pump()
+        return self.take_ready()
+    def take_ready(self):
         x,self.result=self.result,None
         return x
     def close(self):

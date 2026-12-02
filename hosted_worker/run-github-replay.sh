@@ -414,7 +414,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_warm_commit_refusal.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
@@ -475,6 +475,22 @@ if Path("/nov01-input-tools").is_dir():
     sys.path.append("/nov01-input-tools")
 runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
             cat "$provenance_log"
+            if [ "$test_name" = test_warm_typed_conflict.py ] || [ "$test_name" = test_protected_native_minute_custody.py ]; then
+                failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 native terminal observation custody' \
+                    '- Step: packaged original warm owner commit and immutable candle selection.' \
+                    '- Case: genuine typed or same-close archived terminal receipt differs from the earlier immutable candles.' \
+                    '- Expected: authenticate the exact complete terminal input, retain both observations, and read the scoped frame without overwriting raw candles.' \
+                    "- Actual / first confirmed reason: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_typed_rpd_hold_unspent.py ]; then
+                failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 typed terminal RPD pre-decision hold' \
+                    '- Step: warm data owner, provisional analyzer revisit, original native publication.' \
+                    '- Case: first authenticated minute observation is visible but RPD is not yet ready; exact original receipt arrives later.' \
+                    '- Expected: no callback without RPD, original same-boundary witness retained, identical typed observation not replayed, later authenticated original observation judged once.' \
+                    "- Actual / first confirmed reason: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
@@ -574,6 +590,22 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: do not request an already confirmed minute; only scope-matching charged fragments compose; strategy callback once.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_incumbent_entry_evidence.py ]; then
+                failure="$(grep -Eo 'C11_INCUMBENT_FIRST_CAUSE_NOT_REPORTED|C11_INVARIANT_DIAGNOSTIC_MUST_NOT_SEND_ORDER' "$provenance_log" | head -1)"
+                printf '%s\n' '### C11 original incumbent order facts' \
+                    '- Step: installed mature holding evidence and first entry sizing input.' \
+                    '- Case: positive primary reaches sizing with unsettled historical stop, wrong custody, late historical data or genuine current incumbent.' \
+                    '- Expected: precise unavailable original evidence without a retro order; complete incumbent still passes.' \
+                    "- Actual / first confirmed reason: ${failure:-inspect isolated packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_incumbent_original_atr_projection.py ]; then
+                failure="$(grep -Eo 'C11_ATR_[A-Z_]{3,70}' "$provenance_log" | tail -1)"
+                printf '%s\n' '### C11 original-clock mature position ATR/ER' \
+                    '- Step: installed feature recurrence using a prior immutable quarter anchor.' \
+                    '- Case: original quarter arrived late but all original closed minute inputs were timely, plus missing/late and wrong-anchor controls.' \
+                    '- Expected: recover exact read-only feature based on actual receipt times; no historical order or canonical write.' \
+                    "- Actual / first confirmed reason: ${failure:-inspect packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_direct_terminal_strategy_input.py ]; then
                 failure="$(grep -E '^(AssertionError|ValueError):' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 direct terminal and authentic minutes' \
@@ -581,6 +613,13 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Case: terminal 15m and 1m differ; ten true closing minutes and independent RPD are available.' \
                     '- Expected: exact strategy callback once, no duplicate wire; missing one genuine minute gives input-incomplete.' \
                     "- Actual / first confirmed reason: ${failure:-inspect isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+            if [ "$test_name" = test_primary_parallel_receipt.py ]; then
+                printf '%s\n' '### C11 accepted market receipt drained after transport expiry' \
+                    '- Step: packaged shared forwarder → owner drain → causal SQLite readback.' \
+                    '- Case: grant E+56.532s, HTTP 200 E+56.620s, accepted E+56.912s, owner commit E+61.671s.' \
+                    '- Expected: all 15 authenticated closed minutes persist without a duplicate request or a trade permission.' \
+                    "- Actual / first confirmed reason: $(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_async_exact_quarter.py ]; then
                 failure="$(grep -E '^(AssertionError|owner_child_protocol.PeerHold):' "$provenance_log" | tail -n 1)"

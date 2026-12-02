@@ -221,8 +221,18 @@ def run(control, *, verify_adoption=False, warm_finished=False, remove_renewed=F
             print('Expected: current scope authorizes durable data without physical-wire ownership',flush=True)
             print('Actual: empty fresh covers; no prepared native input or canonical rows',flush=True)
             raise AssertionError('C11_CUSTODY_RENEWED_SCOPE_HAS_NO_DATA_ONLY_INGRESS')
+        if warm_finished:
+            # The old close has its own durable direct five-minute print.
+            # Renewed archived minutes are authentic but project a different
+            # verified close. Keep both and still reach original publication.
+            prior_last=ClosedBar(END-FIVE,observed,100.,101.,99.,100.2,50.,5000.)
+            store.record(SYMBOL,FIVE,(prior_last,))
         quarters=owner.warm.frame(scope)
-        assert quarters
+        assert quarters, 'C11_RENEWED_ARCHIVED_MINUTE_CONFLICT_BLOCKED_NATIVE_FRAME'
+        if warm_finished:
+            assert store.range(SYMBOL,FIVE,END-FIVE,END,now[0])==(prior_last,)
+            selected=store.warm_minute_selection(SYMBOL,END,g+1,archived.source_proof,now[0])
+            assert selected is not None and selected[1][1][-1].close==100.
         assert tuple(b.open_ms for b in store.range(SYMBOL,MINUTE,END-QUARTER,END,now[0]))==tuple(range(END-QUARTER,END,MINUTE))
         assert not owner.covers and not owner.tickets and not owner.warm.claimed
         print('C11_CUSTODY_FRESH_SCOPE_PERSISTED_EXACT_CANONICAL_BARS_WITHOUT_WIRE',flush=True)

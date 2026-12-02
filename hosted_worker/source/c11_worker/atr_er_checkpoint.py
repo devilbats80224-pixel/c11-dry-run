@@ -181,6 +181,13 @@ class AtrErCheckpoint:
         if not proven<=observed<=as_of:
             return None
         rows=self.store.range(symbol,width,start,end,as_of)
+        if not rows and width==QUARTER:
+            # A wider response can arrive after the original decision even
+            # though its exact native closed minute basis was already known.
+            # Reuse only the original-clock verified minutes and anchor;
+            # no fetch, timestamp rewrite or canonical feature promotion.
+            from closed_minute_basis import project_closed_minutes
+            rows=project_closed_minutes(self.store,symbol,width,start,end,as_of)
         if not rows:
             return None
         for row in rows:
