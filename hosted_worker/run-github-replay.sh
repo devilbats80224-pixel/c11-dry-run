@@ -487,8 +487,8 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 typed terminal RPD pre-decision hold' \
                     '- Step: warm data owner, provisional analyzer revisit, original native publication.' \
-                    '- Case: first authenticated minute observation is visible but RPD is not yet ready; exact original receipt arrives later.' \
-                    '- Expected: no callback without RPD, original same-boundary witness retained, identical typed observation not replayed, later authenticated original observation judged once.' \
+                    '- Case: authenticated minutes are visible before RPD; history catches up with and without another original receipt.' \
+                    '- Expected: no callback without RPD, unchanged proof not replayed; as actual RPD becomes ready, retained or original observation reaches strategy exactly once without requiring additional wire.' \
                     "- Actual / first confirmed reason: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_prepared_cold_checkpoint.py ]; then
