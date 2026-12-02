@@ -77,6 +77,12 @@ class Holding:
 
 
 @dataclass(frozen=True)
+class FreshTrailTouch:
+    close_ms: int
+    received_ms: int
+
+
+@dataclass(frozen=True)
 class CausalExitBasis:
     trade_id: int
     pair: str
@@ -85,6 +91,7 @@ class CausalExitBasis:
     state: Holding
     previous_close: float | None
     prior_highs: tuple
+    fresh_trail_touch: FreshTrailTouch | None = None
 
 
 def contour_context(store, symbol, active, now):
@@ -392,6 +399,17 @@ class NativeHoldingEvidence:
                 next_state=self._step(bot,trade,symbol,state,row,meta['tick'],buffer,supp is not None,now)
                 if next_state is None:
                     break
+                # A touch in the just-closed bar can first be proven after
+                # close. Carry only that authenticated observation into its
+                # current decision minute; price comes from native execution.
+                # Historical unsettled state remains audit-only, never a sell.
+                current=wall_ms()
+                if (next_state.blocked=='UNSETTLED_'+ATR_TOUCH
+                        and row.open_ms+MINUTE==active
+                        and active<=row.received_ms<=current<active+MINUTE
+                        and bot.config.get('dry_run') is True and bot.native_paper_exchange()):
+                    return CausalExitBasis(trade.id,trade.pair,entered,active,state,None,(),
+                                           FreshTrailTouch(active,row.received_ms))
                 state=next_state
                 if state.blocked:
                     break
