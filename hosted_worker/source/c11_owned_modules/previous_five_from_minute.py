@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from causal_bars import ClosedBar,FIVE,QUARTER,MINUTE
 from minute_rollup import roll
-from dynamic_minute_span import select_minute_span
+from dynamic_minute_span import select_minute_span,valid_minute_span
 from warm_store_prefix import warm_prefix
 
 @dataclass(frozen=True)
@@ -31,7 +31,17 @@ def local_previous_five_plan(store,symbol,start,end,as_of):
 def fill_previous_five(plan,end,raw,received):
     if type(plan) is not PreviousFivePlan or plan.end!=end:return None
     span=select_minute_span(end,plan.items)
-    if span is None or len(raw)!=span or tuple(r[0] for r in raw)!=tuple(range(end-span*MINUTE,end,MINUTE)):return None
+    if span is None or type(raw) is not tuple or not valid_minute_span(len(raw)) or len(raw)<span:
+        return None
+    # A wider authenticated receipt might already have arrived before the
+    # decoder recomputed the smaller need. Reuse it, including every actual
+    # row, only when the provider's entire exact close-grid can be verified.
+    try:
+        if any((r[0],r[6])!=(t,t+MINUTE-1)
+               for t,r in zip(range(end-len(raw)*MINUTE,end,MINUTE),raw,strict=True)):
+            return None
+    except (IndexError,TypeError,ValueError):
+        return None
     five=[]
     try:
         for at,known in plan.items:

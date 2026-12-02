@@ -73,6 +73,7 @@ from warm_release_binding import WarmReleaseBinding
 from coordinator import Scope
 from dynamic_minute_span import select_minute_span
 from causal_bars import FIVE
+from native_minute_clock import admitted_closed_clock
 
 archive=db.range(sym,Q,E-260*Q,E-Q,clock)
 scope=Scope(pair,sym,7,E,E+50_000)
@@ -94,6 +95,14 @@ for previous_gaps,expected in (((),15),((E-20*M,),20),((E-25*M,),25),
     baseline=project(E,raw(max(30,expected)),clock,clock,want,archive)
     assert baseline is not None
     recovered=fill_previous_five(binding.prefix[scope],E,raw(expected),clock) if previous_gaps else ((),archive)
+    if previous_gaps:
+        old_receipt=raw(max(30,expected))
+        assert fill_previous_five(binding.prefix[scope],E,old_receipt,clock)==(want,archive), (
+            'C11_TIMELY_WIDER_RECEIPT_WAS_NOT_REUSED', expected, len(old_receipt))
+        assert fill_previous_five(binding.prefix[scope],E,old_receipt[:2]+old_receipt[3:],clock) is None
+    assert admitted_closed_clock(E,scope.expires,E+10,clock,clock,raw(expected))
+    assert not admitted_closed_clock(E,scope.expires,E+10,clock,clock-1,raw(expected))
+    assert not admitted_closed_clock(E,scope.expires,E+10,clock,scope.expires,raw(expected))
     assert recovered==(want,archive), ('C11_MINIMAL_WARM_SPAN_CANNOT_RECOVER_IDENTICAL_PREVIOUS_FIVE',expected)
     actual=project(E,raw(expected),clock,clock,*recovered)
     assert actual is not None and actual[1:]==baseline[1:]

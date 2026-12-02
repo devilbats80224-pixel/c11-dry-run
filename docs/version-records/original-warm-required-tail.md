@@ -1,27 +1,24 @@
-# Original warm required contiguous minute tail prototype
+# C11 原生進場暖機：按實際缺口縮短連續尾段
 
-Base: #169 at `1f50be25a408445f49576cbef6f2fae523d5c359`. This independent
-prototype is not merged into #169 and does not authorize deployment.
+## 基於哪一版
+c0e8e6ee198c176a955655cd7aaecbcd4f83c553
 
-The entry warm route's inherited `DEFAULT=30` came from transport sizing
-commit f5512949, not the native entry signal. The original projected terminal
-quarter consumes fifteen true minutes when no previous five-minute interval
-is missing. Its final strategy material uses the last ten minutes. An earlier
-missing 5m interval moves the start of the authenticated contiguous native
-receipt to that interval only. The exit contour's genuine preceding
-30-minute horizon and its leading-minute recovery are untouched.
+以整合草稿 #169 的確切提交為基底，另開獨立草稿。
 
-Regression RED: a ready prefix requested 30 rather than the 15 needed
-(`C11_INHERITED_WARM_FETCH_EXCEEDS_ORIGINAL_REQUIRED_SPAN`). GREEN: the
-cases request 15/20/25/55/170 under different missing prefix intervals and
-match the old original strategy inputs and computed 5m/15m bars. Existing
-optional sparse ranges, short reply retention and no extra reciprocal wire
-tests still apply. No strategy size, amount, price, or decision changes.
+## 改了什麼
+移除進場暖機尾段慣例的固定 30 筆下限。先保留合成最後一根 15m 所需的真實 1m，
+再依缺少的較早 5m 輸入推導原生連續收據的起點。已按當前收盤合法取得的較寬收據可直接沿用；
+仍檢查完整時間格，不接受缺列、未收盤或過期收據。原本給持倉出場用的 30 分鐘真實觀察區間不變。
 
-Unresolved acceptance: a single original native transport receipt is still
-contiguous from its oldest necessary timestamp to the close. Complete sparse
-recovery would require authenticated disjoint receipt composition and durable
-per-row source attribution, beyond reducing the inherited floor. Existing
-unattached/forensic triad transport and the no-RPD observation shortcut are
-untouched. Full installed managed-position exit/entry and latest exact
-GitHub verification have not yet run for this diagnostic branch.
+## 解決了什麼
+原先最少需要 15、20 或 25 筆時仍會要求 30 筆。修正後依案例推導 15、20、25、55、170 筆，
+輸入到原策略的最後十根 1m 及合成的 5m、15m 都與先前結果相同。若先前已收到合法較寬收據，
+不會只因重新算出的範圍更小就拒絕並重取。
+
+## 尚未解決或未驗證
+原生單張票據仍是連續範圍。當最早的缺口較遠，範圍內可能包含已知資料；不宣稱這條路完全消除重複傳輸。
+獨立的稀疏補數路徑、其他進場分支及實際持倉端到端仍需最新 GitHub Actions 驗證，沒有部署與切版。
+
+## 保留項目與驗證
+不變更持倉出場策略、候選範圍、交易所限流處置或本機額度。新增既有封裝回歸案例驗證稀疏短回覆只補剩餘、
+有效較寬收據可重用、錯誤時間格及過期收據拒絕，以及原策略輸入同一。獨立的一次原生請求回歸仍通過。
