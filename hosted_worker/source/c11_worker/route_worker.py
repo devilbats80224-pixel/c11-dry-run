@@ -13,7 +13,7 @@ from archived_routes import (
     contour_exit, firstproof_clock, queued_exit, replay_mature, sweep_offer,
 )
 from causal_bars import MINUTE
-from causal_exit_basis import CausalExitBasis, live_choice
+from causal_exit_basis import ATR_TOUCH, CausalExitBasis, FreshTrailTouch, live_choice
 from native_protection import BOOK_AGE_MS, next_open, wall_ms
 
 
@@ -172,10 +172,26 @@ class ArchivedRoutes:
 
     def causal_order(self,bot,trade,entered,active,basis):
         if ((basis.trade_id,basis.pair,basis.entry_ms,basis.active)!=(trade.id,trade.pair,entered,active)
-                or basis.state.old.last_E!=active or basis.state.blocked
-                or wall_ms()>=active+MINUTE):
+                or basis.state.blocked or not active<=wall_ms()<active+MINUTE):
             return None
         state=basis.state
+        touch=basis.fresh_trail_touch
+        if touch is not None:
+            if (type(touch) is not FreshTrailTouch or touch.close_ms!=active
+                    or not active<=touch.received_ms<=wall_ms()
+                    or state.old.last_E!=active-MINUTE
+                    or not state.atr.guard.loss.author_armed
+                    or state.atr.published<=state.old.hard_stop
+                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
+                    or not math.isfinite(trade.amount) or trade.amount<=0):
+                return None
+            rate=bot.exchange.get_rate(trade.pair,side='exit',is_short=False,refresh=True)
+            if (type(rate) not in (int,float) or not math.isfinite(rate) or rate<=0
+                    or wall_ms()>=active+MINUTE):
+                return None
+            return ExitOrder(ATR_TOUCH,rate,trade.amount,active+MINUTE,active,native_rate_bound=True)
+        if state.old.last_E!=active:
+            return None
         if not (state.queue() or state.floor()>state.old.hard_stop or state.mature.line):
             return None
         symbol=bot.exchange.markets[trade.pair]['id']
