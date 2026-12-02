@@ -1,6 +1,7 @@
 # C11 sparse current original terminal
 
 ## 基於哪一版
+9eaf8e1ed600533f099a15ad55bdc8cad1c8a40e
 - #171 `9eaf8e1ed600533f099a15ad55bdc8cad1c8a40e` (`fix/c11-original-tail-required-evidence`).
 
 ## 改了什麼
