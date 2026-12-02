@@ -368,7 +368,7 @@ class MinuteAdmissionLoop:
                 if j.bootstrap:
                     commit_bootstrap(o.store,j,rows,sent,received,due,
                                      prior_is_unusable=lambda:self._eligible_bootstrap_prior(f) is not None)
-                elif j.exact_fragment:
+                elif j.exact_fragment or len(rows)<j.n:
                     commit_fragment(o.store,j,rows,sent,received,due)
                 else:
                     commit(o.store,j.symbol,j.origin,j.start,j.stop,rows,sent,received,due)
