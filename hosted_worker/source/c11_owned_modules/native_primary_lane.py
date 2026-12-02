@@ -214,6 +214,12 @@ class NativePrimaryLane:
                      (terminal_fragment(j) and self._deferred_terminal_current(s,self.owner.run.wall())
                       and self.scope_current(f,s,self.owner.run.wall()))))
 
+    def drain_buffered(self):
+        # Another book can already have pumped our exact receipt this cycle.
+        # Do not add a wire or touch protection timing to observe it.
+        if self.phase():
+            self.pending.drain(self.complete,ready_only=True)
+
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
         self.pending.drain(self.complete)

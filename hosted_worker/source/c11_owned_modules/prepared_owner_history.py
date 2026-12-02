@@ -268,6 +268,7 @@ class BoundOwnerHistory:
                     self.primary_admission.tick_sweep_history(
                         facts,self.minute_headroom,
                         occupied_ranges=self.minute_admission.pending.inflight_ranges)
+                    self.primary_admission.drain_buffered()
             except OperationalError as exc:
                 code=getattr(exc,'sqlite_errorcode',None)
                 if not(type(code) is int and (code&255) in (SQLITE_BUSY,SQLITE_LOCKED)):

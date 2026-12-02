@@ -8,7 +8,7 @@ sys.path[:0]=[str(root/"c11_owned_modules"),str(root/"c11_worker")]
 end=3_600_000
 
 
-def already_granted_primary_survives_same_scope_original_wire(*, historical=False, fault=None, delayed_owner=False):
+def already_granted_primary_survives_same_scope_original_wire(*, historical=False, fault=None, delayed_owner=False, drain_buffer=False):
     sys.path[:0] = [str(root.parent.parent / "native_ccxt_projection"), str(root / "c11_worker" / "ports")]
 
     from causal_bars import CausalBars,ClosedBar
@@ -18,11 +18,12 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
 
     sym='SYNTHUSDT'
     fact=SimpleNamespace(symbol=sym,generation=1,boundary=end)
+    assert not (delayed_owner and drain_buffer)
     scope=SimpleNamespace(symbol=sym,pair='SYNTH/USDT:USDT',generation=1,end=end,expires=end+40_000)
     held=SimpleNamespace(current=True)
-    if delayed_owner:
+    if delayed_owner or drain_buffer:
         scope.expires=end+60_000
-    now=[end+56_912 if delayed_owner else end+11_000]
+    now=[end+56_912 if delayed_owner or drain_buffer else end+11_000]
     inflight={}
     store=CausalBars(":memory:")
     owner=SimpleNamespace(
@@ -38,20 +39,20 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
     stop=end-900_000 if historical else end
     job=PrimaryMinuteJob(sym,1,end,scope.expires,stop-900_000,stop,'a'*32)
     assert native.authority(job,witness)
-    if not historical and not delayed_owner:
+    if not historical and not delayed_owner and not drain_buffer:
         inflight['original']=(SimpleNamespace(symbol=sym,end=end),None,None)
-    if not delayed_owner:
+    if not delayed_owner and not drain_buffer:
         owner.run.plan.last[(scope.generation,scope.end,scope.pair)]=end+8_500
     # Synthetic offsets match the observed ordering: grant ~+8 s,
     # HTTP 200 ~+8.1 s, owner reads ~+11 s before rank renewal.
-    if not delayed_owner:
+    if not delayed_owner and not drain_buffer:
         assert not native.authority(job,witness), 'NO_NEW_OVERLAPPING_GO'
     rows=[[t,'100','104','99','101','10',t+60_000-1,'1000',5,'4','400','0']
           for t in range(job.start,job.stop,60_000)]
     conflict=job.start+120_000
     if fault=='mixed_terminal':
         store.record(sym,60_000,(ClosedBar(conflict,end+3000,100.,104.,99.,102.,10.,1000.),))
-    if delayed_owner:
+    if delayed_owner or drain_buffer:
         data=(end+56_532,end+56_620,rows)
     else:
         data=(end+8_000,end+8_100,rows)
@@ -72,6 +73,25 @@ def already_granted_primary_survives_same_scope_original_wire(*, historical=Fals
         now[0]=end+61_671
         if fault=='withdrawn_before_drain':held.current=False
         if fault=='next_close':now[0]=end+900_000
+    if drain_buffer:
+        assert lane.result is not None and lane.result[1] is not None
+        poll_ms=[]
+        def next_poll():
+            poll_ms.append(now[0])
+            now[0]=end+61_671
+        wire.pump=next_poll
+        # In the old owner phase there was no delivery here: after another
+        # lane received bytes this job waited until the next normal poll.
+        finish_ready=getattr(native,'drain_buffered',None)
+        if finish_ready is not None:
+            finish_ready()
+        else:
+            native.pending.drain(native.complete)
+        quarter=store.range(sym,900_000,job.start,job.stop,end+59_999)
+        assert len(quarter)==1, ('C11_ACCEPTED_TERMINAL_WAITED_ANOTHER_OWNER_POLL',1,len(quarter),len(poll_ms))
+        assert not poll_ms and not native.pending.pending and not wire.waiting
+        assert len(store.range(sym,60_000,job.start,job.stop,end+59_999))==15
+        return
     native.pending.drain(native.complete)
     landed=store.range(sym,60_000,job.start,job.stop,owner.run.wall())
     expected=15 if fault in (None,'mixed_terminal') else 0
@@ -107,4 +127,5 @@ for bad in (None,'source','interval','unmetered','ticket'):
     already_granted_primary_survives_same_scope_original_wire(historical=True,fault=bad)
 for delayed in (None,'withdrawn_before_drain','next_close','mixed_terminal'):
     already_granted_primary_survives_same_scope_original_wire(delayed_owner=True,fault=delayed)
+already_granted_primary_survives_same_scope_original_wire(drain_buffer=True)
 print('C11_GRANTED_TERMINAL_DATA_SHARES_ORIGINAL_WIRE_PASS')
