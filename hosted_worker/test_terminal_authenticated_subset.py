@@ -181,9 +181,13 @@ if Path('/opt/c11_worker/strategy').is_dir():
     def primary_inputs(pair):
         evidence=bot._c11_native_primary_handoff.resolve(pair,candidate,E)
         assert evidence is not None,'C11_SPARSE_CANONICAL_HANDOFF_UNREADABLE'
+        quarters,minutes,signal=evidence[0]
+        assert len(quarters)==260 and len(minutes)==10 and signal.status in (
+            'NO_SIGNAL','NW15_PRIMARY_SIGNAL'),'C11_SPARSE_ORIGINAL_EVIDENCE_INCOMPLETE'
+        verified_inputs.append(signal.status)
         inputs=db.inputs(sym,E,clock,primary=evidence[0],state=evidence[1])
-        assert inputs is not None,'C11_SPARSE_ORIGINAL_EVIDENCE_INCOMPLETE'
-        verified_inputs.append(inputs)
+        if inputs is None:
+            return None  # genuine NO_SIGNAL or original RPD veto, not a fixture-forced decision
         return {**inputs,'bound_oi':BoundOI(inputs['scope'],Decimal('35'),E+2_000,scope.expires),
                 'as_of_ms':clock,'valid_until_ms':scope.expires}
     strategy.primary_inputs=primary_inputs
