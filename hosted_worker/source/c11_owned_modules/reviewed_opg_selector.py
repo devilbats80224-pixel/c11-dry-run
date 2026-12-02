@@ -55,7 +55,11 @@ def installed_review(pin,runtime,now):
        and envelope['runtime_sha']==runtime and type(envelope['owner_event']) is str
        and EVENT.fullmatch(envelope['owner_event'])
        and all(type(envelope[k]) is int for k in ('owner_at_ms','reviewed_available_ms','use_until_ms'))
-       and envelope['owner_at_ms']<=envelope['reviewed_available_ms']<=now<envelope['use_until_ms'],
+       # An authentic but retired record is needed to keep the exceptional
+       # route bound on restart. Loading is not authority: _prepare and the
+       # settled recovery both enforce the original exclusive use_until_ms.
+       and envelope['owner_at_ms']<=envelope['reviewed_available_ms']<=now
+       and envelope['reviewed_available_ms']<envelope['use_until_ms'],
        'OPG_REVISION_REVIEW_INVALID')
     prior_pin=envelope['prior_sha']
     raw=read_pinned(DIR/'prior.json',prior_pin,131072)

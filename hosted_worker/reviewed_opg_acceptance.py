@@ -100,6 +100,62 @@ base_packet=read_fixture('base.json')
 base_pin=PINS['base.json']
 base=parse_prior(base_packet,base_pin,independent_readback=lambda b,h:b is base_packet and h==base_pin)
 body=json.loads(base_packet)
+
+def prove_expired_review_does_not_prevent_other_paper_start(runtime):
+    # Pin a synthetic authorization envelope around the repository's independently
+    # pinned public prior, with a deterministic deadline. No real owner or ledger.
+    import reviewed_opg_selector as opg
+    from opg_settled_recovery import SettledOpgRecovery
+    completed=base.observed+1
+    available=completed+1
+    expiry=available+QUARTER
+    side=enc(dict(schema='C11_OPG_INDEPENDENT_CORRECTED_CARRIER_V1',prior_sha=base_pin,
+        completed_ms=completed,state_sha=digest(enc(body['derived_state'])),scope='OPGUSDT'))
+    review=enc(dict(schema='C11_OPG_1245_HISTORY_ONLY_V1',owner_event='Sentinel_'+'1'*32,
+        owner_at_ms=base.observed,runtime_sha=runtime,prior_sha=base_pin,
+        independent_reproduction_sha=digest(side),reviewed_available_ms=available,use_until_ms=expiry))
+    files={'review.json':review,'prior.json':base_packet,'reproduction.json':side}
+    def asset(path,pin,limit):
+        data=files[path.name]
+        if not (0<len(data)<=limit and digest(data)==pin):
+            raise Refused('OPG_REVISION_PIN_MISMATCH')
+        return data
+    with patch.object(opg,'read_pinned',asset):
+        valid=installed_review(digest(review),runtime,expiry-1)
+        assert valid.prior.pin==base_pin
+        try:
+            retired=installed_review(digest(review),runtime,expiry)
+        except Refused as exc:
+            raise AssertionError('C11_EXPIRED_OPG_REVIEW_ABORTS_PAPER_STARTUP') from exc
+        assert retired.prior.pin==valid.prior.pin and retired.manifest==valid.manifest
+        assert installed_review(digest(review),runtime,expiry+1).manifest['use_until_ms']==expiry
+        assert installed_review(None,runtime,expiry) is None
+        for bad_pin,bad_runtime,bad_time in ((digest(review),'f'*64,expiry),
+                (digest(review),runtime,available-1),('0'*64,runtime,expiry)):
+            try:
+                installed_review(bad_pin,bad_runtime,bad_time)
+            except Refused:
+                pass
+            else:
+                raise AssertionError('C11_INVALID_OPG_REVIEW_WAS_ACCEPTED')
+    # The authenticated expired envelope preserves route identity, not authority.
+    # Neither a present or future candidate nor background fetch gets an exception.
+    wall=lambda: expiry+65_000
+    bot=N(_owned_revisit_no_positions=True,_owned_revisit_reconciled=True)
+    adapter=object()
+    selector=retired.bind(bot,N(current=lambda *_:True),None,adapter,wall,lambda *_:True)
+    scope=N(pair=PAIR,symbol='OPGUSDT',end=expiry,expires=expiry+90_000,
+        origin=base.origin,generation=7,boundary=expiry,expires_ns=0)
+    assert selector.claims(scope) and not selector.claims(N(pair=UNKNOWN_PAIR,symbol='ONUSDT'))
+    try:
+        selector(scope,(),adapter)
+    except Refused as exc:
+        assert str(exc)=='OPG_REVISION_ORIGINAL_AUTHORITY'
+    else:
+        raise AssertionError('C11_EXPIRED_OPG_REVIEW_GRANTED_STRATEGY_AUTHORITY')
+    assert SettledOpgRecovery(selector,wall).offer(scope,FIVE,lambda *_:True) is None
+    print('C11_EXPIRED_OPG_REVIEW_STARTUP_NONBLOCKING_NO_REAUTHORIZATION',flush=True)
+
 SEED={'origin_ms':base.origin}
 _raw_current=read_fixture('witness.json')
 ref=json.loads(_raw_current); E=ref['end_ms']
@@ -207,6 +263,7 @@ def main(outer):
     from outer_seed_lock import private_identity,LOCK,LEDGER
     import prepared_owner_history as prep
     assert stage_pin.AUTH_SHA is getattr(stage_pin, 'OPG_REVISION_REVIEW_SHA', None) is None
+    prove_expired_review_does_not_prevent_other_paper_start(stage_pin.RUNTIME_SHA)
     with patch.object(time, 'time_ns', lambda: 1795773600000000000):
         release_stage.check()
     o=DockerObserver(ROOT/'docker-observer.sqlite',B)
