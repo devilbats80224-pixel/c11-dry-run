@@ -16,7 +16,7 @@ from minute_rollup import roll
 from parallel_history_pages import PendingHistoryPages
 from native_cold_minute_page import PAGE
 from primary_only_route import (all_missing_pages,outcome,PrimaryMinuteJob,NW_WARM,
-                                SweepMinuteJob,sweep_missing_minute_ranges)
+                                SweepMinuteJob,sweep_missing_minute_ranges,terminal_fragment)
 
 class NativePrimaryLane:
     def __init__(self,owner,make_forwarder):
@@ -34,6 +34,7 @@ class NativePrimaryLane:
         self._typed_evidence={}
         self._terminal_constituents={}
         self._deferred_native={}
+        self._deferred_terminal_facts={}
 
     def gate(self,reason,fact=None):
         trace=getattr(self.owner,'shared_minute',None)
@@ -87,26 +88,56 @@ class NativePrimaryLane:
                 and (f.symbol,f.generation,f.boundary)==(s.symbol,s.generation,s.end)
                 and self.scope_current(f,s,now))
 
+    def _verified_terminal_minutes(self,s,now):
+        from typed_terminal_receipt import TerminalFragmentReceipt
+        key=(s.symbol,s.generation,s.end)
+        return {r[0] for proof in self._terminal_constituents.get(key,{}).values()
+                if type(proof) is TerminalFragmentReceipt and proof.matches(proof.job,s,now)
+                for r in proof.raw}
+
+    def _deferred_terminal_current(self,s,now):
+        return (now<self._deferred_native.get((s.symbol,s.generation,s.end),0)
+                and not self.original_wire_pending(s))
+
     def resume_deferred_native(self,s):
         key=(s.symbol,s.generation,s.end)
-        if key in self._deferred_native:
-            self.pending.drain(self.complete)
+        if key not in self._deferred_native:return
+        self.pending.drain(self.complete)
+        now=self.owner.run.wall()
+        if not self._deferred_terminal_current(s,now) or not self.phase():return
+        # Retain the actual original roster witness that bounded the wait.
+        fact_ref=self._deferred_terminal_facts.get(key)
+        if fact_ref is None or not self.scope_current(fact_ref,s,now):return
+        verified=self._verified_terminal_minutes(s,now)
+        if not verified:return
+        busy=self.pending.inflight_ranges(s.symbol)
+        witness=SimpleNamespace(symbol=s.symbol,fact=fact_ref,scope=s,
+                                rpd_refill=False,projection_only=True)
+        for a,b in sweep_missing_minute_ranges(s.end-QUARTER,s.end,verified,busy):
+            if not self.phase() or not self._deferred_terminal_current(s,self.owner.run.wall()):return
+            job=PrimaryMinuteJob(s.symbol,s.generation,s.end,s.expires,a,b,token_hex(16),True)
+            if not terminal_fragment(job):return
+            self.audit(job,'PAGE_PLANNED')
+            self.pending.offer(job,witness)
 
     def defer_native_for_headers(self,s,*,original_until):
-        # Native caller already proved this exact strategy frame and that
-        # only the last quarter is additionally needed. Some (or all) of it
-        # may be on the shared child, but reservations do not count.
+        # No speculative reservations count. Once an actual physical grant
+        # creates a bounded wait, authenticated short replies may retry only
+        # their exact remainder within that original bound.
         now=self.owner.run.wall()
         if (get_ident()!=self.thread or not self.phase() or now>=original_until
                 or self.original_wire_pending(s)):
             return False
         key=(s.symbol,s.generation,s.end)
-        from typed_terminal_receipt import TerminalFragmentReceipt
         want=set(range(s.end-QUARTER,s.end,MINUTE))
-        confirmed={r[0] for proof in self._terminal_constituents.get(key,{}).values()
-                   if type(proof) is TerminalFragmentReceipt and proof.matches(proof.job,s,now)
-                   for r in proof.raw}
+        verified=self._verified_terminal_minutes(s,now)
+        remaining=want-verified
+        if not remaining:return False
+        if self._deferred_terminal_current(s,now):
+            fact=self._deferred_terminal_facts.get(key)
+            return fact is not None and self.scope_current(fact,s,now)
         times={}
+        fact=None
         for job,witness,lane in self.pending.pending.values():
             if (job.symbol,getattr(job,'generation',None),getattr(job,'end',None))!=key:
                 continue
@@ -118,16 +149,14 @@ class NativePrimaryLane:
             limit=min(original_until,physical[2])
             if now>=limit:
                 continue
-            for t in range(job.start,job.stop,MINUTE):
-                if t in want:
-                    times[t]=max(times.get(t,0),limit)
-        remaining=want-confirmed
-        if not remaining or not remaining<=times.keys():
-            self._deferred_native.pop(key,None)
-            return False
-        until=min(times[t] for t in remaining)
-        self._deferred_native[key]=min(self._deferred_native.get(key,until),until)
-        return now<self._deferred_native[key]
+            owned=remaining.intersection(range(job.start,job.stop,MINUTE))
+            if owned:
+                fact=witness.fact
+                for t in owned:times[t]=max(times.get(t,0),limit)
+        if fact is None or (not remaining<=times.keys() and not verified):return False
+        self._deferred_native[key]=min(times.values())
+        self._deferred_terminal_facts[key]=fact
+        return True
 
     def _deferred_receipt_current(self,j,witness,grant):
         s=witness.scope
@@ -155,7 +184,9 @@ class NativePrimaryLane:
             return self.sweep_authority(j,witness)
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
-                and self.current(f,s,self.owner.run.wall()))
+                and (self.current(f,s,self.owner.run.wall()) or
+                     (terminal_fragment(j) and self._deferred_terminal_current(s,self.owner.run.wall())
+                      and self.scope_current(f,s,self.owner.run.wall()))))
 
     def tick(self,facts,headroom,*,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
@@ -172,6 +203,7 @@ class NativePrimaryLane:
             self._typed_evidence.clear()
             self._terminal_constituents.clear()
             self._deferred_native.clear()
+            self._deferred_terminal_facts.clear()
             self.marker=end
             self.recorded.clear()
             self.terminal_five.clear()

@@ -26,7 +26,7 @@ owner=N(run=N(wall=lambda:clock,closed=False,queue=N(inflight={},protection_due=
         worker=N(freqtrade=N(config={'dry_run':True})),minute_admission=N(cycle_headroom=lambda:True),
         tap=N(current=lambda f:f is fact),store=store)
 lane=NativePrimaryLane(owner,lambda _:None)
-witness=N(fact=fact,scope=scope,projection_only=False,rpd_refill=False)
+witness=N(symbol=sym,fact=fact,scope=scope,projection_only=False,rpd_refill=False)
 def request_times():
     spans=tuple(lane.exact_primary_pages(sym,E,clock,{start},()))
     return [t for a,b,_ in spans for t in range(a,b,M)]
@@ -75,6 +75,138 @@ assert request_times()==[] and len(meter.sent)==5
 assert not lane.typed_terminal_receipt(scope,scope.expires)
 print('C11_TERMINAL_PHYSICAL_SUBSET_RECALC_ONLY_ACTUAL_REMAINDER')
 
+
+# Ordinary owner planned its 1m ticket after 11 authenticated rows and
+# independent HTTP headers for one other minute. The still missing ranges
+# have no reservation. Preserve original scope; ask only for actual gaps.
+from unittest.mock import patch
+db=CausalBars(':memory:')
+owner.store=db
+lane=NativePrimaryLane(owner,lambda _:None)
+a,b,c,d=(start+2*M,start+3*M,start+7*M,start+11*M)
+new_missing={a,b,c,d}
+for boundary, index in (((start,a),1),((b+M,c),2),((c+M,d),3),((d+M,E),4)):
+    receive(*boundary,str(index)*32)
+assert request_times()==sorted(new_missing)
+assert not lane.typed_terminal_receipt(scope,clock)
+wire.start=lambda:object()  # synthetic child; use genuine parent offer/ready/headers/receipt IPC
+lane.pending.make=wire.lane
+physical=PrimaryMinuteJob(sym,scope.generation,E,scope.expires,c,c+M,'6'*32,True)
+assert lane.pending.offer(physical,witness)
+peer=lane.pending.pending[sym,c,c+M][2]
+def ready_and_headers(socket):
+    global clock
+    wire.inbound(dict(ready=socket.tag,abi=3))
+    grant=wire.waiting[socket.tag][4]
+    assert grant is not None
+    clock=grant+3
+    wire.inbound(dict(wire_started=socket.tag,wire_ms=grant+1,headers_ms=grant+2))
+    assert socket.tag in wire.physical
+ready_and_headers(peer)
+owner.run.plan.last[(scope.generation,E,scope.pair)]='native-ticket-not-registered'
+assert lane.defer_native_for_headers(scope,original_until=E+15_000), 'C11_SPARSE_OWNED_WINDOW_NOT_DEFERRED'
+lane.resume_deferred_native(scope)
+lane.resume_deferred_native(scope)
+assert set(lane.pending.pending)=={(sym,c,c+M),(sym,a,b+M),(sym,d,d+M)}
+assert not lane.typed_terminal_receipt(scope,clock), 'C11_INFLIGHT_MUST_NOT_MINT_PROOF'
+owner.tap.current=lambda _:False
+with patch.object(lane.pending,'offer',side_effect=AssertionError('C11_ROLLED_OWNER_SENT_WIRE')):
+    lane.resume_deferred_native(scope)
+    assert not lane.defer_native_for_headers(scope,original_until=E+15_000)
+owner.tap.current=lambda f:f is fact
+for left,right in ((a,b+M),(d,d+M)):
+    ready_and_headers(lane.pending.pending[sym,left,right][2])
+def resolve(left,right,opens):
+    socket=lane.pending.pending[sym,left,right][2]
+    tag=socket.tag
+    grant=wire.waiting[tag][4]
+    assert tag in wire.physical and grant is not None
+    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in opens]
+    wire.inbound(dict(tag=tag,status=200,used=3,rows=rows,wire_ms=grant+1,received=grant+2))
+    lane.pending.drain(lane.complete)
+resolve(a,b+M,(a,))
+resolve(c,c+M,(c,))
+resolve(d,d+M,(d,))
+assert request_times()==[b]
+assert not lane.typed_terminal_receipt(scope,clock)
+lane.resume_deferred_native(scope)
+lane.resume_deferred_native(scope)
+assert set(lane.pending.pending)=={(sym,b,b+M)}
+ready_and_headers(lane.pending.pending[sym,b,b+M][2])
+resolve(b,b+M,(b,))
+assert not lane.pending.pending
+restored=lane.typed_terminal_receipt(scope,clock)
+assert restored is not None and len(restored.raw)==15
+assert restored.matches_scope(scope,clock)
+assert not restored.matches_scope(Scope(scope.pair,sym,11,E,scope.expires),clock)
+assert not restored.matches_scope(Scope('WRONG/USDT:USDT',sym,10,E,scope.expires),clock)
+assert not restored.matches_scope(scope,scope.expires)
+print('C11_SPARSE_CURRENT_TERMINAL_WINDOW_REUSES_PROOF_AND_PHYSICAL_PARTIAL_WITHOUT_DUPLICATE')
+
+# Hosted container: run canonical handoff and real original C11 strategy
+# decision from the admitted sparse rows. Local source-only checks do not
+# stand in for this assertion because the image owns the Freqtrade ABI.
+if Path('/opt/c11_worker/strategy').is_dir():
+    from decimal import Decimal
+    from pandas import DataFrame,to_datetime
+    sys.path.insert(0,'/opt/c11_worker/strategy')
+    from C11NativePaperCandidate import C11NativePaperCandidate
+    from c11_primary_decision_seam_v1.primary_seam import BoundOI
+    from native_entry_owner import NativeEntryOwner
+    from rpd_checkpoint import RpdState
+    from causal_bars import FIVE as F,SegmentStart
+    from warm_release_binding import WarmReleaseBinding
+    history=E-260*Q
+    db.record(sym,Q,tuple(ClosedBar(t,t+Q,100.,101.,99.,100.+.1*((t//Q)%9-4),150.,15000.)
+                           for t in range(history,start,Q)))
+    seg=SegmentStart(sym,history,history)
+    db.set_segment(seg)
+    checkpoint=RpdState.start(seg)
+    for t in range(history,start,F):
+        checkpoint.advance(ClosedBar(t,t+F,100.,101.,99.,100.,50.,5000.),t+F)
+    with db.db:
+        db.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(sym,checkpoint.pack()))
+    bot=owner.worker.freqtrade
+    bot.native_paper_exchange=lambda:True
+    bot._owned_revisit_reconciled=bot._owned_revisit_protection_completed=True
+    candidate=N(pair=scope.pair,symbol=sym,generation=scope.generation)
+    owner.run.plan.accepted_candidate=lambda _:candidate
+    sc=N(worker=owner.worker,plan=owner.run.plan,adapter=N(ready=N(
+        store=db,authority=lambda s,t:s is scope and t<s.expires,
+        effective_expiry=lambda s,_:s.expires,latency_budget=30)),wall=lambda:clock,
+        marker=(scope.generation,E),covers={},commit_and_decide=N(wants_multilane=lambda _:False,remaining=lambda:500),
+        typed_warm_terminal=lane.typed_terminal_receipt)
+    warm=WarmReleaseBinding(sc)
+    assert warm.eligible(scope,start) and warm.prepare_typed(scope,scope)
+    quarters=warm.frame(scope)
+    assert len(quarters)==260,'C11_SPARSE_CANONICAL_FRAME_NOT_COMMITTED'
+    frame=DataFrame([(b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in quarters],
+                    columns=['date','open','high','low','close','volume'])
+    frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
+    strategy=object.__new__(C11NativePaperCandidate)
+    calls=[]
+    verified_inputs=[]
+    def primary_inputs(pair):
+        evidence=bot._c11_native_primary_handoff.resolve(pair,candidate,E)
+        assert evidence is not None,'C11_SPARSE_CANONICAL_HANDOFF_UNREADABLE'
+        quarters,minutes,signal=evidence[0]
+        assert len(quarters)==260 and len(minutes)==10 and signal.status in (
+            'NO_SIGNAL','NW15_PRIMARY_SIGNAL'),'C11_SPARSE_ORIGINAL_EVIDENCE_INCOMPLETE'
+        verified_inputs.append(signal.status)
+        inputs=db.inputs(sym,E,clock,primary=evidence[0],state=evidence[1])
+        if inputs is None:
+            return None  # genuine NO_SIGNAL or original RPD veto, not a fixture-forced decision
+        return {**inputs,'bound_oi':BoundOI(inputs['scope'],Decimal('35'),E+2_000,scope.expires),
+                'as_of_ms':clock,'valid_until_ms':scope.expires}
+    strategy.primary_inputs=primary_inputs
+    adviser=NativeEntryOwner(trusted_owner_input=lambda p,end,f,callback:warm.publish(scope,f,callback),
+                             record=lambda p,status:calls.append((p,status)))
+    result=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+    again=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+    assert len(verified_inputs)==1 and calls==[(scope.pair,'ORIGINAL_NATIVE_CALLBACK'),
+                (scope.pair,'HOLD_ALREADY_DRAINED')],('C11_SPARSE_ORIGINAL_CALLBACK_NOT_ONCE',calls)
+    assert result['enter_long'].iloc[-1] in (0,1) and again['enter_long'].iloc[-1]==0
+    print('C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT',flush=True)
 
 # The sealed child's route receives a distinct terminal-only mode flag. Its
 # provider contract keeps sparse rows only under the explicitly parsed mode.
