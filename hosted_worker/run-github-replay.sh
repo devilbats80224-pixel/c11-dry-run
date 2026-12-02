@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
@@ -499,6 +499,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: trust only valid evidence; retire expired source without interrupting startup or reauthorizing it.' \
                     "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_archive_fallback_wire_evidence.py ]; then
+                failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 historical archive fallback' \
+                    '- Failed step: packaged historical response routing.' \
+                    '- Case: isolated historical reply with valid wire provenance; fixture label records HTTP/clock/scope/grant and observed fallback call count.' \
+                    '- Expected: authenticated empty 200 or eligible unavailable response can request verified archive; malformed or unsent data and exchange throttling cannot.' \
+                    "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
@@ -953,7 +961,7 @@ reviewed_opg() {
     echo 'C11_REVIEWED_OLD_CORRECTIONS_AND_ORIGINAL_STRATEGY_PASS'
 }
 mixed() {
-    case "$1" in mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) ;; *) exit 64;; esac
+    case "$1" in mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
     if sh "$d/native_history_scheduler/run_jct_worker_review.sh" "$image" "$out/fixture/jct"         "$out/fixture/stopped-paper-only.tgz" "$out/mixed" no "$1" >"$out/mixed.log" 2>&1; then
         if python3 -I -B - "$out/mixed.log" "${1#mixed-}" <<'PY_MIXED'
 import json
@@ -976,6 +984,9 @@ assert e['original_status'] in ('NO_SIGNAL','NW15_PRIMARY_SIGNAL') and e['rpd'] 
 print('C11_FINAL_MIXED_PACKAGED_PASS',e['variant'],e['original_status'],e['rpd'])
 PY_MIXED
         then
+            if [ "$1" = mixed-adaptive-partial ]; then
+                grep -Ex 'C11_ADAPTIVE_AUTONOMOUS_HISTORY_TO_ORIGINAL_DECISION [1-9][0-9]*' "$out/mixed.log" || return 1
+            fi
             if [ "$1" = mixed-retained-blank ]; then
                 grep -Ex 'C11_JCT_TYPED_SOURCE_PRECEDENCE( [0-9]{1,9}){9}' "$out/mixed.log" || return 1
             fi
@@ -1180,7 +1191,7 @@ case "$2" in package-entry)
         cold "$2"
         sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
         ;;
-    warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict) mixed "$2";; *) cold "$2";; esac
+    warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) mixed "$2";; *) cold "$2";; esac
 
 # Cross-symbol-independent NW15 diagnostics, each with all sixteen days.
 # Keep existing gate tests above; normal case failure remains terminal.

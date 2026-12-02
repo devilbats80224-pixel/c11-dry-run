@@ -28,7 +28,7 @@ STARTUP_REGRESSIONS={
     'test_kava_venue_history_alignment.py',
 }
 WORKER_REPLAYS={'warm-missing-analysis','mixed-blank','mixed-unusable','mixed-retained-blank','mixed-advanced','mixed-retained-thin-classifier','mixed-advanced-direct-conflict',
-                'early-roster-return','unseeded-on-demand','archive-source-outage'}
+                'mixed-adaptive-partial','early-roster-return','unseeded-on-demand','archive-source-outage'}
 
 
 def main():

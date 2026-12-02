@@ -1,6 +1,6 @@
 """Atomic same-source closed historical bars; call only from the original owner."""
 from causal_bars import ClosedBar,FIVE,MINUTE,QUARTER
-from capture import sanitize
+from capture import sanitize,sanitize_sweep_subset
 from minute_rollup import MIN,roll
 
 def commit(store,symbol,origin,start,stop,rows,sent,received,authority):
@@ -44,11 +44,11 @@ def commit_fragment(store,job,rows,sent,received,authority):
     """A verified part of known checkpoint history, never a new lineage."""
     from admission_minute_job import MinuteHistoryJob
     from closed_minute_basis import project_closed_minutes
-    if (type(job) is not MinuteHistoryJob or job.exact_fragment is not True or not job.valid(sent)
+    if (type(job) is not MinuteHistoryJob or job.bootstrap or not job.valid(sent)
             or type(received) is not int or not job.stop<=sent<=received<=sent+1200
             or not authority() or store.db.in_transaction):
         raise ValueError('C11_EXACT_CONTINUATION_FRAGMENT_SCOPE')
-    raw=sanitize(rows,'1m',job.stop,job.n,sent,bootstrap=True)
+    raw=sanitize_sweep_subset(rows,job.start,job.stop,sent)
     minutes=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7))) for r in raw)
     db=store.db
     with db:
@@ -76,7 +76,7 @@ def commit_bootstrap(store,job,rows,sent,received,authority,*,prior_is_unusable=
             or type(received) is not int or not job.stop<=sent<=received
             or received-sent>1200 or authority() is not True or store.db.in_transaction):
         raise ValueError('C11_BOOTSTRAP_RAW_MINUTE_SCOPE')
-    raw=sanitize(rows,'1m',job.stop,job.n,sent,bootstrap=True)
+    raw=sanitize_sweep_subset(rows,job.start,job.stop,sent)
     minutes=tuple(ClosedBar(r[0],received,*(float(r[i]) for i in (1,2,3,4,5,7))) for r in raw)
     db=store.db
     with db:

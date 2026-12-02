@@ -111,12 +111,22 @@ def exercise():
 
 async def assert_child_subset_contract():
     from async_native_ccxt import SharedNativeAsync, context
+    from admission_minute_job import MinuteHistoryJob
     from shared_history_child import decode_page
 
     j=SweepMinuteJob(S,G,E,LISTING,LEFT,LEFT,LEFT,RIGHT,'0'*32)
     descriptor=j.child()
     params=decode_page(descriptor)
     assert descriptor.get('sweep_subset') is True
+    for index,flags in enumerate(({}, {'bootstrap':True}, {'exact_fragment':True})):
+        left=E-50*Q if flags.get('bootstrap') else LEFT
+        right=left+Q
+        ordinary=MinuteHistoryJob(S,G,E,LISTING if not flags.get('bootstrap') else E-1000*Q,
+                                  f'{index:032x}',left,right,**flags)
+        if not flags.get('bootstrap'):
+            wire=decode_page(ordinary.child())
+            assert wire==params
+        assert ordinary.child().get('sweep_subset') is True
     assert params==dict(symbol=S,interval='1m',startTime=LEFT,endTime=RIGHT-1,limit=15)
     rows=[candle(LEFT+2*M),candle(RIGHT-M)]
 

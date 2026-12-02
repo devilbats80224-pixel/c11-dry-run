@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).parent / "source"
-sys.path[:0] = [str(root / "c11_owned_modules"), str(root / "c11_worker")]
+sys.path[:0] = [str(root / "c11_owned_modules"), str(root / "c11_worker"), str(root.parents[1] / "native_ccxt_projection")]
 from shared_history_forwarder import SharedHistoryForwarder
 from retained_page_schema import accepted_history_trace
 
@@ -49,14 +49,26 @@ def granted_closed_data_has_separate_receipt_authority():
     lane=SimpleNamespace(authority=lambda _: expired_rank,
         receipt_authority=lambda candidate,granted: candidate is history and granted==end+4500)
     outcomes=[]
-    parent=SimpleNamespace(waiting={'t':(lane,history,None,2.0,end+4500)},
+    grant=object()
+    parent=SimpleNamespace(waiting={'t':(lane,history,grant,2.0,end+4500)},
         wall=lambda:end+5000,audit=lambda *_a,**_k:None,
+        budget=SimpleNamespace(already_sent=lambda token:token is grant),
         finish=lambda *a,**k:outcomes.append((a,k)))
     with patch('shared_history_forwarder.monotonic',return_value=1.5):
         SharedHistoryForwarder.inbound(parent,dict(tag='t',status=200,used=1,
             rows=rows,received=end+4700,wire_ms=end+4600))
     assert outcomes==[(('t',(end+4500,end+4700,rows)),{})], (
         'C11_CLAMPED_RANK_LIFETIME_DISCARDS_ALREADY_GRANTED_CLOSED_DATA',outcomes)
+    with patch('shared_history_forwarder.monotonic',return_value=1.5):
+        subset=[rows[0],rows[4],rows[-1]]
+        SharedHistoryForwarder.inbound(parent,dict(tag='t',status=200,used=1,
+            rows=subset,received=end+4700,wire_ms=end+4600))
+        assert outcomes[-1]==(('t',(end+4500,end+4700,subset)),{}), (
+            'C11_ORDINARY_AUTHENTICATED_PARTIAL_RECEIPT_REJECTED',outcomes[-1])
+        parent.budget.already_sent=lambda _token:False
+        SharedHistoryForwarder.inbound(parent,dict(tag='t',status=200,used=1,
+            rows=subset,received=end+4700,wire_ms=end+4600))
+        assert outcomes[-1]==(('t',None),{'cancel':True})
     # No still-current rank means an ungranted request may not start on wire.
     parent.waiting['t']=(lane,history,None,2.0,None)
     with patch('shared_history_forwarder.monotonic',return_value=1.5):

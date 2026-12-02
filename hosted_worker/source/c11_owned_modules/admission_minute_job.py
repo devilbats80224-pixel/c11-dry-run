@@ -45,7 +45,9 @@ class MinuteHistoryJob:
 
     def child(self):
         page=dict(symbol=self.symbol,start=self.start,stop=self.stop,count=self.n,width=M)
-        return dict(page,bootstrap=True) if (self.bootstrap or self.exact_fragment) else page
+        # This job is always data-only. Accept an authenticated closed subset
+        # without confusing it with a complete foreground terminal receipt.
+        return dict(page,bootstrap=True,sweep_subset=True)
 
 def make_job(fact,verified_cursor,analysis_gaps,now,ticket):
     if not repairable_checkpoint(fact,verified_cursor):
