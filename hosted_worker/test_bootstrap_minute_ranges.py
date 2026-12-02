@@ -27,7 +27,9 @@ def main():
     j=jobs[0]
     assert type(j) is MinuteHistoryJob and j.bootstrap is True and j.valid(NOW)
     assert (j.start,j.stop,j.n)==(hole,hole+M,1)
-    assert j.child()==dict(symbol=fact.symbol,start=hole,stop=hole+M,count=1,width=M,bootstrap=True)
+    assert j.child()==dict(symbol=fact.symbol,start=hole,stop=hole+M,count=1,width=M,
+                           bootstrap=True,sweep_subset=True), (
+        'C11_BOOTSTRAP_SUBSET_WIRE_SCHEMA', j.child())
     peer=tuple(run(other,tuple(x for x in full if x!=second_hole),NOW,(),lambda:next(tickets)))
     assert len(peer)==1 and peer[0].start==second_hole and peer[0].symbol==other.symbol
     assert not tuple(run(fact,full,NOW,(),lambda:next(tickets)))
