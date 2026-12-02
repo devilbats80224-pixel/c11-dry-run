@@ -135,6 +135,67 @@ assert not restored.matches_scope(Scope('WRONG/USDT:USDT',sym,10,E,scope.expires
 assert not restored.matches_scope(scope,scope.expires)
 print('C11_SPARSE_CURRENT_TERMINAL_WINDOW_REUSES_PROOF_AND_PHYSICAL_PARTIAL_WITHOUT_DUPLICATE')
 
+# Hosted container: run canonical handoff and real original C11 strategy
+# decision from the admitted sparse rows. Local source-only checks do not
+# stand in for this assertion because the image owns the Freqtrade ABI.
+if Path('/opt/c11_worker/strategy').is_dir():
+    from decimal import Decimal
+    from pandas import DataFrame,to_datetime
+    sys.path.insert(0,'/opt/c11_worker/strategy')
+    from C11NativePaperCandidate import C11NativePaperCandidate
+    from c11_primary_decision_seam_v1.primary_seam import BoundOI
+    from native_entry_owner import NativeEntryOwner
+    from rpd_checkpoint import RpdState
+    from causal_bars import FIVE as F,SegmentStart
+    from warm_release_binding import WarmReleaseBinding
+    history=E-260*Q
+    db.record(sym,Q,tuple(ClosedBar(t,t+Q,100.,101.,99.,100.+.1*((t//Q)%9-4),150.,15000.)
+                           for t in range(history,start,Q)))
+    seg=SegmentStart(sym,history,history)
+    db.set_segment(seg)
+    checkpoint=RpdState.start(seg)
+    for t in range(history,start,F):
+        checkpoint.advance(ClosedBar(t,t+F,100.,101.,99.,100.,50.,5000.),t+F)
+    with db.db:
+        db.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(sym,checkpoint.pack()))
+    bot=owner.worker.freqtrade
+    bot.native_paper_exchange=lambda:True
+    bot._owned_revisit_reconciled=bot._owned_revisit_protection_completed=True
+    candidate=N(pair=scope.pair,symbol=sym,generation=scope.generation)
+    owner.run.plan.accepted_candidate=lambda _:candidate
+    sc=N(worker=owner.worker,plan=owner.run.plan,adapter=N(ready=N(
+        store=db,authority=lambda s,t:s is scope and t<s.expires,
+        effective_expiry=lambda s,_:s.expires,latency_budget=30)),wall=lambda:clock,
+        marker=(scope.generation,E),covers={},commit_and_decide=N(wants_multilane=lambda _:False,remaining=lambda:500),
+        typed_warm_terminal=lane.typed_terminal_receipt)
+    warm=WarmReleaseBinding(sc)
+    assert warm.eligible(scope,start) and warm.prepare_typed(scope,scope)
+    quarters=warm.frame(scope)
+    assert len(quarters)==260,'C11_SPARSE_CANONICAL_FRAME_NOT_COMMITTED'
+    frame=DataFrame([(b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in quarters],
+                    columns=['date','open','high','low','close','volume'])
+    frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
+    strategy=object.__new__(C11NativePaperCandidate)
+    calls=[]
+    verified_inputs=[]
+    def primary_inputs(pair):
+        evidence=bot._c11_native_primary_handoff.resolve(pair,candidate,E)
+        assert evidence is not None,'C11_SPARSE_CANONICAL_HANDOFF_UNREADABLE'
+        inputs=db.inputs(sym,E,clock,primary=evidence[0],state=evidence[1])
+        assert inputs is not None,'C11_SPARSE_ORIGINAL_EVIDENCE_INCOMPLETE'
+        verified_inputs.append(inputs)
+        return {**inputs,'bound_oi':BoundOI(inputs['scope'],Decimal('35'),E+2_000,scope.expires),
+                'as_of_ms':clock,'valid_until_ms':scope.expires}
+    strategy.primary_inputs=primary_inputs
+    adviser=NativeEntryOwner(trusted_owner_input=lambda p,end,f,callback:warm.publish(scope,f,callback),
+                             record=lambda p,status:calls.append((p,status)))
+    result=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+    again=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+    assert len(verified_inputs)==1 and calls==[(scope.pair,'ORIGINAL_NATIVE_CALLBACK'),
+                (scope.pair,'HOLD_ALREADY_DRAINED')],('C11_SPARSE_ORIGINAL_CALLBACK_NOT_ONCE',calls)
+    assert result['enter_long'].iloc[-1] in (0,1) and again['enter_long'].iloc[-1]==0
+    print('C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT',flush=True)
+
 # The sealed child's route receives a distinct terminal-only mode flag. Its
 # provider contract keeps sparse rows only under the explicitly parsed mode.
 import asyncio

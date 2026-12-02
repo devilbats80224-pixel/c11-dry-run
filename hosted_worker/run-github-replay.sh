@@ -475,6 +475,9 @@ if Path("/nov01-input-tools").is_dir():
     sys.path.append("/nov01-input-tools")
 runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2>&1; then
             cat "$provenance_log"
+            if [ "$test_name" = test_terminal_authenticated_subset.py ]; then
+                test "$(grep -Fxc C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT "$provenance_log")" = 1 || return 1
+            fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
                 failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
@@ -595,8 +598,8 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                 failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
                 printf '%s\n' '### C11 authenticated terminal partial reply' \
                     '- Failed step: packaged child and native IPC terminal constituent retention.' \
-                    '- Case: valid sparse 2 of 3 closed minutes, plus out-of-range negative.' \
-                    '- Expected: persist the two proven physical rows, ask only for remaining one, never accept foreign or fake data.' \
+                    '- Case: sparse closed minutes, one physical pending range, short reply, stale/wrong scope, actual canonical strategy advice.' \
+                    '- Expected: exact missing requests, retry only the remainder, canonical strategy advice once, no foreign, uncharged, or late proof.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_primary_parallel_receipt.py ]; then
