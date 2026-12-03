@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+from contextlib import ExitStack
 from hashlib import sha256
 
 from binding import Hold
@@ -28,8 +29,8 @@ def exchange(challenge, digest):
     return payload, f['policy_authority'].sign(payload)
 
 
-def attempt(c, state, wrong_ledger=False, wrong_scope=False):
-    manifest, catalog = c * 64, '5' * 64
+def attempt(c, state, wrong_ledger=False, wrong_scope=False, manifest=None):
+    manifest, catalog = manifest or c * 64, '5' * 64
     scope = ScopedSeedFactory(review_catalog=ROOT / 'fixture-only', review_pin=catalog,
                               runtime_manifest_sha=manifest, expected_manifest_sha=manifest,
                               isolated_test=True)
@@ -80,3 +81,52 @@ with PaperState() as state:
     revoke()
 assert len(marks()) == 2
 print('C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME')
+
+# Trace through the same native startup receipt and factory used by run_locked,
+# not just the marker writer. Only the container's baked runtime can be bound.
+from history_factory_admission import FactoryAdmission
+from history_startup_receipt import consume_then_publish, require_claimed_live_receipt, Hold as HistoryHold
+runtime = sha256(Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()).hexdigest()
+(ROOT / 'causal-candles.sqlite').touch(mode=0o600)
+class UntrustedStandingSubclass(StandingOneShot):
+    pass
+
+with PaperState() as state, ExitStack() as stack:
+    try:
+        consume_then_publish(object.__new__(UntrustedStandingSubclass), state, stack, FactoryAdmission(runtime))
+    except HistoryHold as exc:
+        assert str(exc) == 'HISTORY_ORIGINAL_ONE_SHOT_REQUIRED'
+    else:
+        raise AssertionError('C11_STANDING_HISTORY_FOREIGN_PROOF_ACCEPTED')
+assert len(marks()) == 2
+with PaperState() as state, ExitStack() as stack:
+    obj, revoke = attempt('d', state, manifest=runtime)
+    stack.callback(revoke)
+    admission = FactoryAdmission(runtime)
+    proof = consume_then_publish(obj, state, stack, admission)
+    assert admission.precheck() is proof
+    assert admission.claim() is proof
+    require_claimed_live_receipt(proof)
+    try:
+        admission.claim()
+    except HistoryHold as exc:
+        assert str(exc) == 'HISTORY_LOCAL_RECEIPT_REPLAY_OR_REVOKED'
+    else:
+        raise AssertionError('C11_STANDING_HISTORY_REPLAY_ACCEPTED')
+
+with PaperState() as state, ExitStack() as stack:
+    obj, revoke = attempt('e', state, manifest=runtime)
+    stack.callback(revoke)
+    admission = FactoryAdmission(runtime)
+    consume_then_publish(obj, state, stack, admission)
+    context['state'] = 'revoked'
+    try:
+        admission.claim()
+    except Hold as exc:
+        assert str(exc) == 'C11_STANDING_RELEASE_NOT_CURRENT'
+    else:
+        raise AssertionError('C11_STANDING_HISTORY_FACTORY_IGNORED_REVOCATION')
+    finally:
+        context['state'] = 'active'
+assert len(marks()) == 4
+print('C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS')
