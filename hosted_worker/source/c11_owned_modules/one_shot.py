@@ -74,7 +74,7 @@ def native_ledger_binding():
 class StandingOneShot(OneShot):
     """Adapter for an already-independently enrolled standing-policy channel.
 
-    Not selected by release_stage. Never construct it from env, release package
+    Not selected by the public release CLI. Never construct it from env, release package
     trust pins, a generic policy file, or a nonauthenticated operator request.
     """
 

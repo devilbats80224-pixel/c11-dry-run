@@ -82,16 +82,16 @@ def verify_activation_assets():
 
 
 def activate():
-    # No env or CLI secrets. Fresh owner-reviewed thin layer only adds the
-    # separate immutable approval file and its digest baked into stage_pin.
+    # CLI remains on the existing immutable baked-review route. It never
+    # enrolls trust or selects standing authorization from caller input.
     if AUTH_SHA is None:
        print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
        return 2
     verified_manifest=check(verify_cold_content=False)
     import time
     from authorization_boundary import LISTA_REVIEW, denial_reason
-    from one_shot import OneShot
-    from retained_diagnostic import redacted_fd2_only
+    from lista_history_review import reviewed_history_quarantine
+    from stage_pin import HISTORY_PREP_ENABLED
     manifest=Path('/opt/c11_owned_modules/fresh_owner_scope.json')
     m=manifest.lstat()
     assert stat.S_ISREG(m.st_mode) and m.st_nlink==1 and (m.st_uid,m.st_gid)==(0,0) and stat.S_IMODE(m.st_mode)==0o444 and 0<m.st_size<=16384 and os.statvfs(manifest).f_flag&os.ST_RDONLY
@@ -101,8 +101,6 @@ def activate():
     if reason is not None:
        print('C11_BAKED_OWNER_SCOPE_REFUSED',reason,file=sys.stderr,flush=True)
        return 2
-    from lista_history_review import reviewed_history_quarantine
-    from stage_pin import HISTORY_PREP_ENABLED
     try:
        if json.loads(data)['schema']==LISTA_REVIEW and HISTORY_PREP_ENABLED is not True:
            raise ValueError('LISTA_HISTORY_PREP_MUST_BE_ENABLED')
@@ -111,6 +109,49 @@ def activate():
        print('C11_BAKED_OWNER_SCOPE_REFUSED LISTA_HISTORY_REVIEW_EVIDENCE_REFUSED',
              file=sys.stderr,flush=True)
        return 2
+    from one_shot import OneShot
+    return _activate_verified(verified_manifest, now, quarantined,
+                              lambda seed: OneShot(seed,data,AUTH_SHA,RUNTIME_SHA,CATALOG_SHA,now))
+
+
+def _prepare_standing_proof(gate, seed, runtime, catalog, now, scope_digest):
+    # An enrollment is supplied only by a trusted in-process host adapter.
+    # Do not read keys, trust pins or release policy from launch arguments.
+    from one_shot import StandingOneShot
+    proof=StandingOneShot(seed,gate,runtime,catalog,now,scope_digest)
+    proof._check_current()
+    return proof
+
+
+def activate_standing(gate, *, inherited_history_quarantine):
+    """Internal entry for an independently enrolled host adapter, not a CLI."""
+    import time
+    from binding import canonical, Hold
+    from standing_release_gate import StandingReleaseGate
+    from c11_v4_pin import REVIEWED_SCOPE
+    if (AUTH_SHA is not None or type(gate) is not StandingReleaseGate or
+         type(inherited_history_quarantine) is not tuple or
+         any(type(item) is not str or not item for item in inherited_history_quarantine) or
+         len(set(inherited_history_quarantine))!=len(inherited_history_quarantine)):
+       return 2
+    try:
+       gate.assert_current()
+       verified_manifest=check(verify_cold_content=False)
+       now=lambda:time.time_ns()//1_000_000
+       scope_digest=sha256(canonical({
+           "runtime_scope":REVIEWED_SCOPE,
+           "history_quarantine":inherited_history_quarantine,
+       })).hexdigest()
+       return _activate_verified(verified_manifest, now, inherited_history_quarantine,
+            lambda seed: _prepare_standing_proof(gate,seed,RUNTIME_SHA,CATALOG_SHA,now,scope_digest))
+    except Hold:
+       print('C11_STANDING_ENTRY_REFUSED',file=sys.stderr,flush=True)
+       return 2
+
+
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
+    from retained_diagnostic import redacted_fd2_only
+    from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
     sources=installed_sources(verified_manifest,now())
     from c11_v4_pin import REVIEWED_MOUNT, REVIEWED_SCOPE
@@ -130,7 +171,7 @@ def activate():
     from stage_pin import OPG_REVISION_REVIEW_SHA
     from reviewed_opg_selector import installed_review
     revision=installed_review(OPG_REVISION_REVIEW_SHA,RUNTIME_SHA,now())
-    proof=OneShot(seed,data,AUTH_SHA,RUNTIME_SHA,CATALOG_SHA,now)
+    proof=prepare_proof(seed)
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)

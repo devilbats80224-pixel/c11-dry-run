@@ -11,6 +11,7 @@ from one_shot import StandingOneShot, native_ledger_binding
 from outer_seed_lock import LEDGER, LOCK, ROOT, ScopedSeedFactory, mode
 from paper_runtime import PaperState
 from standing_release_gate import StandingReleaseGate
+from release_stage import _prepare_standing_proof
 
 assert mode() == 'tmpfs' and os.getuid() == 1000
 assert not LEDGER.exists() and not LOCK.exists()
@@ -41,8 +42,9 @@ def attempt(c, state, wrong_ledger=False, wrong_scope=False, manifest=None):
     data = f['raw'](dict(f['case'], **expected, nonce=c * 64))
     gate = StandingReleaseGate(data, f['private'].sign(data), f['public'], expected, f['policy_key'],
                                exchange, clock)
-    return StandingOneShot(scope, gate, manifest, catalog, clock,
-                           ('b' if wrong_scope else '3') * 64), revoke
+    if wrong_scope:
+        return StandingOneShot(scope, gate, manifest, catalog, clock, 'b' * 64), revoke
+    return _prepare_standing_proof(gate, scope, manifest, catalog, clock, '3' * 64), revoke
 
 
 def refusal(obj, state, expected):
