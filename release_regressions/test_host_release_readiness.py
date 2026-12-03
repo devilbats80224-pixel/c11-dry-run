@@ -147,3 +147,29 @@ class TestReusableLaunchPlan(unittest.TestCase):
                                    'merged':char*40,'rollback':'sha256:'+'c'*64,'open':0})
             with self.assertRaises(ReadinessError):
                 plan_paper_launch(dict(c,verified_local_image_id=None),state,dict(state),'sha256:'+'c'*64)
+
+class TestMacStandingProvider(unittest.TestCase):
+    def test_non_root_peer_is_rejected_before_sending_request(self):
+        from launcher_policy_relay import _query_system_provider
+        import socket
+        a,b=socket.socketpair()
+        with a,b:
+            b.setblocking(False)
+            with self.assertRaisesRegex(PermissionError,'C11_HOST_POLICY_PEER_NOT_SYSTEM'):
+                _query_system_provider(a,'1'*64,'2'*64,lambda _: (501,20))
+            with self.assertRaises(BlockingIOError):
+                b.recv(1)
+
+    def test_exact_system_peer_can_answer_and_extra_fields_are_rejected(self):
+        from launcher_policy_relay import _query_system_provider, frame
+        import socket
+        for extra in ({},{'trust_pin':'not-allowed'}):
+            a,b=socket.socketpair()
+            with a,b:
+                b.sendall(frame(dict(schema='C11_POLICY_REPLY_V1',status='aa',signature='bb'*8,**extra)))
+                if extra:
+                    with self.assertRaisesRegex(ValueError,'C11_HOST_SYSTEM_PROVIDER_RESPONSE_INVALID'):
+                        _query_system_provider(a,'1'*64,'2'*64,lambda _: (0,0))
+                else:
+                    self.assertEqual(_query_system_provider(a,'1'*64,'2'*64,lambda _: (0,0)),(b'\xaa',b'\xbb'*8))
+                    self.assertEqual(json.loads(b.recv(256))['receipt_sha256'],'2'*64)

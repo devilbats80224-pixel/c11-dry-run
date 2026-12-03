@@ -64,3 +64,61 @@ def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2):
             reply = reply[written:]
     finally:
         os.set_blocking(reply_fd, blocking)
+
+
+def _darwin_peer_ids(sock):
+    import ctypes
+    import sys
+    if sys.platform != 'darwin':
+        raise OSError('C11_HOST_SYSTEM_PROVIDER_MACOS_REQUIRED')
+    call=ctypes.CDLL('/usr/lib/libSystem.B.dylib',use_errno=True).getpeereid
+    call.argtypes=(ctypes.c_int,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(ctypes.c_uint32))
+    call.restype=ctypes.c_int
+    uid,gid=ctypes.c_uint32(),ctypes.c_uint32()
+    if call(sock.fileno(),ctypes.byref(uid),ctypes.byref(gid)):
+        raise OSError(ctypes.get_errno(),'C11_HOST_POLICY_PEER_UNVERIFIED')
+    return uid.value,gid.value
+
+
+def _query_system_provider(sock, challenge, digest, peer_ids):
+    if peer_ids(sock)[0]!=0:
+        raise PermissionError('C11_HOST_POLICY_PEER_NOT_SYSTEM')
+    if not all(type(x) is str and _HASH.fullmatch(x) for x in (challenge,digest)):
+        raise ValueError('C11_HOST_POLICY_RELAY_PROBE_FORMAT')
+    deadline=time.monotonic()+2
+    sock.settimeout(2)
+    sock.sendall(frame(dict(schema='C11_POLICY_PROBE_V1',challenge=challenge,receipt_sha256=digest)))
+    raw=bytearray()
+    while len(raw)<8448 and b'\n' not in raw:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError('C11_HOST_SYSTEM_PROVIDER_TIMEOUT')
+        sock.settimeout(remaining)
+        packet=sock.recv(min(1024,8448-len(raw)))
+        if not packet:
+            break
+        raw.extend(packet)
+    try:
+        response=json.loads(raw)
+        if (type(response) is not dict or set(response)!={'schema','status','signature'}
+                or response['schema']!='C11_POLICY_REPLY_V1' or frame(response)!=raw):
+            raise ValueError
+        s,g=response['status'],response['signature']
+        if not (type(s) is str and type(g) is str and 2<=len(s)<=8192 and 16<=len(g)<=144
+                and re.fullmatch(r'(?:[a-f0-9]{2})+',s) and re.fullmatch(r'(?:[a-f0-9]{2})+',g)):
+            raise ValueError
+        return bytes.fromhex(s),bytes.fromhex(g)
+    except (ValueError,UnicodeError,TypeError) as exc:
+        raise ValueError('C11_HOST_SYSTEM_PROVIDER_RESPONSE_INVALID') from exc
+
+
+def mac_system_policy_provider(challenge, digest):
+    """Relay to the installed Mac system service; never enroll or issue itself."""
+    import socket
+    import sys
+    if sys.platform != 'darwin':
+        raise OSError('C11_HOST_SYSTEM_PROVIDER_MACOS_REQUIRED')
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        s.connect('/var/run/org.pokadot.paper-release.sock')
+        return _query_system_provider(s,challenge,digest,_darwin_peer_ids)
