@@ -165,3 +165,87 @@ def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_
         raise TimeoutError('C11_HOST_POLICY_RECEIVER_TIMEOUT')
     sock.settimeout(remaining)
     sock.sendall(frame(dict(schema='C11_POLICY_REPLY_V1', status=status.hex(), signature=signature.hex())))
+
+
+def _assert_darwin_no_extended_acl(fd):
+    import ctypes
+    import errno
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+    lib.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
+    lib.acl_get_fd_np.restype = ctypes.c_void_p
+    lib.acl_free.argtypes = (ctypes.c_void_p,)
+    acl = lib.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED from sys/acl.h
+    if acl:
+        lib.acl_free(acl)
+        raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
+    if ctypes.get_errno() != errno.ENOENT:
+        raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
+
+
+def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
+    """Read narrowly typed fresh state through verified directory descriptors."""
+    import stat
+
+    def check(fd, kind):
+        s = os.fstat(fd)
+        if not kind(s.st_mode) or s.st_uid != uid or s.st_mode & 0o022:
+            raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
+        check_acl(fd)
+        return s
+
+    if not parts or any(type(p) is not str or not p or p in ('.', '..') or '/' in p for p in parts):
+        raise ValueError('C11_HOST_POLICY_STORAGE_INVALID')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    directory = os.dup(base_fd)
+    try:
+        check(directory, stat.S_ISDIR)
+        for part in parts[:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            check(directory, stat.S_ISDIR)
+        fd = os.open(parts[-1], flags, dir_fd=directory)
+        try:
+            before = check(fd, stat.S_ISREG)
+            if before.st_nlink != 1 or not 1 <= before.st_size <= 1024:
+                raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
+            raw = bytearray()
+            while len(raw) <= 1024:
+                packet = os.read(fd, 1025 - len(raw))
+                if not packet:
+                    break
+                raw.extend(packet)
+            after = check(fd, stat.S_ISREG)
+            if (len(raw) != before.st_size
+                    or (before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_nlink)
+                    != (after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_nlink)):
+                raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+    try:
+        doc = json.loads(raw)
+        if (type(doc) is not dict or frame(doc) != raw
+                or set(doc) != {'schema', 'state', 'policy_revision', 'ledger_digest', 'scope_digest'}
+                or doc['schema'] != 'PAPER_LAUNCH_POLICY_V1' or doc['state'] not in ('active', 'revoked')
+                or type(doc['policy_revision']) is not int or doc['policy_revision'] <= 0
+                or not all(type(doc[k]) is str and _HASH.fullmatch(doc[k])
+                           for k in ('ledger_digest', 'scope_digest'))):
+            raise ValueError
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise ValueError('C11_HOST_POLICY_STORAGE_INVALID') from exc
+    return doc
+
+
+def read_mac_admin_paper_policy():
+    """Read an independently enrolled Mac policy. Never create it or authorize a release."""
+    import sys
+    if sys.platform != 'darwin':
+        raise OSError('C11_HOST_SYSTEM_PROVIDER_MACOS_REQUIRED')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        return _read_protected_policy(fd, ('private', 'var', 'db', 'paper-release', 'standing.json'),
+                                      0, _assert_darwin_no_extended_acl)
+    finally:
+        os.close(fd)

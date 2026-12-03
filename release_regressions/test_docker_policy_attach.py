@@ -5,10 +5,22 @@ import socket
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
-from launcher_policy_relay import _query_system_provider, relay_policy_exchange, serve_policy_connection
+from launcher_policy_relay import (
+    _query_system_provider, _read_protected_policy, frame,
+    relay_policy_exchange, serve_policy_connection,
+)
+
+if sys.argv[1:] == ['--check-policy-storage']:
+    import unittest
+    from test_host_release_readiness import TestMacStandingProvider
+    result = unittest.TextTestRunner().run(TestMacStandingProvider(
+        'test_standing_policy_source_rejects_mutable_or_substituted_files'))
+    raise SystemExit(0 if result.wasSuccessful() else 1)
 
 image, overlay = sys.argv[1], sys.argv[2:]
+subprocess.run([sys.executable, '-B', __file__, '--check-policy-storage'], check=True, timeout=10)
 source=Path(__file__).resolve().parent.parent/'hosted_worker/source/c11_owned_modules'
 cmd=['docker','create','-i','--pull','never','--network','none','--read-only','--cap-drop','ALL',
      '--security-opt=no-new-privileges','--user','1000:2000']
@@ -17,6 +29,7 @@ if overlay:
     cmd+=['--mount',f'type=bind,src={source}/standing_launch_wire.py,dst=/opt/c11_owned_modules/standing_launch_wire.py,readonly']
 probe=r'''
 import sys
+import tempfile
 sys.path.insert(0,'/opt/c11_owned_modules')
 from standing_launch_wire import PolicyWire
 wire=PolicyWire(0,1,timeout_s=5)
@@ -34,16 +47,30 @@ def isolated_issuer(challenge,digest):
 def fixture_provider(challenge,digest):
     # Disposable transport fixture. No listening endpoint, enrollment,
     # production identity or policy proof is constructed here.
-    client, server = socket.socketpair()
-    with client, server, ThreadPoolExecutor(max_workers=1) as executor:
-        incoming = executor.submit(serve_policy_connection, server,
-                                   allowed_uid=os.getuid() or 1000,
-                                   verified_receipt=lambda value: value == 'f' * 64,
-                                   issue=isolated_issuer,
-                                   peer_ids=lambda _: (os.getuid() or 1000, os.getgid()))
-        answer = _query_system_provider(client, challenge, digest, lambda _: (0, 0))
-        incoming.result(timeout=3)
-        return answer
+    with tempfile.TemporaryDirectory() as directory:
+        grant = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active',
+                     policy_revision=1, ledger_digest='e' * 64, scope_digest='a' * 64)
+        policy = Path(directory) / 'policy.json'
+        policy.write_bytes(frame(grant))
+        policy.chmod(0o600)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            def verified_receipt(value):
+                current = _read_protected_policy(fd, ('policy.json',), os.getuid())
+                return current == grant and value == 'f' * 64
+
+            client, server = socket.socketpair()
+            with client, server, ThreadPoolExecutor(max_workers=1) as executor:
+                incoming = executor.submit(serve_policy_connection, server,
+                                           allowed_uid=os.getuid() or 1000,
+                                           verified_receipt=verified_receipt,
+                                           issue=isolated_issuer,
+                                           peer_ids=lambda _: (os.getuid() or 1000, os.getgid()))
+                answer = _query_system_provider(client, challenge, digest, lambda _: (0, 0))
+                incoming.result(timeout=3)
+                return answer
+        finally:
+            os.close(fd)
 
 try:
     proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE)

@@ -191,3 +191,35 @@ class TestMacStandingProvider(unittest.TestCase):
                     serve_policy_connection(a, allowed_uid=501, verified_receipt=lambda x: x == expected,
                                             issue=lambda *x: issued.append(x), peer_ids=lambda _: (uid, 20))
                 self.assertEqual(issued, [])
+
+    def test_standing_policy_source_rejects_mutable_or_substituted_files(self):
+        from launcher_policy_relay import _read_protected_policy, frame
+        import os
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as dirname:
+            root = Path(dirname)
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                scope = 'c' * 64
+                grant = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active',
+                             policy_revision=1, ledger_digest='b' * 64, scope_digest=scope)
+                (root / 'paper.json').write_bytes(frame(grant))
+                (root / 'paper.json').chmod(0o644)
+                # Test fixture uses its actual filesystem owner, not production root.
+                read = lambda leaf='paper.json': _read_protected_policy(fd, (leaf,), os.getuid())
+                self.assertEqual(read(), grant)
+                (root / 'link.json').symlink_to('paper.json')
+                with self.assertRaises(OSError):
+                    read('link.json')
+                (root / 'paper.json').chmod(0o664)
+                with self.assertRaisesRegex(PermissionError, 'POLICY_STORAGE_UNTRUSTED'):
+                    read()
+                (root / 'paper.json').chmod(0o644)
+                (root / 'paper.json').write_bytes(frame(dict(grant, candidate_image='sha256:' + 'd' * 64)))
+                with self.assertRaisesRegex(ValueError, 'POLICY_STORAGE_INVALID'):
+                    read()
+                (root / 'paper.json').write_bytes(frame(dict(grant, state='revoked')))
+                self.assertEqual(read()['state'], 'revoked')
+            finally:
+                os.close(fd)
