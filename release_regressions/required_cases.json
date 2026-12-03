@@ -1,5 +1,9 @@
 {
   "portable": {
+    "verified_host_release_remains_unarmed": "HostReleaseReadinessChecks.test_checked_pr_and_same_packaged_tree",
+    "host_required_checks_fail_closed": "HostReleaseReadinessChecks.test_missing_duplicate_failed_or_skipped",
+    "host_exact_ci_head_and_package": "HostReleaseReadinessChecks.test_wrong_checked_head_or_wrong_runtime_source_tree",
+    "host_expected_protected_branch": "HostReleaseReadinessChecks.test_require_expected_checked_commit_on_protected_main",
     "historical_simulation_fill_reference": "HistoricalPaperReferenceChecks.test_two_reference_windows_match_the_approved_pure_simulation_pins",
     "historical_comparator_provenance_and_first_difference": "HistoricalComparatorChecks.test_exact_candidate_pin_and_first_historical_difference",
     "stopped_paper_verified_backup_matches_locked_state": "StoppedPaperAdjustmentChecks.test_verified_backup_must_match_locked_state",
