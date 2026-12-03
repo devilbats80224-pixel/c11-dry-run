@@ -109,3 +109,26 @@ class TestPaperSnapshotHandoff(unittest.TestCase):
                        {'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'7'*64,'intents.sqlite':'4'*64}}):
             with self.assertRaises(ReadinessError):
                 compare_paper_snapshot(state,dict(state,**update))
+
+class TestDynamicReleaseDiscovery(unittest.TestCase):
+    def test_follows_two_different_main_versions_without_a_pinned_pr(self):
+        from host_release_readiness import select_release
+        for n in (11, 12):
+            merged = ('a' if n==11 else 'b')*40
+            head = ('c' if n==11 else 'd')*40
+            pr={'number':n,'state':'closed','merged_at':'2026-12-03T02:00:00Z',
+                'merge_commit_sha':merged,'base':{'ref':'main','repo':{'full_name':'devilbats80224-pixel/c11-dry-run'}},'head':{'sha':head}}
+            run={'id':n*10,'event':'pull_request','head_sha':head,'path':'.github/workflows/c11-ci.yml',
+                 'status':'completed','conclusion':'success'}
+            self.assertEqual(select_release(merged,[pr],{'total_count':1,'workflow_runs':[run]}),(n,n*10))
+
+    def test_does_not_fall_back_to_old_green_if_latest_is_red(self):
+        from host_release_readiness import select_release
+        pr={'number':11,'state':'closed','merged_at':'2026-12-03T02:00:00Z','merge_commit_sha':'a'*40,
+            'base':{'ref':'main','repo':{'full_name':'devilbats80224-pixel/c11-dry-run'}},'head':{'sha':'b'*40}}
+        run={'id':110,'event':'pull_request','head_sha':'b'*40,'path':'.github/workflows/c11-ci.yml',
+             'status':'completed','conclusion':'success'}
+        red=dict(run,id=111,conclusion='failure')
+        for merged, prs, runs in (('a'*40,[pr],[run,red]),('c'*40,[pr],[run]),('a'*40,[pr,dict(pr,number=12)],[run])):
+            with self.assertRaises(ReadinessError):
+                select_release(merged,prs,{'total_count':len(runs),'workflow_runs':runs})

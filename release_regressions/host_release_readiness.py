@@ -136,6 +136,50 @@ def verify_local_image(config_id, manifest_id, requested, observed):
     return requested
 
 
+def _main_merge_pr(merged, prs):
+    require(type(merged) is str and SHA.fullmatch(merged)
+            and type(prs) is list and len(prs)<100, 'C11_HOST_MAIN_PR_EVIDENCE_INCOMPLETE')
+    matches=[p for p in prs if p.get('merge_commit_sha')==merged and p.get('state')=='closed'
+             and p.get('merged_at') and p.get('base',{}).get('ref')=='main'
+             and p.get('base',{}).get('repo',{}).get('full_name')==REPO]
+    require(len(matches)==1,'C11_HOST_MAIN_PR_AMBIGUOUS')
+    pr=matches[0]
+    require(type(pr.get('number')) is int and pr['number']>0 and
+            type(pr.get('head',{}).get('sha')) is str and SHA.fullmatch(pr['head']['sha']),
+            'C11_HOST_MAIN_PR_HEAD_UNVERIFIED')
+    return pr
+
+
+def select_release(merged, prs, runs):
+    """Identify the exact CI source. This does not authorize a deployment."""
+    pr=_main_merge_pr(merged,prs)
+    rows=runs.get('workflow_runs')
+    require(type(rows) is list and type(runs.get('total_count')) is int
+            and len(rows)==runs['total_count'], 'C11_HOST_RELEASE_RUN_LIST_INCOMPLETE')
+    exact=[r for r in rows if r.get('event')=='pull_request' and r.get('head_sha')==pr['head']['sha']
+           and r.get('path')=='.github/workflows/c11-ci.yml']
+    require(exact and all(type(r.get('id')) is int and r['id']>0 for r in exact)
+            and len({r['id'] for r in exact})==len(exact),'C11_HOST_RELEASE_RUN_AMBIGUOUS')
+    latest=max(exact,key=lambda r:r['id'])
+    require((latest.get('status'),latest.get('conclusion'))==('completed','success'),
+            'C11_HOST_LATEST_RELEASE_RUN_NOT_GREEN')
+    return pr['number'],latest['id']
+
+
+def discover_release():
+    branch=f'repos/{REPO}/branches/main'
+    info=gh('api',branch)
+    require(info.get('protected') is True, 'C11_HOST_MAIN_NOT_PROTECTED')
+    merged=info['commit']['sha']
+    require(type(merged) is str and SHA.fullmatch(merged),'C11_HOST_MAIN_COMMIT_INVALID')
+    prs=gh('api',f'repos/{REPO}/commits/{merged}/pulls?per_page=100')
+    expected=_main_merge_pr(merged,prs)['head']['sha']
+    runs=gh('api',f'repos/{REPO}/actions/workflows/c11-ci.yml/runs?event=pull_request&head_sha={expected}&per_page=100')
+    pr,run=select_release(merged,prs,runs)
+    require(gh('api',branch)['commit']['sha']==merged,'C11_HOST_MAIN_CHANGED_RETRY_DISCOVERY')
+    return dict(pr=pr,run=run,merged=merged)
+
+
 def inspect(pr_number, run_id, downloaded, repo, local_image=None):
     pr=gh('pr','view',str(pr_number),'-R',REPO,'--json','state,baseRefName,headRefOid,mergeCommit')
     run=gh('run','view',str(run_id),'-R',REPO,'--json','event,headSha,status,conclusion,jobs')
@@ -179,15 +223,21 @@ def inspect(pr_number, run_id, downloaded, repo, local_image=None):
 
 if __name__=='__main__':
     p=ArgumentParser(description=__doc__)
-    p.add_argument('pr',type=int)
-    p.add_argument('run',type=int)
-    p.add_argument('artifact',type=Path)
-    p.add_argument('repository')
+    p.add_argument('pr',type=int,nargs='?')
+    p.add_argument('run',type=int,nargs='?')
+    p.add_argument('artifact',type=Path,nargs='?')
+    p.add_argument('repository',nargs='?')
+    p.add_argument('--discover-only',action='store_true',help='Find exact protected-main PR and CI without fetching an image')
     p.add_argument('--local-image', help='Compare an already-loaded image by immutable ID, read-only')
     a=p.parse_args()
-    if a.pr<=0 or a.run<=0:
-        p.error('positive PR and run IDs required')
     try:
-        print(json.dumps(inspect(a.pr,a.run,a.artifact,a.repository,a.local_image),sort_keys=True))
+        if a.discover_only:
+            if any(v is not None for v in (a.pr,a.run,a.artifact,a.repository,a.local_image)):
+                p.error('discovery does not accept caller-selected release inputs')
+            print(json.dumps(discover_release(),sort_keys=True))
+        else:
+            if any(v is None for v in (a.pr,a.run,a.artifact,a.repository)) or a.pr<=0 or a.run<=0:
+                p.error('positive PR, run, artifact and repository required')
+            print(json.dumps(inspect(a.pr,a.run,a.artifact,a.repository,a.local_image),sort_keys=True))
     except (OSError,subprocess.SubprocessError,ValueError,KeyError,AttributeError,TypeError,tarfile.TarError,zipfile.BadZipFile) as e:
         raise SystemExit(str(e) if isinstance(e,ReadinessError) else 'C11_HOST_EVIDENCE_UNAVAILABLE') from None
