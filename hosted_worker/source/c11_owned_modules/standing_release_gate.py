@@ -26,6 +26,10 @@ class StandingReleaseGate:
         self._now = now
         self._thread = get_ident()
 
+    @property
+    def ticket_bytes(self):
+        return self._ticket
+
     def assert_current(self):
         reason = 'C11_STANDING_RELEASE_NOT_CURRENT'
         if get_ident() != self._thread or type(self._ticket) is not bytes:
