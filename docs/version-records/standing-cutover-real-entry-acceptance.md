@@ -49,3 +49,10 @@ Apple 的官方說明：[SMAppService.register()](https://developer.apple.com/do
 | 啟動後故障 | 可用同一隔離帳本執行已核對的回退流程，獨立備份可恢復；不能用 Git 當帳本回滾。 |
 
 既有 check_effective_launch.py 可重用 sanitization 和映像／命令／掛載比較；builder 的 config digest 並非 Docker Desktop 的 manifest digest。覆蓋原生 OneShot.consume 才算正式入口測試，不得以直接呼叫驗證器或手輸成功代替。每項紅燈留下「階段／案例、預期對實際、第一個已確認原因」，不用真實資料作測試。實際換版後另於真實收盤逐幣核對原策略判斷；不把測試或容器啟動當成正常驗收。
+
+### 本輪已實測的無管理員權限傳輸原型
+
+- macOS 真實父子程序在子程序 exec 後以 AF_UNIX 新連線，讀取 kernel 回報的 peer PID 與 UID；CI 在 Linux 使用 SO_PEERCRED。彼此不同的兩個案例來源／映像和 nonce 在同一份模擬政策下可完成，各自留下不同程序與嘗試證據。同 UID 但非預期 PID 的程序在收到挑戰前就被拒絕。舊版本答覆換到新版、跨嘗試、換映像、重播、實盤／未知意圖、政策不可用／撤銷／過期等都拒絕。
+- 這段只是程序與通道測試。其父子程序都不是正式授權來源；同 UID 可自行建立另一個程序或檔案，不能因此認定有使用者同意。測試資料無正式帳本、憑證、金鑰及真正的啟動器呼叫。
+- Mac 上另用 #191 已載入的實際 Linux/ARM64 映像做兩次隔離反證：不同標準輸入確實得到不同摘要，但兩個容器內都是 PID 1，且 stdin 不是可查核主機 AF_UNIX 對端的 socket。兩次均為無網路、唯讀、無掛載／已核對映像沒有宣告 volume，只執行探針程式、不進正式入口。這不能用來證明 Docker stdin 攜帶主機身分或政策授權。
+- 結論：主機內的實際子程序可與嘗試配對，但 Docker stdio 無法把 kernel 證明原樣帶進容器。正式主機政策端和容器可獨立核驗的信任交接仍不成立。不讓測試成功、程式內的 nonce、Docker PID 或任何普通檔案取得正式授權。

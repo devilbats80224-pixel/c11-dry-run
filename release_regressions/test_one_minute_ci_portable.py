@@ -1,8 +1,15 @@
 """Synthetic test infrastructure only: no archive, image, network, or ledger."""
 from copy import deepcopy
+from dataclasses import asdict, dataclass
+import ctypes
 import hashlib
+import json
+import os
 from pathlib import Path
 import runpy
+import secrets
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -293,3 +300,167 @@ class HistoricalPaperReferenceChecks(unittest.TestCase):
 
 class HostReleaseReadinessChecks(host_release_tests.TestHostProof):
     """Register the host check in the existing protected portable suite."""
+
+# Everything below is a no-admin, no-container, no-ledger CI fixture. A
+# correctly expected same-UID connection proves transport binding only.
+@dataclass(frozen=True)
+class FixtureAttempt:
+    attempt: str
+    source: str
+    image: str
+    policy: str = "fixture-policy-revision-13"
+    ledger: str = "not-a-real-ledger"
+    mode: str = "paper"
+    unknown_intents: int = 0
+
+
+def fixture_attempt(digit):
+    return FixtureAttempt("attempt-"+digit,digit*40,"sha256:"+digit*64)
+
+
+class FixtureAttemptBroker:
+    def __init__(self):
+        self.consumed=set()
+        self.policy_lookup_count=0
+
+    def validate(self, attempt, expected, reply, post_challenge_policy, now_tick):
+        self.policy_lookup_count+=1
+        if post_challenge_policy=="revoked":
+            return "FIXTURE_REVOKED"
+        if post_challenge_policy!="active":
+            return "FIXTURE_POLICY_UNAVAILABLE"
+        if not expected["issue_tick"]<=now_tick<expected["expiry_tick"]:
+            return "FIXTURE_EXPIRED"
+        if reply!=expected or expected["mode"]!="paper" or expected["unknown_intents"]!=0:
+            return "FIXTURE_WRONG_CLAIM"
+        if attempt in self.consumed:
+            return "FIXTURE_ALREADY_CONSUMED"
+        self.consumed.add(attempt)
+        return "FIXTURE_ACCEPTED"
+
+
+def kernel_connected_peer(conn):
+    if sys.platform=="darwin":
+        # Darwin SDK sys/un.h: SOL_LOCAL=0, LOCAL_PEERPID=0x002.
+        pid=struct.unpack("i",conn.getsockopt(0,0x002,struct.calcsize("i")))[0]
+        libc=ctypes.CDLL(None,use_errno=True)
+        u,g=ctypes.c_uint(),ctypes.c_uint()
+        if libc.getpeereid(conn.fileno(),ctypes.byref(u),ctypes.byref(g)):
+            raise OSError(ctypes.get_errno(),"getpeereid failed")
+        return pid,u.value
+    if sys.platform.startswith("linux"):
+        pid,uid,_=struct.unpack("3i",conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
+        return pid,uid
+    raise unittest.SkipTest("no tested AF_UNIX peer credential mechanism")
+
+
+FIXTURE_CHILD = """
+import json,socket,sys
+socket_path,mode,old_claim=sys.argv[1:]
+with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+    s.settimeout(4)
+    s.connect(socket_path)
+    with s.makefile("rb") as stream:
+        line=stream.readline(4096)
+        if not line:
+            raise SystemExit(0)
+        doc=json.loads(line)
+        if mode=="replace_image":
+            doc["image"]="sha256:"+"9"*64
+        elif mode=="replace_attempt":
+            doc["attempt"]="another"
+        elif mode=="unknown_intents":
+            doc["unknown_intents"]=1
+        elif mode=="live_mode":
+            doc["mode"]="live"
+        elif mode=="replay":
+            doc=json.loads(old_claim)
+        s.sendall(json.dumps(doc,separators=(",",":")).encode()+bytes([10]))
+"""
+
+
+def exchange_fixture(broker, attempt, *, wrong_peer=False, attack="", replay=None, state="active"):
+    with tempfile.TemporaryDirectory(dir="/tmp",prefix="c11-attempt-fixture-") as tmp:
+        socket_path=str(Path(tmp)/"test.sock")
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+            server.settimeout(4)
+            server.bind(socket_path)
+            server.listen(1)
+            argv=[sys.executable,"-I","-B","-c",FIXTURE_CHILD,socket_path,
+                  "replay" if replay is not None else attack,json.dumps(replay)]
+            with subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as child:
+                try:
+                    conn,_=server.accept()
+                    with conn:
+                        conn.settimeout(4)
+                        pid,uid=kernel_connected_peer(conn)
+                        if (pid,uid)!=((os.getpid() if wrong_peer else child.pid),os.geteuid()):
+                            answer,expected="FIXTURE_WRONG_PEER",None
+                        else:
+                            issue_tick,expiry_tick=1000,1005
+                            expected=dict(asdict(attempt),nonce=secrets.token_hex(32),
+                                          issue_tick=issue_tick,expiry_tick=expiry_tick)
+                            conn.sendall(json.dumps(expected,separators=(",",":")).encode()+bytes([10]))
+                            with conn.makefile("rb") as stream:
+                                line=stream.readline(4096)
+                            reply=json.loads(line)
+                            policy,now_tick=("active",expiry_tick) if state=="expired" else (state,issue_tick)
+                            answer=broker.validate(attempt,expected,reply,policy,now_tick)
+                    if child.wait(timeout=4)!=0:
+                        raise AssertionError("FIXTURE_CHILD_PROCESS_FAILED")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                return answer,pid,expected
+
+
+class StandingAttemptTransportChecks(unittest.TestCase):
+    """Mechanism fixture only: a connected PID is not proof of owner intent."""
+
+    def setUp(self):
+        self.broker = FixtureAttemptBroker()
+
+    def test_two_versions_one_policy_distinct_processes_and_challenges(self):
+        a = fixture_attempt("a")
+        b = fixture_attempt("b")
+        status_a, pid_a, claim_a = exchange_fixture(self.broker, a)
+        status_b, pid_b, claim_b = exchange_fixture(self.broker, b)
+        self.assertEqual((status_a,status_b), ("FIXTURE_ACCEPTED","FIXTURE_ACCEPTED"))
+        self.assertNotEqual(pid_a,pid_b)
+        self.assertNotEqual(claim_a["nonce"],claim_b["nonce"])
+        self.assertEqual(claim_a["policy"],claim_b["policy"])
+        self.assertNotEqual(claim_a["source"],claim_b["source"])
+        self.assertNotEqual(claim_a["image"],claim_b["image"])
+        self.assertEqual(self.broker.policy_lookup_count,2)
+        self.assertEqual(len(self.broker.consumed),2)
+
+    def test_same_uid_wrong_peer_cannot_receive_the_expected_attempt(self):
+        status, peer_pid, _ = exchange_fixture(self.broker, fixture_attempt("a"), wrong_peer=True)
+        self.assertGreater(peer_pid,0)
+        self.assertEqual(status,"FIXTURE_WRONG_PEER")
+        self.assertEqual(self.broker.consumed,set())
+
+    def test_resealed_payload_and_cross_release_replay_not_equivalent(self):
+        first=fixture_attempt("a")
+        accepted, _, claim=exchange_fixture(self.broker,first)
+        self.assertEqual(accepted,"FIXTURE_ACCEPTED")
+        for attack in ("replace_image","replace_attempt","unknown_intents","live_mode"):
+            status, _, _ = exchange_fixture(self.broker,fixture_attempt("b"), attack=attack)
+            self.assertEqual(status,"FIXTURE_WRONG_CLAIM",attack)
+        status, _, _=exchange_fixture(self.broker,fixture_attempt("b"), replay=claim)
+        self.assertEqual(status,"FIXTURE_WRONG_CLAIM")
+        self.assertEqual(len(self.broker.consumed),1)
+
+    def test_fresh_peer_cannot_reuse_consumed_attempt(self):
+        a=fixture_attempt("a")
+        self.assertEqual(exchange_fixture(self.broker,a)[0],"FIXTURE_ACCEPTED")
+        self.assertEqual(exchange_fixture(self.broker,a)[0],"FIXTURE_ALREADY_CONSUMED")
+        self.assertEqual(len(self.broker.consumed),1)
+
+    def test_revoke_expire_or_unavailable_after_challenge(self):
+        for state,want in (("revoked","FIXTURE_REVOKED"),("expired","FIXTURE_EXPIRED"),
+                           ("unavailable","FIXTURE_POLICY_UNAVAILABLE")):
+            with self.subTest(state=state):
+                status, _, _ = exchange_fixture(self.broker,fixture_attempt("a"), state=state)
+                self.assertEqual(status,want)
+                self.assertEqual(self.broker.consumed,set())
