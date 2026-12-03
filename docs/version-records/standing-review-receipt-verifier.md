@@ -22,3 +22,10 @@ Tests use disposable keys; no issuer, owner enrollment, transport, activation
 route or production key is added. Before activation, wire an authenticated
 status source and re-check using a fresh challenge under the canonical writer
 lock; the existing one-use marker must remain authoritative.
+
+## Mac hardware key compatibility
+The trust-pin wire format selects Ed25519 or an uncompressed NIST P-256
+point. The latter verifies canonical DER ECDSA/SHA-256 signatures from
+Secure Enclave. The verifier still rejects role collisions, tampered
+payloads, unsupported points and trailing signature data. The offline
+fixture does not save a key or exercise a production Keychain.

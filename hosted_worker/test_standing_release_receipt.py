@@ -70,3 +70,27 @@ assert not check_status(witness,signer=private)
 assert not verify_current_release(good,sig,public,bind,challenge,None,None,policy_key,now)
 print('C11_STANDING_RELEASE_REQUIRES_FRESH_INDEPENDENT_POLICY_CHALLENGE')
 assert not check_status(dict(witness,observed_ms=case['issued_ms']-1,expires_ms=now+1))
+
+# macOS Secure Enclave exposes a P-256 key and X9.62 DER signatures.
+# Exercise the same wire format using ephemeral keys in Linux CI.
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+def native_key():
+    k = ec.generate_private_key(ec.SECP256R1())
+    return k, k.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+mac_release, mac_release_pub = native_key()
+mac_policy, mac_policy_pub = native_key()
+mac_ticket = raw(dict(case,issuer=sha256(mac_release_pub).hexdigest()))
+mac_ticket_sig = mac_release.sign(mac_ticket,ec.ECDSA(hashes.SHA256()))
+mac_status = raw(dict(witness,receipt_sha256=sha256(mac_ticket).hexdigest()))
+mac_status_sig = mac_policy.sign(mac_status,ec.ECDSA(hashes.SHA256()))
+assert verify_current_release(mac_ticket,mac_ticket_sig,mac_release_pub,bind,challenge,
+                              mac_status,mac_status_sig,mac_policy_pub,now), 'C11_MAC_HARDWARE_P256_WIRE_REQUIRED'
+assert not verify_current_release(mac_ticket,mac_ticket_sig+b'\x00',mac_release_pub,bind,challenge,
+                                  mac_status,mac_status_sig,mac_policy_pub,now)
+assert not verify_current_release(mac_ticket,mac_ticket_sig,mac_release_pub,bind,challenge,
+                                  mac_status,mac_status_sig,mac_release_pub,now)
+assert not verify(mac_ticket,mac_ticket_sig,b'\x04'+bytes(64),bind,now)
+print('C11_MAC_HARDWARE_P256_ROLE_AND_WIRE_FORMAT')
