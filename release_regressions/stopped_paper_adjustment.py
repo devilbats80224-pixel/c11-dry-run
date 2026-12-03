@@ -1,4 +1,4 @@
-"""Single-row paper maintenance transaction; does not grant or obtain a writer lease."""
+"""Atomic paper maintenance transaction; does not grant or obtain a writer lease."""
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -7,7 +7,7 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
-from rehearse_paper_correction import FIELDS, KEY, moment, rehearsal
+from rehearse_paper_correction import FIELDS, HISTORICAL_ATR, KEY, moment, rehearsal
 
 LEDGER = 'trades.c11.paper.sqlite'
 JOURNAL = 'intents.sqlite'
@@ -51,6 +51,17 @@ def apply_stopped(root, raw_plan, plan_sha, exclusive_lease, *, reference=None):
     if not isinstance(raw_plan, bytes) or not 0<len(raw_plan)<=8192 or sha256(raw_plan).hexdigest()!=plan_sha:
         raise ValueError('C11_STOPPED_PAPER_PLAN_HASH')
     plan = json.loads(raw_plan)
+    if isinstance(plan, list):
+        if (len(plan) != 2 or any(type(p) is not dict or p.get('cause') != HISTORICAL_ATR for p in plan)
+                or any(type(p.get('trade_id')) is not int or type(p.get('pair')) is not str for p in plan)
+                or len({p['trade_id'] for p in plan}) != len(plan)
+                or len({p['pair'] for p in plan}) != len(plan)):
+            raise ValueError('C11_STOPPED_PAPER_BATCH_INVALID')
+        plans = plan
+    elif type(plan) is dict:
+        plans = [plan]
+    else:
+        raise ValueError('C11_STOPPED_PAPER_BATCH_INVALID')
     root = Path(root)
     if not root.is_absolute() or root.resolve(strict=True) != root:
         raise ValueError('C11_STOPPED_PAPER_FILE_IDENTITY')
@@ -73,34 +84,35 @@ def apply_stopped(root, raw_plan, plan_sha, exclusive_lease, *, reference=None):
                     copy_sqlite(jp, tmp/JOURNAL)
                     copy_sqlite(lp, tmp/LEDGER)
                     before = tuple(fingerprint(tmp/name) for name in (LEDGER, JOURNAL))
-                    result = rehearsal(tmp, plan)
+                    results = [rehearsal(tmp, row) for row in plans]
                     guard(held)
-                    if result == 'already-exact':
-                        return result
+                    if all(result == 'already-exact' for result in results):
+                        return 'already-exact'
                     if reference is not None and before != reference:
                         raise ValueError('C11_STOPPED_PAPER_BACKUP_DIVERGED')
-                    if result != 'adjusted-clone':
+                    if any(result != 'adjusted-clone' for result in results):
                         raise ValueError('C11_STOPPED_PAPER_BAD_CLONE_RESULT')
                     with closing(sqlite3.connect(tmp/LEDGER)) as evaluated:
                         ledger.row_factory = evaluated.row_factory = sqlite3.Row
-                        key = plan['trade_id'], plan['pair']
-                        select = 'SELECT * FROM trades WHERE id=? AND pair=?'
-                        old = ledger.execute(select, key).fetchone()
-                        new = evaluated.execute(select, key).fetchone()
-                        metadata = evaluated.execute(
-                            'SELECT * FROM trade_custom_data WHERE ft_trade_id=? AND cd_key=?',
-                            (key[0], KEY)).fetchone()
-                        doc = json.loads(metadata['cd_value'])
-                        if (any(k not in FIELDS and old[k] != new[k] for k in old.keys())
-                                or doc['before'] != {k:old[k] for k in FIELDS}):
-                            raise ValueError('C11_STOPPED_PAPER_PREIMAGE_CHANGED')
-                        ledger.execute(
-                            'INSERT INTO trade_custom_data(ft_trade_id,cd_key,cd_type,cd_value,created_at) VALUES(?,?,?,?,?)',
-                            tuple(metadata[k] for k in ('ft_trade_id','cd_key','cd_type','cd_value','created_at')))
-                        if ledger.execute('UPDATE trades SET '+','.join(f'{c}=?' for c in FIELDS)
-                                          +' WHERE id=? AND pair=? AND is_open=1',
-                                          tuple(new[k] for k in FIELDS)+key).rowcount != 1:
-                            raise ValueError('C11_STOPPED_PAPER_PREIMAGE_CHANGED')
+                        for plan in plans:
+                            key = plan['trade_id'], plan['pair']
+                            select = 'SELECT * FROM trades WHERE id=? AND pair=?'
+                            old = ledger.execute(select, key).fetchone()
+                            new = evaluated.execute(select, key).fetchone()
+                            metadata = evaluated.execute(
+                                'SELECT * FROM trade_custom_data WHERE ft_trade_id=? AND cd_key=?',
+                                (key[0], KEY)).fetchone()
+                            doc = json.loads(metadata['cd_value'])
+                            if (any(k not in FIELDS and old[k] != new[k] for k in old.keys())
+                                    or doc['before'] != {k:old[k] for k in FIELDS}):
+                                raise ValueError('C11_STOPPED_PAPER_PREIMAGE_CHANGED')
+                            ledger.execute(
+                                'INSERT INTO trade_custom_data(ft_trade_id,cd_key,cd_type,cd_value,created_at) VALUES(?,?,?,?,?)',
+                                tuple(metadata[k] for k in ('ft_trade_id','cd_key','cd_type','cd_value','created_at')))
+                            if ledger.execute('UPDATE trades SET '+','.join(f'{c}=?' for c in FIELDS)
+                                              +' WHERE id=? AND pair=? AND is_open=1',
+                                              tuple(new[k] for k in FIELDS)+key).rowcount != 1:
+                                raise ValueError('C11_STOPPED_PAPER_PREIMAGE_CHANGED')
                     if ledger.execute('PRAGMA quick_check').fetchall()[0][0] != 'ok':
                         raise ValueError('C11_STOPPED_PAPER_INTEGRITY')
                     guard(held)

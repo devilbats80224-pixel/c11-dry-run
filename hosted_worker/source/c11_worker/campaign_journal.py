@@ -284,7 +284,7 @@ class CampaignJournal(EntryJournal):
         if (proof['schema'] != key or proof['trade_id'] != trade.id or
                 proof['pair'] != trade.pair or proof['buy_ref'] != order.order_id or
                 proof['entry_ms'] != entry_ms or proof['close_ms'] != closed_ms or
-                proof['cause'] != 'EARLY2_QUOTE_BREAK_NEXT_OPEN' or
+                proof['cause'] not in ('EARLY2_QUOTE_BREAK_NEXT_OPEN', 'ORIGINAL_ARMED_TRAIL_INTRABAR') or
                 trade.exit_reason != proof['cause'] or trade.close_rate_requested is not None or
                 type(closed_ms) is not int or not entry_ms < closed_ms or closed_ms % MINUTE or
                 type(proof['before']) is not dict or not proof['before'] or
