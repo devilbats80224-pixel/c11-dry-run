@@ -247,13 +247,8 @@ def c11_locked_scope():
     return ScopedSeedFactory(review_catalog=Path('/opt/c11-reviewed-seeds'),review_pin=CATALOG_SHA,
                 runtime_manifest_sha=RUNTIME_SHA,expected_manifest_sha=RUNTIME_SHA,isolated_test=False)
 
-def _standing_entry_inputs():
-    """Fixed, release-independent trust pin and a separate per-attempt envelope."""
-    import re,time
-    from stage_pin import STANDING_TRUST_SHA
+def _read_standing_record(path, name, limit, *, must_be_root):
     from binding import canonical, load
-    from standing_release_receipt import BINDINGS, verify
-
     def read(root, filename, limit, *, must_be_root):
         fd=os.open(filename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
         with os.fdopen(fd,'rb') as stream:
@@ -264,29 +259,40 @@ def _standing_entry_inputs():
                     or not os.fstatvfs(fd).f_flag&os.ST_RDONLY or not 1<=before.st_size<=limit):
                 raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
             data=stream.read(limit+1)
-            if len(data)!=before.st_size or before!=os.fstat(fd):
+            after=os.fstat(fd)
+            identity=lambda item: (item.st_dev,item.st_ino,item.st_size,item.st_uid,item.st_mode,
+                                   item.st_nlink,item.st_mtime_ns,item.st_ctime_ns)
+            if len(data)!=before.st_size or identity(before)!=identity(after):
                 raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
         doc=load(data,limit)
         if data!=canonical(doc):
             raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
         return doc,data
 
-    def read_at(path, name, limit, *, must_be_root):
-        directory=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        try:
-            st=os.fstat(directory)
-            if ((must_be_root and st.st_uid!=0) or st.st_mode&0o022
-                    or not os.fstatvfs(directory).f_flag&os.ST_RDONLY):
-                raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
-            return read(directory,name,limit,must_be_root=must_be_root)
-        finally:
-            os.close(directory)
+    directory=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        st=os.fstat(directory)
+        if ((must_be_root and st.st_uid!=0) or st.st_mode&0o022
+                or not os.fstatvfs(directory).f_flag&os.ST_RDONLY):
+            raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
+        return read(directory,name,limit,must_be_root=must_be_root)
+    finally:
+        os.close(directory)
+
+
+
+def _standing_entry_inputs():
+    """Fixed, release-independent trust pin and a separate per-attempt envelope."""
+    import re,time
+    from stage_pin import STANDING_TRUST_SHA
+    from binding import load
+    from standing_release_receipt import BINDINGS, verify
 
     # Only independently enrolled PUBLIC trust is provisioned in the sealed image.
     # Docker Desktop file sharing doesn't preserve the host UID reliably, so a
     # host bind can carry only untrusted signed data, never a trust anchor.
-    pins,payload=read_at('/opt/c11_owned_modules','standing_public_trust.json',1024,must_be_root=True)
-    envelope,_=read_at('/run/c11-standing-inputs','release.json',24576,must_be_root=False)
+    pins,payload=_read_standing_record('/opt/c11_owned_modules','standing_public_trust.json',1024,must_be_root=True)
+    envelope,_=_read_standing_record('/run/c11-standing-inputs','release.json',24576,must_be_root=False)
     if (type(STANDING_TRUST_SHA) is not str or sha256(payload).hexdigest()!=STANDING_TRUST_SHA
             or set(pins)!={'schema','release_public_key','policy_public_key','scope_digest','ledger_digest'}
             or pins['schema']!='C11_STANDING_ENTRY_TRUST_V1'

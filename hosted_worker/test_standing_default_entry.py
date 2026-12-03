@@ -2,6 +2,8 @@
 from pathlib import Path
 from unittest import mock
 import sys
+import os
+from tempfile import TemporaryDirectory
 import types
 
 source = Path(__file__).resolve().parent / "source/c11_owned_modules"
@@ -11,7 +13,7 @@ if source.exists():
     sys.modules["stage_pin"] = types.SimpleNamespace(RUNTIME_SHA="a"*64, CATALOG_SHA="b"*64, AUTH_SHA=None)
 else:
     sys.path.insert(0, '/opt/c11_owned_modules')
-from release_stage import dispatch_entry
+from release_stage import dispatch_entry, _read_standing_record
 
 seen = []
 def legacy():
@@ -37,3 +39,21 @@ with mock.patch('release_stage._standing_entry_inputs', return_value=provisioned
                           standing_required=True) == 2
 assert seen == ['legacy', provisioned]
 print('C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS')
+
+# Docker Desktop presents the Mac file-sharing sender as the container user.
+# Replay that ownership with real local fstat, mocking only read-only mount status.
+assert os.getuid() != 0
+with TemporaryDirectory() as folder:
+    path=Path(folder)/"release.json"
+    path.write_bytes(b'{"test":true}')
+    path.chmod(0o444)
+    statvfs=types.SimpleNamespace(f_flag=os.ST_RDONLY)
+    with mock.patch('release_stage.os.fstatvfs', return_value=statvfs):
+        assert _read_standing_record(folder,path.name,64,must_be_root=False)[0]=={'test':True}
+        try:
+            _read_standing_record(folder,path.name,64,must_be_root=True)
+        except PermissionError as exc:
+            assert str(exc)=='C11_STANDING_BOOTSTRAP_MOUNT_REFUSED'
+        else:
+            raise AssertionError('host-mounted data was accepted as protected image trust')
+print('C11_STANDING_MAC_MAPPED_FILE_IS_DATA_NOT_TRUST_PASS')

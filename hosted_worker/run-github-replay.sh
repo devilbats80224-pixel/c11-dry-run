@@ -440,6 +440,7 @@ runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out
     grep -Fx 'C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_MAC_MAPPED_FILE_IS_DATA_NOT_TRUST_PASS' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_LAUNCH_WIRE_AUTHENTIC_RECHECK_PASS' "$out/standing-native-consume.log"
     if ! python3 -B "$d/../release_regressions/test_docker_policy_attach.py" "$image" >"$out/docker-policy-attach.log" 2>&1; then
