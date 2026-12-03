@@ -69,6 +69,51 @@ class StoppedPaperAdjustment(unittest.TestCase):
         with sqlite3.connect(self.journal) as db:
             self.assertEqual(db.execute("SELECT close_ms FROM c11_slot_claim").fetchone(), (None,))
 
+    def test_atr_history_requires_explicit_typed_reason_and_preserves_buy(self):
+        @contextmanager
+        def lease():
+            yield lambda: True
+        plan = dict(PLAN, cause='ORIGINAL_ARMED_TRAIL_INTRABAR')
+        raw = json.dumps(plan, sort_keys=True).encode()
+        self.assertEqual(adjustment.apply_stopped(self.root, raw, sha256(raw).hexdigest(), lease),
+                         'applied-to-stopped-paper')
+        with sqlite3.connect(self.ledger) as db:
+            self.assertEqual(db.execute("SELECT is_open,exit_reason,exit_order_status FROM trades").fetchone(),
+                             (0, plan['cause'], 'paper_history_adjusted'))
+            self.assertEqual(db.execute("SELECT order_id FROM orders").fetchall(), [(REF,)])
+        self.assertEqual(adjustment.apply_stopped(self.root, raw, sha256(raw).hexdigest(), lease),
+                         'already-exact')
+
+    def test_two_atr_adjustments_are_atomic_and_idempotent(self):
+        pair = 'SYNTH2/USDT:USDT'
+        ref = 'dry_run_buy_synthetic_second'
+        with sqlite3.connect(self.ledger) as db:
+            db.execute("INSERT INTO trades VALUES (2,?,0,5,'futures',1.5,10,.0005,.0005,1,NULL,NULL,NULL,NULL,NULL,0,0,0,NULL,NULL)", (pair,))
+            db.execute("INSERT INTO orders VALUES (2,?,'buy',?,'closed',0,1.5,10,?)",
+                       (ref, pair, adjustment.utc_iso(ENTRY+1_000)))
+        with sqlite3.connect(self.journal) as db:
+            db.execute("INSERT INTO intents VALUES ('entry',?,?,1.5,?)", (pair,ENTRY,ref))
+            db.execute("INSERT INTO c11_slot_claim VALUES (?,?,NULL)", (pair,ENTRY))
+        @contextmanager
+        def lease():
+            yield lambda: True
+        first = dict(PLAN, cause='ORIGINAL_ARMED_TRAIL_INTRABAR')
+        second = dict(first, trade_id=2, pair=pair, buy_ref=ref)
+        def apply(rows):
+            raw = json.dumps(rows, sort_keys=True).encode()
+            return adjustment.apply_stopped(self.root, raw, sha256(raw).hexdigest(), lease)
+        with self.assertRaisesRegex(ValueError, 'C11_ADJUSTMENT_TOTAL_DIVERGED'):
+            apply([first, dict(second, net='0')])
+        with sqlite3.connect(self.ledger) as db:
+            self.assertEqual(db.execute("SELECT is_open FROM trades ORDER BY id").fetchall(), [(1,), (1,)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM trade_custom_data").fetchone(), (0,))
+        self.assertEqual(apply([first, second]), 'applied-to-stopped-paper')
+        self.assertEqual(apply([first, second]), 'already-exact')
+        with sqlite3.connect(self.ledger) as db:
+            self.assertEqual(db.execute("SELECT is_open FROM trades ORDER BY id").fetchall(), [(0,), (0,)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM orders WHERE ft_order_side <> 'buy'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM trade_custom_data").fetchone(), (2,))
+
     def test_verified_backup_must_match_locked_state(self):
         @contextmanager
         def lease():

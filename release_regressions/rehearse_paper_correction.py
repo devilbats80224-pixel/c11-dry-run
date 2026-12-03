@@ -8,6 +8,10 @@ import sys
 
 KEY = 'c11_paper_historical_adjustment_v1'
 CAUSE = 'EARLY2_QUOTE_BREAK_NEXT_OPEN'
+HISTORICAL_ATR = 'ORIGINAL_ARMED_TRAIL_INTRABAR'
+PLAN_KEYS = frozenset(('trade_id', 'pair', 'buy_ref', 'entry_ms', 'close_ms', 'quantity',
+                       'open_rate', 'close_rate', 'fee_open', 'fee_close', 'funding', 'net',
+                       'archive_sha256', 'funding_sha256', 'approval'))
 FIELDS = ('is_open', 'close_rate', 'close_rate_requested', 'close_date', 'close_profit',
           'close_profit_abs', 'realized_profit', 'funding_fees', 'funding_fee_running',
           'exit_reason', 'exit_order_status')
@@ -28,7 +32,11 @@ def rehearsal(root, request):
     j = root / 'intents.sqlite'
     if any(p.is_symlink() or not p.is_file() for p in (f, j)):
         raise ValueError('C11_ADJUSTMENT_CLONE_FILES_REQUIRED')
-    if len(request) != 15 or request['close_ms'] <= request['entry_ms'] or request['close_ms'] % 60_000:
+    keys = set(request)
+    if keys not in (PLAN_KEYS, PLAN_KEYS | {'cause'}):
+        raise ValueError('C11_ADJUSTMENT_AUTHORIZED_PLAN_REQUIRED')
+    cause = request.get('cause', CAUSE)
+    if (keys != PLAN_KEYS and cause != HISTORICAL_ATR) or request['close_ms'] <= request['entry_ms'] or request['close_ms'] % 60_000:
         raise ValueError('C11_ADJUSTMENT_AUTHORIZED_PLAN_REQUIRED')
     for k in ('archive_sha256', 'funding_sha256'):
         if not isinstance(request[k], str) or len(bytes.fromhex(request[k])) != 32:
@@ -76,20 +84,20 @@ def rehearsal(root, request):
         if net != approved_net:
             raise ValueError('C11_ADJUSTMENT_TOTAL_DIVERGED')
         updated = (0,float(cl),None,moment(request['close_ms']).isoformat(' ',timespec='microseconds'),
-                   float(net/opened*5),float(net),float(net),float(funding),0.,CAUSE,'paper_history_adjusted')
+                   float(net/opened*5),float(net),float(net),float(funding),0.,cause,'paper_history_adjusted')
         existing=ledger.execute(
             'SELECT cd_value FROM trade_custom_data WHERE ft_trade_id=? AND cd_key=?',
             (request['trade_id'],KEY)).fetchone()
         if existing:
             doc=json.loads(existing[0])
             doc.pop('before')
-            if doc!=dict(request,schema=KEY,cause=CAUSE) or tuple(trade[k] for k in FIELDS)!=updated:
+            if doc!=dict(request,schema=KEY,cause=cause) or tuple(trade[k] for k in FIELDS)!=updated:
                 raise ValueError('C11_ADJUSTMENT_REQUEST_OR_STATE_CHANGED')
             return 'already-exact'
         if (trade['is_open']!=1 or trade['close_date'] is not None or trade['realized_profit']!=0 or
             claim[0] is not None):
             raise ValueError('C11_ADJUSTMENT_NOT_EXPECTED_OPEN_PREIMAGE')
-        doc=dict(request,schema=KEY,cause=CAUSE,before={k:trade[k] for k in FIELDS})
+        doc=dict(request,schema=KEY,cause=cause,before={k:trade[k] for k in FIELDS})
         ledger.execute(
             'INSERT INTO trade_custom_data(ft_trade_id,cd_key,cd_type,cd_value,created_at) VALUES(?,?,?,?,?)',
             (request['trade_id'],KEY,'dict',json.dumps(doc,allow_nan=False,sort_keys=True),
