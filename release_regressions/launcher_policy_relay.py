@@ -314,3 +314,42 @@ def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, veri
             or sha256(helper_bytes).hexdigest() != expected_sha256):
         raise PermissionError('C11_HOST_POLICY_PACKAGE_IDENTITY_DENIED')
     return 'PACKAGE_VERIFIED_NOT_ENROLLED'
+
+
+def _mac_helper_requirement(identifier, team):
+    """Construct only the independently pinned Developer ID Application profile."""
+    if (type(identifier) is not str or len(identifier) > 127
+            or not re.fullmatch(r'[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+', identifier)
+            or type(team) is not str or not re.fullmatch(r'[A-Z0-9]{10}', team)):
+        raise ValueError('C11_MAC_HELPER_TRUST_PIN_INVALID')
+    # Apple TN3127: Developer ID issuer, Application leaf (not Installer),
+    # plus independent identifier and Team ID.
+    return ('identifier "' + identifier + '" and anchor apple generic'
+            ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+            ' and certificate leaf[subject.OU] = "' + team + '"'
+            ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+
+
+def darwin_verify_helper_code_identity(path, *, expected_identifier, expected_team):
+    """Read-only Developer ID preflight for an independently managed path.
+
+    Returns no authorization. This is not a substitute for verifying the live
+    service peer, protected storage, enrollment, or the current release receipt.
+    """
+    import subprocess
+    import sys
+
+    if sys.platform != 'darwin':
+        raise OSError('C11_HOST_SYSTEM_PROVIDER_MACOS_REQUIRED')
+    if type(path) is not str or not os.path.isabs(path) or os.path.normpath(path) != path:
+        raise ValueError('C11_MAC_HELPER_TRUST_PIN_INVALID')
+    requirement = _mac_helper_requirement(expected_identifier, expected_team)
+    result = subprocess.run(
+        ['/usr/bin/codesign', '--verify', '--strict', '--all-architectures',
+         '--test-requirement=='+requirement, '--', path],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=5, check=False,
+    )
+    if result.returncode != 0:
+        raise PermissionError('C11_HOST_POLICY_PACKAGE_IDENTITY_DENIED')
+    return True

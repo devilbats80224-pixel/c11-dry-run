@@ -21,6 +21,7 @@ if sys.argv[1:] == ['--check-policy-storage']:
             'test_standing_policy_source_rejects_mutable_or_substituted_files',
             'test_policy_binds_only_verified_release_and_rechecks_at_issuance',
             'test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary',
+            'test_darwin_code_requirement_has_independent_publisher_and_no_overrides',
         )))
     raise SystemExit(0 if result.wasSuccessful() else 1)
 

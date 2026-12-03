@@ -280,3 +280,15 @@ class TestMacStandingProvider(unittest.TestCase):
             check(binary=helper+b'changed')
         with self.assertRaisesRegex(PermissionError, 'POLICY_PACKAGE_IDENTITY_DENIED'):
             check(identity=False)
+
+    def test_darwin_code_requirement_has_independent_publisher_and_no_overrides(self):
+        from launcher_policy_relay import _mac_helper_requirement
+        self.assertEqual(_mac_helper_requirement('org.pokadot.paper-release','9X3456789Q'),
+                         'identifier "org.pokadot.paper-release" and anchor apple generic'
+                         ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+                         ' and certificate leaf[subject.OU] = "9X3456789Q"'
+                         ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+        for ident, team in (('org.x" or true','9X3456789Q'),
+                            ('org.x','-'), ('org.x',''), ('org.x',None)):
+            with self.assertRaisesRegex(ValueError,'MAC_HELPER_TRUST_PIN_INVALID'):
+                _mac_helper_requirement(ident,team)
