@@ -13,9 +13,7 @@ IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-def bind_scope(stage_text, scope, observed_parent):
-    if not IMAGE.fullmatch(observed_parent):
-        raise ValueError("C11_INVALID_OBSERVED_DB_OWNER_IMAGE")
+def _load_stage_pins(stage_text):
     pins = {}
     for stmt in ast.parse(stage_text).body:
         if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
@@ -24,6 +22,13 @@ def bind_scope(stage_text, scope, observed_parent):
         if key in pins:
             raise ValueError("C11_DUPLICATE_STAGE_PIN")
         pins[key] = ast.literal_eval(stmt.value)
+    return pins
+
+
+def bind_scope(stage_text, scope, observed_parent):
+    if not IMAGE.fullmatch(observed_parent):
+        raise ValueError("C11_INVALID_OBSERVED_DB_OWNER_IMAGE")
+    pins = _load_stage_pins(stage_text)
     auth = pins.get("AUTH_SHA")
     if not isinstance(auth, str) or not DIGEST.fullmatch(auth) or not compare_digest(sha256(scope).hexdigest(), auth):
         raise ValueError("C11_POSTMERGE_APPROVAL_PIN_MISMATCH")
@@ -37,6 +42,41 @@ def bind_scope(stage_text, scope, observed_parent):
         raise ValueError("C11_STAGE_PARENT_ALREADY_PINNED")
     pins["RELEASE_PARENT_IMAGE"] = observed_parent
     return "".join(f"{key}={value!r}\n" for key, value in pins.items())
+
+
+def bind_standing_stage(stage_text, trust_bytes, *, enrolled_digest):
+    """Plan an immutable final overlay from separately enrolled public trust.
+
+    No signature is produced, no runtime is built, and no file is modified.
+    This must not be fed the release candidate's own chosen trust digest.
+    """
+    error = "C11_STANDING_STAGE_UNVERIFIED"
+    if (type(enrolled_digest) is not str or not DIGEST.fullmatch(enrolled_digest)
+            or type(trust_bytes) is not bytes or not 1 <= len(trust_bytes) <= 1024
+            or not compare_digest(sha256(trust_bytes).hexdigest(), enrolled_digest)):
+        raise ValueError(error)
+    try:
+        trust = json.loads(trust_bytes)
+        pins = _load_stage_pins(stage_text)
+    except (ValueError, SyntaxError, TypeError, UnicodeError) as exc:
+        raise ValueError(error) from exc
+    if (type(trust) is not dict or set(trust) != {
+            'schema','ledger_digest','scope_digest','release_public_key','policy_public_key'}
+            or trust['schema'] != 'C11_STANDING_ENTRY_TRUST_V1'
+            or json.dumps(trust,sort_keys=True,separators=(',',':')).encode('ascii') != trust_bytes
+            or any(type(trust[k]) is not str or not DIGEST.fullmatch(trust[k])
+                   for k in ('ledger_digest','scope_digest'))
+            or any(type(trust[k]) is not str or not re.fullmatch(r'(?:[0-9a-f]{64}|04[0-9a-f]{128})',trust[k])
+                   for k in ('release_public_key','policy_public_key'))
+            or trust['release_public_key']==trust['policy_public_key']
+            or 'AUTH_SHA' not in pins or pins['AUTH_SHA'] is not None
+            or 'STANDING_ENTRY_REQUIRED' in pins or 'STANDING_TRUST_SHA' in pins
+            or any(type(pins.get(k)) is not str or not DIGEST.fullmatch(pins[k])
+                   for k in ('RUNTIME_SHA','CATALOG_SHA'))):
+        raise ValueError(error)
+    pins['STANDING_ENTRY_REQUIRED'] = True
+    pins['STANDING_TRUST_SHA'] = enrolled_digest
+    return "".join(f"{key}={value!r}\n" for key,value in pins.items())
 
 
 def main():

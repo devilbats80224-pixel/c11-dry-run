@@ -317,3 +317,20 @@ class TestMacStandingProvider(unittest.TestCase):
         policy['state']='revoked'
         with self.assertRaisesRegex(PermissionError,'BOOTSTRAP_PREPARE_REFUSED'):
             prepare(frame(a),a)
+
+    def test_standing_stage_cannot_mix_legacy_or_change_enrolled_scope(self):
+        from pin_postmerge_parent import bind_standing_stage
+        fixture=json.dumps(dict(schema='C11_STANDING_ENTRY_TRUST_V1',ledger_digest='a'*64,
+                                scope_digest='b'*64,release_public_key='c'*64,policy_public_key='d'*64),
+                           sort_keys=True,separators=(',',':')).encode()
+        pin=sha256(fixture).hexdigest()
+        stage=f'RUNTIME_SHA={"a"*64!r}\nCATALOG_SHA={"b"*64!r}\nAUTH_SHA=None\n'
+        new=bind_standing_stage(stage,fixture,enrolled_digest=pin)
+        self.assertIn('STANDING_ENTRY_REQUIRED=True',new)
+        self.assertIn(f'STANDING_TRUST_SHA={pin!r}',new)
+        self.assertIn('AUTH_SHA=None',new)
+        for stage_in,trust_in,pin_in in ((stage,fixture+b'changed',pin),
+                                         (stage.replace('None',repr('f'*64)),fixture,pin),
+                                         (new,fixture,pin)):
+            with self.assertRaisesRegex(ValueError,'C11_STANDING_STAGE_UNVERIFIED'):
+                bind_standing_stage(stage_in,trust_in,enrolled_digest=pin_in)

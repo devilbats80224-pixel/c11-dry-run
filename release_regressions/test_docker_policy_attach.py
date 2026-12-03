@@ -23,6 +23,7 @@ if sys.argv[1:] == ['--check-policy-storage']:
             'test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary',
             'test_darwin_code_requirement_has_independent_publisher_and_no_overrides',
             'test_host_prepare_binds_verified_ticket_to_revocable_policy_and_stable_trust',
+            'test_standing_stage_cannot_mix_legacy_or_change_enrolled_scope',
         )))
     raise SystemExit(0 if result.wasSuccessful() else 1)
 
