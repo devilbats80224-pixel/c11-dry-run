@@ -292,3 +292,28 @@ class TestMacStandingProvider(unittest.TestCase):
                             ('org.x','-'), ('org.x',''), ('org.x',None)):
             with self.assertRaisesRegex(ValueError,'MAC_HELPER_TRUST_PIN_INVALID'):
                 _mac_helper_requirement(ident,team)
+
+    def test_host_prepare_binds_verified_ticket_to_revocable_policy_and_stable_trust(self):
+        from launcher_policy_relay import prepare_standing_bootstrap, frame
+        active=dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',
+                    policy_revision=4,ledger_digest='b'*64,scope_digest='c'*64)
+        policy=dict(active)
+        pins=dict(release_key=b'a'*32,policy_key=b'b'*32)
+        def expected(runtime):
+            return dict(policy_revision=4,ledger_digest='b'*64,scope_digest='c'*64,
+                        policy_digest=sha256(frame(active)).hexdigest(),candidate_runtime=runtime)
+        def prepare(ticket, proof, signature=b'0'*64, reader=lambda: dict(policy)):
+            return prepare_standing_bootstrap(ticket,signature,expected=proof,read_policy=reader,
+                verify_ticket=lambda raw,sig,key,known: raw==frame(known) and sig==b'0'*64 and key==pins['release_key'],
+                history_quarantine=('TEST_ONLY',),**pins)
+        a,b=expected('d'*64),expected('e'*64)
+        x,y=prepare(frame(a),a),prepare(frame(b),b)
+        self.assertEqual(x[0],y[0])
+        self.assertNotEqual(x[1],y[1])
+        self.assertEqual(json.loads(x[1])['history_quarantine'],['TEST_ONLY'])
+        for args in ((frame(a),b),(frame(a),a,b'1'*64)):
+            with self.assertRaisesRegex(PermissionError,'BOOTSTRAP_PREPARE_REFUSED'):
+                prepare(*args)
+        policy['state']='revoked'
+        with self.assertRaisesRegex(PermissionError,'BOOTSTRAP_PREPARE_REFUSED'):
+            prepare(frame(a),a)

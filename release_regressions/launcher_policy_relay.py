@@ -353,3 +353,47 @@ def darwin_verify_helper_code_identity(path, *, expected_identifier, expected_te
     if result.returncode != 0:
         raise PermissionError('C11_HOST_POLICY_PACKAGE_IDENTITY_DENIED')
     return True
+
+
+def prepare_standing_bootstrap(ticket, signature, *, expected, read_policy, verify_ticket,
+                               history_quarantine, release_key, policy_key):
+    """Render fixed mount bytes from independent trusted capabilities, no filesystem writes.
+
+    The caller must own the enrolled public keys, current release verification
+    and incumbent quarantine. This does not grant authority or create receipts.
+    The container still verifies both signatures and the fresh policy twice.
+    """
+    from hashlib import sha256
+
+    def key_ok(value):
+        return type(value) is bytes and (len(value)==32 or (len(value)==65 and value[:1]==b'\x04'))
+
+    error='C11_HOST_BOOTSTRAP_PREPARE_REFUSED'
+    if (type(ticket) is not bytes or not 1<=len(ticket)<=8192
+            or type(signature) is not bytes or not 8<=len(signature)<=72
+            or not key_ok(release_key) or not key_ok(policy_key) or release_key==policy_key
+            or type(expected) is not dict or type(expected.get('policy_revision')) is not int
+            or not all(type(expected.get(k)) is str and _HASH.fullmatch(expected[k])
+                       for k in ('ledger_digest','scope_digest','policy_digest','candidate_runtime'))
+            or type(history_quarantine) is not tuple
+            or any(type(entry) is not str or not entry for entry in history_quarantine)
+            or len(set(history_quarantine))!=len(history_quarantine)):
+        raise PermissionError(error)
+    expected=dict(expected)
+    if verify_ticket(ticket,signature,release_key,dict(expected)) is not True:
+        raise PermissionError(error)
+    policy=read_policy()
+    if (type(policy) is not dict or policy.get('schema')!='PAPER_LAUNCH_POLICY_V1'
+            or policy.get('state')!='active'
+            or any(policy.get(k)!=expected[k] for k in ('policy_revision','ledger_digest','scope_digest'))
+            or sha256(frame(policy)).hexdigest()!=expected['policy_digest']):
+        raise PermissionError(error)
+    # Container boot records are canonical without the wire protocol newline.
+    anchor=frame(dict(schema='C11_STANDING_ENTRY_TRUST_V1',
+                      release_public_key=release_key.hex(),policy_public_key=policy_key.hex(),
+                      ledger_digest=expected['ledger_digest'],scope_digest=expected['scope_digest']))[:-1]
+    attempt=frame(dict(schema='C11_STANDING_ENTRY_ENVELOPE_V1',ticket=ticket.hex(),
+                       signature=signature.hex(),history_quarantine=history_quarantine))[:-1]
+    if len(attempt)>24576:
+        raise PermissionError(error)
+    return anchor,attempt
