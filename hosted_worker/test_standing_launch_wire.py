@@ -6,8 +6,7 @@ import runpy
 from threading import Thread
 
 from binding import Hold, canonical
-from standing_launch_wire import PolicyWire
-from standing_release_gate import StandingReleaseGate
+from release_stage import _standing_transport_gate
 
 f=runpy.run_path(str(Path(__file__).with_name('test_standing_release_receipt.py')))
 sent=[]
@@ -29,8 +28,8 @@ def broker():
 t=Thread(target=broker,daemon=True)
 t.start()
 try:
-    gate=StandingReleaseGate(f['good'],f['sig'],f['public'],f['bind'],f['policy_key'],
-                             PolicyWire(rep_r,req_w,timeout_s=1),lambda:f['now'])
+    gate=_standing_transport_gate(f['good'], f['sig'], f['public'], f['bind'], f['policy_key'],
+                                  rep_r, req_w, lambda:f['now'])
     gate.assert_current();gate.assert_current()
     assert len(sent)==2 and sent[0]!=sent[1]
     for _ in range(2):

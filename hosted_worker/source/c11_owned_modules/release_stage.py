@@ -123,6 +123,33 @@ def _prepare_standing_proof(gate, seed, runtime, catalog, now, scope_digest):
     return proof
 
 
+def _standing_transport_gate(ticket, signature, release_public_key, expected, policy_public_key,
+                             reply_fd, request_fd, now):
+    """Join independently enrolled trust to the existing relay; the wire has no pins."""
+    from standing_launch_wire import PolicyWire
+    from standing_release_gate import StandingReleaseGate
+    return StandingReleaseGate(ticket,signature,release_public_key,expected,policy_public_key,
+                               PolicyWire(reply_fd,request_fd),now)
+
+
+def activate_standing_transport(ticket, signature, *, release_public_key, expected,
+                                policy_public_key, inherited_history_quarantine,
+                                reply_fd, request_fd):
+    """Internal entry for the trusted launcher; never a CLI or environment input."""
+    from contextlib import redirect_stdout
+    from binding import Hold
+    import time
+    try:
+       gate=_standing_transport_gate(ticket,signature,release_public_key,expected,policy_public_key,
+                                    reply_fd,request_fd,lambda:time.time_ns()//1_000_000)
+       # The attach stdout is the reply protocol, including during native checks.
+       with redirect_stdout(sys.stderr):
+           return activate_standing(gate,inherited_history_quarantine=inherited_history_quarantine)
+    except (Hold,OSError):
+       print('C11_STANDING_TRANSPORT_REFUSED',file=sys.stderr,flush=True)
+       return 2
+
+
 def activate_standing(gate, *, inherited_history_quarantine):
     """Internal entry for an independently enrolled host adapter, not a CLI."""
     import time
