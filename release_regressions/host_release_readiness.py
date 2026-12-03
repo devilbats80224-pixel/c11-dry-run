@@ -46,6 +46,19 @@ def compare_paper_snapshot(before, current):
     return current['open']
 
 
+def plan_paper_launch(ci, backup, current, rollback_id):
+    """Build a version-neutral handoff plan from verified evidence, not consent."""
+    require(type(ci) is dict and ci.get('state')=='CHECKS_VERIFIED_NOT_AUTHORIZED',
+            'C11_HOST_CI_EVIDENCE_REQUIRED')
+    image=ci.get('verified_local_image_id')
+    merged=ci.get('merged')
+    require(all(type(v) is str and SHA256.fullmatch(v) for v in (image,rollback_id))
+            and image!=rollback_id and type(merged) is str and SHA.fullmatch(merged),
+            'C11_HOST_VERIFIED_CANDIDATE_AND_ROLLBACK_REQUIRED')
+    return dict(state='PAPER_LAUNCH_PLAN_NOT_AUTHORIZED',image=image,merged=merged,
+                rollback=rollback_id,open=compare_paper_snapshot(backup,current))
+
+
 def verify(pr, run, names, head, merged, effective, packaged_source, merged_tree, packaged_tree):
     require(all(type(s) is str and SHA.fullmatch(s) for s in (
         head, merged, effective, packaged_source, merged_tree, packaged_tree)), 'C11_HOST_GIT_PINS_INVALID')

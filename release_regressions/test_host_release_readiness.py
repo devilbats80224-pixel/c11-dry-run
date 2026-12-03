@@ -132,3 +132,18 @@ class TestDynamicReleaseDiscovery(unittest.TestCase):
         for merged, prs, runs in (('a'*40,[pr],[run,red]),('c'*40,[pr],[run]),('a'*40,[pr,dict(pr,number=12)],[run])):
             with self.assertRaises(ReadinessError):
                 select_release(merged,prs,{'total_count':len(runs),'workflow_runs':runs})
+
+class TestReusableLaunchPlan(unittest.TestCase):
+    def test_same_plan_accepts_two_distinct_qualified_releases_not_a_policy_enrollment(self):
+        from host_release_readiness import plan_paper_launch
+        state={'ledger_binding':'1'*64,'held_position_fingerprint':'2'*64,
+               'open':0,'orders_open':0,'unconfirmed':0,'source_db_versions_stable':True,
+               'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'3'*64,'intents.sqlite':'4'*64}}
+        for char in ('a','b'):
+            image='sha256:'+char*64
+            c={'state':'CHECKS_VERIFIED_NOT_AUTHORIZED','verified_local_image_id':image,'merged':char*40}
+            proof=plan_paper_launch(c,state,dict(state),'sha256:'+'c'*64)
+            self.assertEqual(proof,{'state':'PAPER_LAUNCH_PLAN_NOT_AUTHORIZED','image':image,
+                                   'merged':char*40,'rollback':'sha256:'+'c'*64,'open':0})
+            with self.assertRaises(ReadinessError):
+                plan_paper_launch(dict(c,verified_local_image_id=None),state,dict(state),'sha256:'+'c'*64)
