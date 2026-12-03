@@ -334,3 +334,19 @@ class TestMacStandingProvider(unittest.TestCase):
                                          (new,fixture,pin)):
             with self.assertRaisesRegex(ValueError,'C11_STANDING_STAGE_UNVERIFIED'):
                 bind_standing_stage(stage_in,trust_in,enrolled_digest=pin_in)
+
+    def test_standing_overlay_seals_public_data_without_command_or_mount_override(self):
+        from pin_postmerge_parent import standing_overlay_files
+        fixture=json.dumps(dict(schema='C11_STANDING_ENTRY_TRUST_V1',ledger_digest='a'*64,
+                                scope_digest='b'*64,release_public_key='c'*64,policy_public_key='d'*64),
+                           sort_keys=True,separators=(',',':')).encode()
+        base='sha256:'+'1'*64
+        pins=f'RUNTIME_SHA={"a"*64!r}\nCATALOG_SHA={"b"*64!r}\nAUTH_SHA=None\n'.encode()
+        items=standing_overlay_files(base,base,pins,fixture,enrolled_digest=sha256(fixture).hexdigest())
+        self.assertEqual(set(items),{'Dockerfile','stage_pin.py','standing_public_trust.json'})
+        self.assertEqual(items['standing_public_trust.json'],fixture)
+        self.assertIn(b'COPY --chown=0:0 --chmod=0444 standing_public_trust.json ',items['Dockerfile'])
+        self.assertNotIn(b'ENTRYPOINT',items['Dockerfile'])
+        self.assertNotIn(b'RUN ',items['Dockerfile'])
+        with self.assertRaisesRegex(ValueError,'C11_STANDING_STAGE_IMAGE_UNVERIFIED'):
+            standing_overlay_files('sha256:'+'0'*64,base,pins,fixture,enrolled_digest=sha256(fixture).hexdigest())

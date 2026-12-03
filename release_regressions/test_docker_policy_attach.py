@@ -24,6 +24,7 @@ if sys.argv[1:] == ['--check-policy-storage']:
             'test_darwin_code_requirement_has_independent_publisher_and_no_overrides',
             'test_host_prepare_binds_verified_ticket_to_revocable_policy_and_stable_trust',
             'test_standing_stage_cannot_mix_legacy_or_change_enrolled_scope',
+            'test_standing_overlay_seals_public_data_without_command_or_mount_override',
         )))
     raise SystemExit(0 if result.wasSuccessful() else 1)
 
