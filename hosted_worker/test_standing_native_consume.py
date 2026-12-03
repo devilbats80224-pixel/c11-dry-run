@@ -3,7 +3,8 @@ import json
 import os
 from pathlib import Path
 import runpy
-from contextlib import ExitStack
+import sqlite3
+from contextlib import ExitStack, closing
 from hashlib import sha256
 
 from binding import Hold
@@ -60,14 +61,38 @@ def marks():
     return sorted(ROOT.glob('c11-compatible-six.review-*.consumed'))
 
 
-for d in ('a', 'b'):
-    with PaperState() as state:
-        obj, revoke = attempt(d, state)
-        proof = obj.consume(state)
-        assert len(proof) == 64
-        refusal(obj, state, 'C11_AUTHORIZATION_ALREADY_USED_OR_UNCERTAIN')
-        revoke()
+# First candidate sees A open. Old writer then closes A and buys B in the
+# same SQLite file before cutover. Neither release may rewrite those results.
+with PaperState() as state:
+    with closing(sqlite3.connect(LEDGER)) as db, db:
+        db.execute('CREATE TABLE fixture_positions (symbol TEXT PRIMARY KEY, is_open INTEGER, qty INTEGER)')
+        db.execute("INSERT INTO fixture_positions VALUES ('A',1,7)")
+    identity_at_preflight = native_ledger_binding()
+    fixture_at_preflight = sha256(LEDGER.read_bytes()).hexdigest()
+    obj, revoke = attempt('a', state)
+    assert len(obj.consume(state)) == 64
+    refusal(obj, state, 'C11_AUTHORIZATION_ALREADY_USED_OR_UNCERTAIN')
+    revoke()
+
+with PaperState():
+    with closing(sqlite3.connect(LEDGER)) as db, db:
+        db.execute("UPDATE fixture_positions SET is_open=0 WHERE symbol='A'")
+        db.execute("INSERT INTO fixture_positions VALUES ('B',1,11)")
+
+with PaperState() as state:
+    assert native_ledger_binding() == identity_at_preflight, 'C11_STANDING_TRADE_CHANGED_ACCOUNT_IDENTITY'
+    before_b = sha256(LEDGER.read_bytes()).hexdigest()
+    assert before_b != fixture_at_preflight, 'C11_STANDING_TEST_CONTENT_DID_NOT_CHANGE'
+    obj, revoke = attempt('b', state)
+    assert len(obj.consume(state)) == 64
+    refusal(obj, state, 'C11_AUTHORIZATION_ALREADY_USED_OR_UNCERTAIN')
+    with closing(sqlite3.connect(LEDGER.as_uri() + '?mode=ro', uri=True)) as db:
+        assert db.execute('SELECT * FROM fixture_positions ORDER BY symbol').fetchall() == [
+            ('A',0,7), ('B',1,11)]
+    assert sha256(LEDGER.read_bytes()).hexdigest() == before_b, 'C11_STANDING_CUTOVER_CHANGED_BOOK'
+    revoke()
 assert len(marks()) == 2 and all(len(json.loads(p.read_bytes())['approval_sha']) == 64 for p in marks())
+print('C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES')
 
 with PaperState() as state:
     for args, expected in (

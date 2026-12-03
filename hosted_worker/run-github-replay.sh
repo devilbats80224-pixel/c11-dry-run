@@ -427,7 +427,7 @@ runpy.run_path("/ci/test_standing_native_consume.py",run_name="__main__")
 runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")' >"$out/standing-native-consume.log" 2>&1; then
         failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/standing-native-consume.log" | tail -n 1 || true)"
         printf '%s\n' '### C11 standing release native consumption' \
-          '- Case: two isolated test releases, native startup receipt, factory claim and inherited recheck pipe; repeat, identity mismatch and revoked policy.' \
+          '- Case: two isolated test releases, native startup receipt, factory claim and inherited recheck pipe; intervening closed/open positions, repeat, identity mismatch and revoked policy.' \
           '- Expected: one marker per verified release, no history factory claim after revocation.' \
           "- Actual / first confirmed phase: ${failure:-native test in setup or import; see standing-native-consume.log}." \
           >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -435,6 +435,7 @@ runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")' >"$out/s
         return 1
     fi
     cat "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_LAUNCH_WIRE_AUTHENTIC_RECHECK_PASS' "$out/standing-native-consume.log"
