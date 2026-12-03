@@ -249,16 +249,17 @@ def c11_locked_scope():
 
 def _standing_entry_inputs():
     """Fixed, release-independent trust pin and a separate per-attempt envelope."""
-    import re
+    import re,time
     from stage_pin import STANDING_TRUST_SHA
     from binding import canonical, load
-    from standing_release_receipt import BINDINGS
+    from standing_release_receipt import BINDINGS, verify
 
-    def read(root, filename, limit):
+    def read(root, filename, limit, *, must_be_root):
         fd=os.open(filename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
         with os.fdopen(fd,'rb') as stream:
             before=os.fstat(fd)
-            if (not stat.S_ISREG(before.st_mode) or before.st_uid!=0
+            if (not stat.S_ISREG(before.st_mode)
+                    or (must_be_root and before.st_uid!=0)
                     or before.st_mode&0o022 or before.st_nlink!=1
                     or not os.fstatvfs(fd).f_flag&os.ST_RDONLY or not 1<=before.st_size<=limit):
                 raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
@@ -270,15 +271,22 @@ def _standing_entry_inputs():
             raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
         return doc,data
 
-    directory=os.open('/run/c11-standing-inputs',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    try:
-        st=os.fstat(directory)
-        if st.st_uid!=0 or st.st_mode&0o022 or not os.fstatvfs(directory).f_flag&os.ST_RDONLY:
-            raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
-        pins,payload=read(directory,'trust.json',1024)
-        envelope,_=read(directory,'release.json',24576)
-    finally:
-        os.close(directory)
+    def read_at(path, name, limit, *, must_be_root):
+        directory=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            st=os.fstat(directory)
+            if ((must_be_root and st.st_uid!=0) or st.st_mode&0o022
+                    or not os.fstatvfs(directory).f_flag&os.ST_RDONLY):
+                raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
+            return read(directory,name,limit,must_be_root=must_be_root)
+        finally:
+            os.close(directory)
+
+    # Only independently enrolled PUBLIC trust is provisioned in the sealed image.
+    # Docker Desktop file sharing doesn't preserve the host UID reliably, so a
+    # host bind can carry only untrusted signed data, never a trust anchor.
+    pins,payload=read_at('/opt/c11_owned_modules','standing_public_trust.json',1024,must_be_root=True)
+    envelope,_=read_at('/run/c11-standing-inputs','release.json',24576,must_be_root=False)
     if (type(STANDING_TRUST_SHA) is not str or sha256(payload).hexdigest()!=STANDING_TRUST_SHA
             or set(pins)!={'schema','release_public_key','policy_public_key','scope_digest','ledger_digest'}
             or pins['schema']!='C11_STANDING_ENTRY_TRUST_V1'
@@ -298,12 +306,16 @@ def _standing_entry_inputs():
             or any(attempt[k]!=pins[k] for k in ('scope_digest','ledger_digest'))
             or attempt['candidate_runtime']!=RUNTIME_SHA or attempt['catalog_digest']!=CATALOG_SHA):
         raise PermissionError('C11_STANDING_BOOTSTRAP_BINDING_REFUSED')
-    # The native gate checks the whole signed ticket, independent trusted keys,
-    # and fresh policy before consuming. Extra envelope data cannot supply a pin.
-    return dict(ticket=ticket,signature=hexbytes(envelope,'signature',72),
-                release_public_key=hexbytes(pins,'release_public_key',65),
-                expected={k:attempt[k] for k in BINDINGS},
-                policy_public_key=hexbytes(pins,'policy_public_key',65),
+    signature=hexbytes(envelope,'signature',72)
+    release_key=hexbytes(pins,'release_public_key',65)
+    policy_key=hexbytes(pins,'policy_public_key',65)
+    expected={k:attempt[k] for k in BINDINGS}
+    if release_key==policy_key or not verify(ticket,signature,release_key,expected,time.time_ns()//1_000_000):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_SIGNATURE_REFUSED')
+    # The gate still independently verifies the signature and current live
+    # policy twice before writing through the normal one-shot native lock.
+    return dict(ticket=ticket,signature=signature,release_public_key=release_key,
+                expected=expected,policy_public_key=policy_key,
                 inherited_history_quarantine=scope,reply_fd=0,request_fd=1)
 
 
