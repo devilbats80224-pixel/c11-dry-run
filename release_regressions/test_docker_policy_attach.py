@@ -1,0 +1,42 @@
+"""Host ⇄ Docker attach check using the real bounded wire, never the paper volume."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from launcher_policy_relay import relay_policy_exchange
+
+image, overlay = sys.argv[1], sys.argv[2:]
+source=Path(__file__).resolve().parent.parent/'hosted_worker/source/c11_owned_modules'
+cmd=['docker','create','-i','--pull','never','--network','none','--read-only','--cap-drop','ALL',
+     '--security-opt=no-new-privileges','--user','1000:2000']
+if overlay:
+    assert overlay==['--development-overlay']
+    cmd+=['--mount',f'type=bind,src={source}/standing_launch_wire.py,dst=/opt/c11_owned_modules/standing_launch_wire.py,readonly']
+probe=r'''
+import sys
+sys.path.insert(0,'/opt/c11_owned_modules')
+from standing_launch_wire import PolicyWire
+wire=PolicyWire(0,1,timeout_s=5)
+for index in (1,2):
+    c=str(index)*64
+    status,sig=wire(c,'f'*64)
+    assert (status,sig)==(c.encode(),b'12345678')
+'''
+cid=subprocess.check_output(cmd+['--entrypoint','python',image,'-B','-c',probe],text=True,timeout=20).strip()
+seen=[]
+def fixture_provider(challenge,digest):
+    assert digest=='f'*64
+    seen.append(challenge)
+    return challenge.encode(), b'12345678'
+try:
+    proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    with proc.stdin,proc.stdout:
+        for _ in range(2):
+            relay_policy_exchange(proc.stdout.fileno(),proc.stdin.fileno(),fixture_provider,timeout_s=5)
+        proc.stdin.close()
+        assert proc.wait(timeout=8)==0
+    assert seen==['1'*64,'2'*64]
+finally:
+    subprocess.run(['docker','rm','-f',cid],check=True,capture_output=True,timeout=15)
+print('C11_DOCKER_ATTACHED_POLICY_PIPE_PASS')
