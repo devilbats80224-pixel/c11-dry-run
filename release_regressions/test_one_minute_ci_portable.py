@@ -298,7 +298,7 @@ class HistoricalPaperReferenceChecks(unittest.TestCase):
                 self.assertGreater(verify(case),0)
 
 
-class HostReleaseReadinessChecks(host_release_tests.TestHostProof):
+class HostReleaseReadinessChecks(host_release_tests.TestHostProof, host_release_tests.TestPaperSnapshotHandoff):
     """Register the host check in the existing protected portable suite."""
 
 # Everything below is a no-admin, no-container, no-ledger CI fixture. A

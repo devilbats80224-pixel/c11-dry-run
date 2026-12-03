@@ -88,3 +88,24 @@ class TestHostProof(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+class TestPaperSnapshotHandoff(unittest.TestCase):
+    def test_does_not_presuppose_holding_count(self):
+        from host_release_readiness import compare_paper_snapshot
+        for n in (0,1,2,17):
+            state={'ledger_binding':'1'*64,'held_position_fingerprint':'2'*64,
+                   'open':n,'orders_open':0,'unconfirmed':0,'source_db_versions_stable':True,
+                   'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'3'*64,'intents.sqlite':'4'*64}}
+            self.assertEqual(compare_paper_snapshot(state,dict(state)),n)
+
+    def test_refuses_pending_intent_changed_state_or_wrong_ledger(self):
+        from host_release_readiness import compare_paper_snapshot
+        state={'ledger_binding':'1'*64,'held_position_fingerprint':'2'*64,
+               'open':0,'orders_open':0,'unconfirmed':0,'source_db_versions_stable':True,
+               'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'3'*64,'intents.sqlite':'4'*64}}
+        for update in ({'open':1},{'open':False},{'orders_open':1},{'unconfirmed':1},
+                       {'ledger_binding':'5'*64},{'held_position_fingerprint':'6'*64},
+                       {'source_db_versions_stable':False},
+                       {'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'7'*64,'intents.sqlite':'4'*64}}):
+            with self.assertRaises(ReadinessError):
+                compare_paper_snapshot(state,dict(state,**update))

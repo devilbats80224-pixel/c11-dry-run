@@ -23,6 +23,29 @@ def require(value, label):
         raise ReadinessError(label)
 
 
+def compare_paper_snapshot(before, current):
+    """Compare two trusted readonly restore receipts; never grant authority."""
+    digest=re.compile(r'[a-f0-9]{64}')
+    names={'trades.c11.paper.sqlite','intents.sqlite'}
+    is_digest=lambda x: type(x) is str and digest.fullmatch(x)
+    for r in (before,current):
+        require(type(r) is dict and r.get('source_db_versions_stable') is True,
+                'C11_HOST_LEDGER_NOT_STABLE')
+        require(type(r.get('open')) is int and r['open']>=0,
+                'C11_HOST_HOLD_COUNT_UNVERIFIED')
+        require(all(type(r.get(k)) is int and r[k]==0 for k in ('orders_open','unconfirmed')),
+                'C11_HOST_PENDING_OR_UNCONFIRMED')
+        require(all(is_digest(r.get(k)) for k in ('ledger_binding','held_position_fingerprint')),
+                'C11_HOST_LEDGER_IDENTITY_UNVERIFIED')
+        hashes=r.get('restored_full_logical_hashes')
+        require(type(hashes) is dict and set(hashes)==names and all(is_digest(x) for x in hashes.values()),
+                'C11_HOST_RESTORE_HASH_UNVERIFIED')
+    require(all(before[k]==current[k] for k in ('ledger_binding','open','held_position_fingerprint',
+                                                'restored_full_logical_hashes')),
+            'C11_HOST_PAPER_CHANGED_BEFORE_START')
+    return current['open']
+
+
 def verify(pr, run, names, head, merged, effective, packaged_source, merged_tree, packaged_tree):
     require(all(type(s) is str and SHA.fullmatch(s) for s in (
         head, merged, effective, packaged_source, merged_tree, packaged_tree)), 'C11_HOST_GIT_PINS_INVALID')
