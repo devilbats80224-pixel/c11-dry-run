@@ -342,11 +342,15 @@ class TestMacStandingProvider(unittest.TestCase):
                            sort_keys=True,separators=(',',':')).encode()
         base='sha256:'+'1'*64
         pins=f'RUNTIME_SHA={"a"*64!r}\nCATALOG_SHA={"b"*64!r}\nAUTH_SHA=None\n'.encode()
-        items=standing_overlay_files(base,base,pins,fixture,enrolled_digest=sha256(fixture).hexdigest())
+        options=dict(enrolled_digest=sha256(fixture).hexdigest(),
+                     verified_local_alias='c11-reviewed-overlay:'+'1'*12+'-'+'2'*16)
+        items=standing_overlay_files(base,base,pins,fixture,**options)
         self.assertEqual(set(items),{'Dockerfile','stage_pin.py','standing_public_trust.json'})
         self.assertEqual(items['standing_public_trust.json'],fixture)
         self.assertIn(b'COPY --chown=0:0 --chmod=0444 standing_public_trust.json ',items['Dockerfile'])
         self.assertNotIn(b'ENTRYPOINT',items['Dockerfile'])
         self.assertNotIn(b'RUN ',items['Dockerfile'])
         with self.assertRaisesRegex(ValueError,'C11_STANDING_STAGE_IMAGE_UNVERIFIED'):
-            standing_overlay_files('sha256:'+'0'*64,base,pins,fixture,enrolled_digest=sha256(fixture).hexdigest())
+            standing_overlay_files('sha256:'+'0'*64,base,pins,fixture,**options)
+        with self.assertRaisesRegex(ValueError,'C11_STANDING_STAGE_IMAGE_UNVERIFIED'):
+            standing_overlay_files(base,base,pins,fixture,**dict(options,verified_local_alias='other:latest'))

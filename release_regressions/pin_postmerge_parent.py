@@ -80,22 +80,27 @@ def bind_standing_stage(stage_text, trust_bytes, *, enrolled_digest):
 
 
 def standing_overlay_files(observed_base_config, approved_base_config, stage_bytes,
-                           trust_bytes, *, enrolled_digest):
+                           trust_bytes, *, enrolled_digest, verified_local_alias):
     """Build-context bytes only, for a final image derived from a verified local base.
 
     The previous package/tree/OCI manifest verification remains mandatory.
     The two config IDs are the current Docker image ID and the independently
     verified digest of its config, not a tag and not the OCI manifest digest.
-    Final image verification is separate; no process is started here.
+    The Docker builder needs a local alias: callers must reserve an unused alias
+    and verify its config ID both before and after the build. The same reviewed
+    OCI evidence and final effective-launch checks remain mandatory.
     """
     if (type(observed_base_config) is not str or not IMAGE.fullmatch(observed_base_config)
             or observed_base_config != approved_base_config
+            or type(verified_local_alias) is not str
+            or not re.fullmatch(r'c11-reviewed-overlay:'+observed_base_config[7:19]+r'-[0-9a-f]{16}',
+                                verified_local_alias)
             or type(stage_bytes) is not bytes or not 1 <= len(stage_bytes) <= 8192):
         raise ValueError('C11_STANDING_STAGE_IMAGE_UNVERIFIED')
     stage = bind_standing_stage(stage_bytes.decode('ascii'), trust_bytes,
                                 enrolled_digest=enrolled_digest)
     dockerfile = (
-        f'FROM {approved_base_config}\n'
+        f'FROM {verified_local_alias}\n'
         'COPY --chown=0:0 --chmod=0444 stage_pin.py /opt/c11_owned_modules/stage_pin.py\n'
         'COPY --chown=0:0 --chmod=0444 standing_public_trust.json /opt/c11_owned_modules/standing_public_trust.json\n'
     )
