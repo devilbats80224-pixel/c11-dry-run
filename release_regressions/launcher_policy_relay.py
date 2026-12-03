@@ -278,3 +278,39 @@ def fresh_paper_policy_issuer(read_policy, lookup_verified_release, issue_witnes
         return issue_witness(challenge, receipt_sha256, dict(expected))
 
     return issue
+
+
+def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, verified_code_identity):
+    """Preflight proposed bundle bytes; never register, start, or grant policy.
+
+    The verifier of the installed package must supply the expected hash and the
+    platform code-identity verdict independently of the candidate package.
+    """
+    from hashlib import sha256
+    import plistlib
+    from xml.parsers.expat import ExpatError
+
+    class UniqueKeys(dict):
+        def __setitem__(self, key, value):
+            if key in self:
+                raise ValueError('duplicate plist key')
+            super().__setitem__(key, value)
+
+    if type(plist_bytes) is not bytes or not 1 <= len(plist_bytes) <= 4096:
+        raise ValueError('C11_HOST_POLICY_PACKAGE_SPEC_DENIED')
+    try:
+        spec = plistlib.loads(plist_bytes, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
+    except (ValueError, TypeError, OverflowError, ExpatError, plistlib.InvalidFileException) as exc:
+        raise ValueError('C11_HOST_POLICY_PACKAGE_SPEC_DENIED') from exc
+    if (type(spec) is not UniqueKeys
+            or set(spec) != {'Label', 'BundleProgram', 'RunAtLoad'}
+            or spec['Label'] != 'org.pokadot.paper-release'
+            or spec['BundleProgram'] != 'Contents/MacOS/paper-release-policy'
+            or spec['RunAtLoad'] is not False):
+        raise ValueError('C11_HOST_POLICY_PACKAGE_SPEC_DENIED')
+    if (verified_code_identity is not True
+            or type(expected_sha256) is not str or not _HASH.fullmatch(expected_sha256)
+            or type(helper_bytes) is not bytes or not 1 <= len(helper_bytes) <= 32 * 1024 * 1024
+            or sha256(helper_bytes).hexdigest() != expected_sha256):
+        raise PermissionError('C11_HOST_POLICY_PACKAGE_IDENTITY_DENIED')
+    return 'PACKAGE_VERIFIED_NOT_ENROLLED'

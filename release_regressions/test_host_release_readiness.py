@@ -250,3 +250,33 @@ class TestMacStandingProvider(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError,'POLICY_BINDING_DENIED'):
                 issue('4'*64,approved[0])
         self.assertEqual(len(issued),2)
+
+    def test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary(self):
+        import plistlib
+        from launcher_policy_relay import check_mac_helper_package
+        helper = b'isolated helper fixture'
+        pinned = sha256(helper).hexdigest()
+        spec = dict(Label='org.pokadot.paper-release',
+                    BundleProgram='Contents/MacOS/paper-release-policy',
+                    RunAtLoad=False)
+        payload = plistlib.dumps(spec)
+        def check(data=payload, binary=helper, identity=True):
+            return check_mac_helper_package(data, binary, expected_sha256=pinned,
+                                            verified_code_identity=identity)
+        self.assertEqual(check(), 'PACKAGE_VERIFIED_NOT_ENROLLED')
+        for bad in (
+            dict(spec, ProgramArguments=['/bin/sh']),
+            dict(spec, EnvironmentVariables={'PYTHONPATH':'/tmp'}),
+            dict(spec, BundleProgram='../other'),
+            dict(spec, RunAtLoad=1),
+            dict(spec, Label='org.pokadot.not-the-policy'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'POLICY_PACKAGE_SPEC_DENIED'):
+                check(plistlib.dumps(bad))
+        for invalid in (b'<plist><dict>', payload.replace(b'<dict>', b'<dict><key>RunAtLoad</key><false/>', 1)):
+            with self.assertRaisesRegex(ValueError, 'POLICY_PACKAGE_SPEC_DENIED'):
+                check(invalid)
+        with self.assertRaisesRegex(PermissionError, 'POLICY_PACKAGE_IDENTITY_DENIED'):
+            check(binary=helper+b'changed')
+        with self.assertRaisesRegex(PermissionError, 'POLICY_PACKAGE_IDENTITY_DENIED'):
+            check(identity=False)
