@@ -4,6 +4,8 @@ import re
 
 from binding import canonical, load
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 SCHEMA = 'C11_PAPER_STANDING_RELEASE_V1'
@@ -17,6 +19,29 @@ FIELDS = BINDINGS | {'schema','operation','issuer','issued_ms','expires_ms',
                      'owner_policy_since_ms','finish_checks_ms','nonce'}
 
 
+def _supported_pin(key):
+    # Format derives solely from the independently enrolled public-key pin,
+    # never an algorithm name submitted by the release requester.
+    return type(key) is bytes and (len(key)==32 or (len(key)==65 and key[0]==4))
+
+
+def _verify_signature(key, signature, data):
+    if not _supported_pin(key) or type(signature) is not bytes:
+        raise ValueError('C11_SIGNING_PIN_OR_SIGNATURE_BAD_FORMAT')
+    if len(key)==32:
+        if len(signature)!=64:
+            raise ValueError('C11_ED25519_SIGNATURE_BAD_FORMAT')
+        Ed25519PublicKey.from_public_bytes(key).verify(signature,data)
+        return
+    if not 8<=len(signature)<=72:
+        raise ValueError('C11_P256_SIGNATURE_BAD_LENGTH')
+    r,s=utils.decode_dss_signature(signature)
+    if not r or not s or utils.encode_dss_signature(r,s)!=signature:
+        raise ValueError('C11_P256_SIGNATURE_BAD_FORMAT')
+    ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),key).verify(
+        signature,data,ec.ECDSA(hashes.SHA256()))
+
+
 def verify(data, signature, trusted_public_key, expected, now_ms):
     """Expected bindings and the trust key must come from the trusted caller.
 
@@ -24,8 +49,7 @@ def verify(data, signature, trusted_public_key, expected, now_ms):
     closed. This is not a substitute for the existing one-shot writer lock.
     """
     if (type(now_ms) is not int or type(expected) is not dict or set(expected)!=BINDINGS
-            or type(trusted_public_key) is not bytes or len(trusted_public_key)!=32
-            or type(signature) is not bytes or len(signature)!=64):
+            or not _supported_pin(trusted_public_key)):
         return False
     try:
         d=load(data,8192)
@@ -47,7 +71,7 @@ def verify(data, signature, trusted_public_key, expected, now_ms):
         if (any(type(t) is not int for t in (approved,ready,issued,expires))
                 or not 0<=approved<=ready<=issued<=now_ms<expires<=issued+900_000):
             return False
-        Ed25519PublicKey.from_public_bytes(trusted_public_key).verify(signature,data)
+        _verify_signature(trusted_public_key,signature,data)
         return True
     except (ValueError,TypeError,KeyError,UnicodeError,InvalidSignature):
         return False
@@ -62,8 +86,7 @@ def verify_current_release(data, signature, release_key, expected, challenge,
     do not load them from a release package, caller data, or a CI artifact.
     This pure function cannot obtain policy status, grant authority, or start.
     """
-    if (type(policy_key) is not bytes or len(policy_key)!=32 or policy_key==release_key
-            or type(status_signature) is not bytes or len(status_signature)!=64
+    if (not _supported_pin(policy_key) or policy_key==release_key
             or type(challenge) is not str or not HASH.fullmatch(challenge)
             or not verify(data,signature,release_key,expected,now_ms)):
         return False
@@ -86,7 +109,7 @@ def verify_current_release(data, signature, release_key, expected, challenge,
             return False
         if observed<load(data,8192)['issued_ms']:
             return False
-        Ed25519PublicKey.from_public_bytes(policy_key).verify(status_signature,status_data)
+        _verify_signature(policy_key,status_signature,status_data)
         return True
     except (ValueError,TypeError,KeyError,UnicodeError,InvalidSignature):
         return False
