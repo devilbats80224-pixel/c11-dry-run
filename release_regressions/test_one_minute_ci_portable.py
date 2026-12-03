@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import test_stopped_paper_adjustment as stopped_adjustment_tests
+import test_host_release_readiness as host_release_tests
 
 HERE = Path(__file__).resolve().parent
 image = runpy.run_path(str(HERE / 'check_one_minute_image.py'))
@@ -288,3 +289,7 @@ class HistoricalPaperReferenceChecks(unittest.TestCase):
         for case in PINS:
             with self.subTest(case=case):
                 self.assertGreater(verify(case),0)
+
+
+class HostReleaseReadinessChecks(host_release_tests.TestHostProof):
+    """Register the host check in the existing protected portable suite."""
