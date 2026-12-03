@@ -249,3 +249,32 @@ def read_mac_admin_paper_policy():
                                       0, _assert_darwin_no_extended_acl)
     finally:
         os.close(fd)
+
+
+def fresh_paper_policy_issuer(read_policy, lookup_verified_release, issue_witness):
+    """Compose independently bound capabilities; never load them from the probe.
+
+    lookup_verified_release must return expected bindings only after verifying
+    the exact unexpired signed release and its independently pinned evidence.
+    issue_witness is an existing separately trusted authority, not supplied here.
+    No policy value or response is cached across invocations.
+    """
+    from hashlib import sha256
+    keys = ('policy_revision', 'ledger_digest', 'scope_digest')
+
+    def issue(challenge, receipt_sha256):
+        if not all(type(v) is str and _HASH.fullmatch(v) for v in (challenge, receipt_sha256)):
+            raise ValueError('C11_HOST_POLICY_RELAY_PROBE_FORMAT')
+        expected = lookup_verified_release(receipt_sha256)
+        if type(expected) is not dict:
+            raise PermissionError('C11_HOST_POLICY_BINDING_DENIED')
+        policy = read_policy()  # Re-read after release lookup, immediately before issuance.
+        if (type(policy) is not dict or policy.get('state') != 'active'
+                or policy.get('schema') != 'PAPER_LAUNCH_POLICY_V1'
+                or type(expected.get('policy_revision')) is not int
+                or any(k not in expected or policy.get(k) != expected[k] for k in keys)
+                or sha256(frame(policy)).hexdigest() != expected.get('policy_digest')):
+            raise PermissionError('C11_HOST_POLICY_BINDING_DENIED')
+        return issue_witness(challenge, receipt_sha256, dict(expected))
+
+    return issue

@@ -1,5 +1,6 @@
 """Host ⇄ Docker attach check using the real bounded wire, never the paper volume."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import os
 import socket
 from pathlib import Path
@@ -9,14 +10,17 @@ import tempfile
 
 from launcher_policy_relay import (
     _query_system_provider, _read_protected_policy, frame,
-    relay_policy_exchange, serve_policy_connection,
+    fresh_paper_policy_issuer, relay_policy_exchange, serve_policy_connection,
 )
 
 if sys.argv[1:] == ['--check-policy-storage']:
     import unittest
     from test_host_release_readiness import TestMacStandingProvider
-    result = unittest.TextTestRunner().run(TestMacStandingProvider(
-        'test_standing_policy_source_rejects_mutable_or_substituted_files'))
+    result = unittest.TextTestRunner().run(unittest.TestSuite(
+        TestMacStandingProvider(name) for name in (
+            'test_standing_policy_source_rejects_mutable_or_substituted_files',
+            'test_policy_binds_only_verified_release_and_rechecks_at_issuance',
+        )))
     raise SystemExit(0 if result.wasSuccessful() else 1)
 
 image, overlay = sys.argv[1], sys.argv[2:]
@@ -55,16 +59,24 @@ def fixture_provider(challenge,digest):
         policy.chmod(0o600)
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            def verified_receipt(value):
-                current = _read_protected_policy(fd, ('policy.json',), os.getuid())
-                return current == grant and value == 'f' * 64
+            expected = {k: grant[k] for k in ('policy_revision', 'ledger_digest', 'scope_digest')}
+            expected['policy_digest'] = sha256(frame(grant)).hexdigest()
+
+            def lookup(value):
+                return dict(expected) if value == 'f' * 64 else None
+
+            issuer = fresh_paper_policy_issuer(
+                lambda: _read_protected_policy(fd, ('policy.json',), os.getuid()),
+                lookup,
+                lambda c, d, _: isolated_issuer(c,d),
+            )
 
             client, server = socket.socketpair()
             with client, server, ThreadPoolExecutor(max_workers=1) as executor:
                 incoming = executor.submit(serve_policy_connection, server,
                                            allowed_uid=os.getuid() or 1000,
-                                           verified_receipt=verified_receipt,
-                                           issue=isolated_issuer,
+                                           verified_receipt=lambda value: lookup(value) is not None,
+                                           issue=issuer,
                                            peer_ids=lambda _: (os.getuid() or 1000, os.getgid()))
                 answer = _query_system_provider(client, challenge, digest, lambda _: (0, 0))
                 incoming.result(timeout=3)

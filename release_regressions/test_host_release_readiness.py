@@ -223,3 +223,30 @@ class TestMacStandingProvider(unittest.TestCase):
                 self.assertEqual(read()['state'], 'revoked')
             finally:
                 os.close(fd)
+
+    def test_policy_binds_only_verified_release_and_rechecks_at_issuance(self):
+        from launcher_policy_relay import fresh_paper_policy_issuer, frame
+        original = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active',
+                        policy_revision=2, ledger_digest='b' * 64, scope_digest='c' * 64)
+        state = dict(original)
+        issued = []
+        approved = ('d' * 64, 'e' * 64)
+        expected = {k: original[k] for k in ('policy_revision', 'ledger_digest', 'scope_digest')}
+        expected['policy_digest'] = sha256(frame(original)).hexdigest()
+        def downstream(challenge, digest, binding):
+            issued.append((challenge, digest, binding))
+            return b'witness', b'12345678'
+        issue = fresh_paper_policy_issuer(lambda: dict(state),
+                                         lambda digest: expected if digest in approved else None,
+                                         downstream)
+        for index, digest in enumerate(approved, start=1):
+            self.assertEqual(issue(str(index)*64,digest), (b'witness',b'12345678'))
+        self.assertEqual(len(issued),2)
+        with self.assertRaisesRegex(PermissionError,'POLICY_BINDING_DENIED'):
+            issue('3'*64,'f'*64)
+        for key,value in (('state','revoked'), ('ledger_digest','f'*64),
+                          ('scope_digest','f'*64), ('policy_revision',3)):
+            state = dict(original, **{key:value})
+            with self.assertRaisesRegex(PermissionError,'POLICY_BINDING_DENIED'):
+                issue('4'*64,approved[0])
+        self.assertEqual(len(issued),2)
