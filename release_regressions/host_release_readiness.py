@@ -1,10 +1,11 @@
 """Read-only protected-main release evidence. Never authorizes or starts a service."""
 from argparse import ArgumentParser
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 import json
 import re
 import subprocess
+import tarfile
 import zipfile
 
 
@@ -57,7 +58,62 @@ def tree(repo, commit):
     return command('git','-C',repo,'rev-parse','--verify',commit+'^{tree}').strip()
 
 
-def inspect(pr_number, run_id, downloaded, repo):
+def package_image_id(archive):
+    require(archive.namelist().count('image.iid')==1
+            and archive.getinfo('image.iid').file_size in (71,72),'C11_HOST_PACKAGE_IMAGE_ID_MISSING')
+    raw=archive.read('image.iid')
+    iid=raw.removesuffix(b'\n').decode('ascii',errors='replace')
+    require(SHA256.fullmatch(iid),'C11_HOST_PACKAGE_IMAGE_ID_INVALID')
+    return iid
+
+
+def package_manifest_id(archive, config_id):
+    # BuildKit's image.iid is the config digest. Docker Desktop's
+    # containerd image store identifies this archive by its manifest digest.
+    require(archive.namelist().count('image.tar.gz')==1,'C11_HOST_IMAGE_ARCHIVE_MISSING')
+    small={}
+    with archive.open('image.tar.gz') as raw, tarfile.open(fileobj=raw,mode='r|gz') as tar:
+        for member in tar:
+            name=member.name
+            if name!='index.json' and not re.fullmatch(r'blobs/sha256/[a-f0-9]{64}',name):
+                continue
+            if not member.isfile() or member.size>65536:
+                continue
+            require(len(small)<128 and name not in small,'C11_HOST_OCI_METADATA_AMBIGUOUS')
+            with tar.extractfile(member) as f:
+                small[name]=f.read()
+    index=json.loads(small.get('index.json',b'{}'))
+    items=index.get('manifests')
+    require(type(items) is list and len(items)==1,'C11_HOST_OCI_INDEX_AMBIGUOUS')
+    desc=items[0]
+    manifest_id=desc.get('digest')
+    mime='application/vnd.oci.image.manifest.v1+json'
+    require(type(manifest_id) is str and SHA256.fullmatch(manifest_id)
+            and desc.get('mediaType')==mime,'C11_HOST_OCI_DESCRIPTOR_INVALID')
+    body=small.get('blobs/'+manifest_id.replace(':','/'),b'')
+    require(len(body)==desc.get('size') and 'sha256:'+sha256(body).hexdigest()==manifest_id,
+            'C11_HOST_OCI_MANIFEST_DIGEST_MISMATCH')
+    manifest=json.loads(body)
+    require(manifest.get('mediaType')==mime and manifest.get('config',{}).get('digest')==config_id,
+            'C11_HOST_OCI_CONFIG_MISMATCH')
+    return manifest_id
+
+
+def verify_local_image(config_id, manifest_id, requested, observed):
+    require(all(type(x) is str and SHA256.fullmatch(x) for x in (config_id,manifest_id,requested))
+            and requested in (config_id,manifest_id),'C11_HOST_IMAGE_NOT_PINNED_TO_ARTIFACT')
+    require(type(observed) is list and len(observed)==1 and type(observed[0]) is dict,
+            'C11_HOST_EXACT_LOCAL_IMAGE_MISSING')
+    actual=observed[0]
+    descriptor=actual.get('Descriptor')
+    require(actual.get('Id')==requested and actual.get('Os')=='linux'
+            and actual.get('Architecture')=='arm64'
+            and (requested==config_id or isinstance(descriptor,dict) and descriptor.get('digest')==manifest_id),
+            'C11_HOST_LOCAL_IMAGE_MISMATCH')
+    return requested
+
+
+def inspect(pr_number, run_id, downloaded, repo, local_image=None):
     pr=gh('pr','view',str(pr_number),'-R',REPO,'--json','state,baseRefName,headRefOid,mergeCommit')
     run=gh('run','view',str(run_id),'-R',REPO,'--json','event,headSha,status,conclusion,jobs')
     branch=gh('api',f'repos/{REPO}/branches/main/protection/required_status_checks')
@@ -80,6 +136,13 @@ def inspect(pr_number, run_id, downloaded, repo):
             require(z.namelist().count('source.sha')==1 and z.getinfo('source.sha').file_size==41,
                     'C11_HOST_ARTIFACT_SOURCE_MISSING')
             package_source=z.read('source.sha').decode('ascii').rstrip('\n')
+            pinned_image=package_image_id(z)
+            manifest_id=None
+            if local_image is not None:
+                manifest_id=package_manifest_id(z,pinned_image)
+                require(local_image in (pinned_image,manifest_id),'C11_HOST_IMAGE_NOT_PINNED_TO_ARTIFACT')
+                observed=json.loads(command('docker','image','inspect',local_image))
+                verify_local_image(pinned_image,manifest_id,local_image,observed)
     merged=pr['mergeCommit']['oid']
     head=pr['headRefOid']
     require(type(package_source) is str and SHA.fullmatch(package_source),'C11_HOST_PACKAGED_COMMIT_INVALID')
@@ -87,7 +150,8 @@ def inspect(pr_number, run_id, downloaded, repo):
     require(len(expected_parents)==3 and expected_parents[0]==package_source and expected_parents[2]==head,
             'C11_HOST_SYNTHETIC_MERGE_PARENTS_MISMATCH')
     result=verify(pr,run,names,head,merged,expected_parents[0],package_source,tree(repo,merged),tree(repo,package_source))
-    return dict(result,github_artifact_digest=expected,github_artifact_id=artifacts[0]['id'])
+    return dict(result,github_artifact_digest=expected,github_artifact_id=artifacts[0]['id'],
+                packaged_config_id=pinned_image,packaged_manifest_id=manifest_id,verified_local_image_id=local_image)
 
 
 if __name__=='__main__':
@@ -96,10 +160,11 @@ if __name__=='__main__':
     p.add_argument('run',type=int)
     p.add_argument('artifact',type=Path)
     p.add_argument('repository')
+    p.add_argument('--local-image', help='Compare an already-loaded image by immutable ID, read-only')
     a=p.parse_args()
     if a.pr<=0 or a.run<=0:
         p.error('positive PR and run IDs required')
     try:
-        print(json.dumps(inspect(a.pr,a.run,a.artifact,a.repository),sort_keys=True))
-    except (OSError,subprocess.SubprocessError,ValueError,KeyError,TypeError,zipfile.BadZipFile) as e:
+        print(json.dumps(inspect(a.pr,a.run,a.artifact,a.repository,a.local_image),sort_keys=True))
+    except (OSError,subprocess.SubprocessError,ValueError,KeyError,AttributeError,TypeError,tarfile.TarError,zipfile.BadZipFile) as e:
         raise SystemExit(str(e) if isinstance(e,ReadinessError) else 'C11_HOST_EVIDENCE_UNAVAILABLE') from None
