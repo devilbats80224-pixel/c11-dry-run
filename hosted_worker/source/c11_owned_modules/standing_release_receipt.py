@@ -51,3 +51,42 @@ def verify(data, signature, trusted_public_key, expected, now_ms):
         return True
     except (ValueError,TypeError,KeyError,UnicodeError,InvalidSignature):
         return False
+
+
+def verify_current_release(data, signature, release_key, expected, challenge,
+                           status_data, status_signature, policy_key, now_ms):
+    """Check separate fresh policy status for this exact release and challenge.
+
+    Invoke at preflight and again with a new unpredictable challenge under the
+    canonical writer lock. Both trust pins must come from independent enrollment;
+    do not load them from a release package, caller data, or a CI artifact.
+    This pure function cannot obtain policy status, grant authority, or start.
+    """
+    if (type(policy_key) is not bytes or len(policy_key)!=32 or policy_key==release_key
+            or type(status_signature) is not bytes or len(status_signature)!=64
+            or type(challenge) is not str or not HASH.fullmatch(challenge)
+            or not verify(data,signature,release_key,expected,now_ms)):
+        return False
+    try:
+        status=load(status_data,4096)
+        if (type(status) is not dict or set(status)!={
+                'schema','state','policy_revision','policy_digest','receipt_sha256',
+                'challenge','observed_ms','expires_ms'} or canonical(status)!=status_data):
+            return False
+        if (status['schema']!='C11_PAPER_CURRENT_POLICY_V1' or status['state']!='active'
+                or type(status['policy_revision']) is not int
+                or status['policy_revision']!=expected['policy_revision']
+                or status['policy_digest']!=expected['policy_digest']
+                or status['receipt_sha256']!=sha256(data).hexdigest()
+                or status['challenge']!=challenge):
+            return False
+        observed,expires=status['observed_ms'],status['expires_ms']
+        if (type(observed) is not int or type(expires) is not int
+                or not 0<=observed<=now_ms<expires<=observed+30_000):
+            return False
+        if observed<load(data,8192)['issued_ms']:
+            return False
+        Ed25519PublicKey.from_public_bytes(policy_key).verify(status_signature,status_data)
+        return True
+    except (ValueError,TypeError,KeyError,UnicodeError,InvalidSignature):
+        return False

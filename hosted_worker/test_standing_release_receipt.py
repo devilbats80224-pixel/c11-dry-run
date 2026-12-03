@@ -38,3 +38,35 @@ assert_reject(case, key=Ed25519PrivateKey.generate().public_key().public_bytes(E
 assert_reject(case, expected=dict(bind,policy_revision=14))
 assert not verify(good, sig, None, bind, now)
 print('C11_STANDING_RECEIPT_SIGNED_EXACT_PAPER_SCOPE_AFTER_CI')
+
+# A signed release alone doesn't prove the policy is still current. Each
+# caller-supplied challenge must be answered by a distinct policy authority.
+from standing_release_receipt import verify_current_release
+
+policy_authority = Ed25519PrivateKey.generate()
+policy_key = policy_authority.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+challenge = 'c' * 64
+witness = dict(schema='C11_PAPER_CURRENT_POLICY_V1', state='active',
+               policy_revision=bind['policy_revision'], policy_digest=bind['policy_digest'],
+               receipt_sha256=sha256(good).hexdigest(), challenge=challenge,
+               observed_ms=now-1, expires_ms=now+10_000)
+
+def check_status(doc, *, signer=policy_authority, key=policy_key, requested=challenge, t=now):
+    payload = raw(doc)
+    return verify_current_release(good, sig, public, bind, requested, payload,
+                                  signer.sign(payload), key, t)
+
+assert check_status(witness), 'C11_SIGNED_FRESH_SEPARATE_POLICY_REQUIRED'
+assert not check_status(dict(witness,state='revoked'))
+assert not check_status(dict(witness,policy_revision=14))
+assert not check_status(dict(witness,policy_digest='a'*64))
+assert not check_status(dict(witness,receipt_sha256='a'*64))
+assert not check_status(witness,requested='d'*64)
+assert not check_status(witness,t=witness['expires_ms'])
+assert not check_status(dict(witness,observed_ms=now+1))
+assert not check_status(dict(witness,expires_ms=now+30_001))
+assert not check_status(witness,signer=private,key=public)
+assert not check_status(witness,signer=private)
+assert not verify_current_release(good,sig,public,bind,challenge,None,None,policy_key,now)
+print('C11_STANDING_RELEASE_REQUIRES_FRESH_INDEPENDENT_POLICY_CHALLENGE')
+assert not check_status(dict(witness,observed_ms=case['issued_ms']-1,expires_ms=now+1))

@@ -12,3 +12,13 @@ cbe830efc9a31845d7347d47de1ede4fe2a36d97
 現有 Dot 授權來源只提供政策文字與版本，不提供受啟動器信任的簽章。須另有獨立簽發端與可驗撤銷狀態，其信任根不能由發布工作或憑證自己宣告。此 PR 尚不能換版；不建立正式金鑰，不修改正式入口或權限。正式整合必須另以實際候選映像驗證啟動、消耗防重、備份、回退及停機前後唯一寫入者。
 ## 保留項目與驗證
 隔離映像的測試只產生程序內臨時金鑰。測試資料、來源 SHA、流程摘要皆不授權現役操作。現有 launch 路徑不變，沒有放寬期限或簽章要求。
+
+## Independent current-policy proof
+A release signature alone must not activate a worker. The draft additionally
+checks a fresh challenge response signed by a separately enrolled policy key,
+bound to the exact release receipt digest and current policy revision. Missing,
+revoked, expired, replayed, wrong-release or wrong-key responses fail closed.
+Tests use disposable keys; no issuer, owner enrollment, transport, activation
+route or production key is added. Before activation, wire an authenticated
+status source and re-check using a fresh challenge under the canonical writer
+lock; the existing one-use marker must remain authoritative.
