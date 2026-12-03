@@ -122,3 +122,46 @@ def mac_system_policy_provider(challenge, digest):
         s.settimeout(2)
         s.connect('/var/run/org.pokadot.paper-release.sock')
         return _query_system_provider(s,challenge,digest,_darwin_peer_ids)
+
+
+def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_ids=_darwin_peer_ids):
+    """Serve one connected request using independently supplied release and policy authorities.
+
+    This is not a listener, enroller, or signer. Never derive the admitted UID,
+    verified receipt set, or issuer from client input. The issuer must enforce
+    the current policy and its own deadline; this adapter never grants access.
+    """
+    if type(allowed_uid) is not int or allowed_uid <= 0 or peer_ids(sock)[0] != allowed_uid:
+        raise PermissionError('C11_HOST_POLICY_PEER_DENIED')
+    deadline = time.monotonic() + 2
+    raw = bytearray()
+    while len(raw) < 256 and b'\n' not in raw:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('C11_HOST_POLICY_RECEIVER_TIMEOUT')
+        sock.settimeout(remaining)
+        packet = sock.recv(256 - len(raw))
+        if not packet:
+            break
+        raw.extend(packet)
+    try:
+        doc = json.loads(raw)
+        if (type(doc) is not dict or set(doc) != _FIELDS or frame(doc) != raw
+                or doc['schema'] != 'C11_POLICY_PROBE_V1'
+                or not all(type(doc[k]) is str and _HASH.fullmatch(doc[k])
+                           for k in ('challenge', 'receipt_sha256'))):
+            raise ValueError
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError('C11_HOST_POLICY_RELAY_PROBE_FORMAT') from exc
+    digest = doc['receipt_sha256']
+    if verified_receipt(digest) is not True:
+        raise PermissionError('C11_HOST_POLICY_RECEIPT_DENIED')
+    status, signature = issue(doc['challenge'], digest)
+    if (type(status) is not bytes or not 1 <= len(status) <= 4096
+            or type(signature) is not bytes or not 8 <= len(signature) <= 72):
+        raise ValueError('C11_HOST_POLICY_RELAY_REPLY_SHAPE')
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('C11_HOST_POLICY_RECEIVER_TIMEOUT')
+    sock.settimeout(remaining)
+    sock.sendall(frame(dict(schema='C11_POLICY_REPLY_V1', status=status.hex(), signature=signature.hex())))

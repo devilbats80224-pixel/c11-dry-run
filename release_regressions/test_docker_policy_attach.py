@@ -1,10 +1,12 @@
 """Host ⇄ Docker attach check using the real bounded wire, never the paper volume."""
-import json
+from concurrent.futures import ThreadPoolExecutor
+import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
 
-from launcher_policy_relay import relay_policy_exchange
+from launcher_policy_relay import _query_system_provider, relay_policy_exchange, serve_policy_connection
 
 image, overlay = sys.argv[1], sys.argv[2:]
 source=Path(__file__).resolve().parent.parent/'hosted_worker/source/c11_owned_modules'
@@ -25,10 +27,24 @@ for index in (1,2):
 '''
 cid=subprocess.check_output(cmd+['--entrypoint','python',image,'-B','-c',probe],text=True,timeout=20).strip()
 seen=[]
-def fixture_provider(challenge,digest):
+def isolated_issuer(challenge,digest):
     assert digest=='f'*64
     seen.append(challenge)
     return challenge.encode(), b'12345678'
+def fixture_provider(challenge,digest):
+    # Disposable transport fixture. No listening endpoint, enrollment,
+    # production identity or policy proof is constructed here.
+    client, server = socket.socketpair()
+    with client, server, ThreadPoolExecutor(max_workers=1) as executor:
+        incoming = executor.submit(serve_policy_connection, server,
+                                   allowed_uid=os.getuid() or 1000,
+                                   verified_receipt=lambda value: value == 'f' * 64,
+                                   issue=isolated_issuer,
+                                   peer_ids=lambda _: (os.getuid() or 1000, os.getgid()))
+        answer = _query_system_provider(client, challenge, digest, lambda _: (0, 0))
+        incoming.result(timeout=3)
+        return answer
+
 try:
     proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     with proc.stdin,proc.stdout:

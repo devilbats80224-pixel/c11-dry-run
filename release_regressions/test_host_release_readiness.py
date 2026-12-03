@@ -173,3 +173,21 @@ class TestMacStandingProvider(unittest.TestCase):
                 else:
                     self.assertEqual(_query_system_provider(a,'1'*64,'2'*64,lambda _: (0,0)),(b'\xaa',b'\xbb'*8))
                     self.assertEqual(json.loads(b.recv(256))['receipt_sha256'],'2'*64)
+    def test_receiver_requires_allowed_peer_and_verified_receipt(self):
+        from launcher_policy_relay import serve_policy_connection, frame
+        import socket
+        expected = 'b' * 64
+        for uid, digest, suffix, error in (
+            (503, expected, b'', 'PEER_DENIED'),
+            (501, 'c' * 64, b'', 'RECEIPT_DENIED'),
+            (501, expected, b'\n', 'PROBE_FORMAT'),
+        ):
+            a, b = socket.socketpair()
+            issued = []
+            with a, b:
+                b.sendall(frame(dict(schema='C11_POLICY_PROBE_V1', challenge='a' * 64,
+                                     receipt_sha256=digest)) + suffix)
+                with self.assertRaisesRegex((ValueError, PermissionError), error):
+                    serve_policy_connection(a, allowed_uid=501, verified_receipt=lambda x: x == expected,
+                                            issue=lambda *x: issued.append(x), peer_ids=lambda _: (uid, 20))
+                self.assertEqual(issued, [])
