@@ -247,9 +247,85 @@ def c11_locked_scope():
     return ScopedSeedFactory(review_catalog=Path('/opt/c11-reviewed-seeds'),review_pin=CATALOG_SHA,
                 runtime_manifest_sha=RUNTIME_SHA,expected_manifest_sha=RUNTIME_SHA,isolated_test=False)
 
+def _standing_entry_inputs():
+    """Fixed, release-independent trust pin and a separate per-attempt envelope."""
+    import re
+    from stage_pin import STANDING_TRUST_SHA
+    from binding import canonical, load
+    from standing_release_receipt import BINDINGS
+
+    def read(root, filename, limit):
+        fd=os.open(filename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
+        with os.fdopen(fd,'rb') as stream:
+            before=os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid!=0
+                    or before.st_mode&0o022 or before.st_nlink!=1
+                    or not os.fstatvfs(fd).f_flag&os.ST_RDONLY or not 1<=before.st_size<=limit):
+                raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
+            data=stream.read(limit+1)
+            if len(data)!=before.st_size or before!=os.fstat(fd):
+                raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
+        doc=load(data,limit)
+        if data!=canonical(doc):
+            raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
+        return doc,data
+
+    directory=os.open('/run/c11-standing-inputs',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        st=os.fstat(directory)
+        if st.st_uid!=0 or st.st_mode&0o022 or not os.fstatvfs(directory).f_flag&os.ST_RDONLY:
+            raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
+        pins,payload=read(directory,'trust.json',1024)
+        envelope,_=read(directory,'release.json',24576)
+    finally:
+        os.close(directory)
+    if (type(STANDING_TRUST_SHA) is not str or sha256(payload).hexdigest()!=STANDING_TRUST_SHA
+            or set(pins)!={'schema','release_public_key','policy_public_key','scope_digest','ledger_digest'}
+            or pins['schema']!='C11_STANDING_ENTRY_TRUST_V1'
+            or set(envelope)!={'schema','ticket','signature','history_quarantine'}
+            or envelope['schema']!='C11_STANDING_ENTRY_ENVELOPE_V1'):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_TRUST_REFUSED')
+
+    def hexbytes(doc,key,maximum):
+        v=doc[key]
+        if type(v) is not str or not 1<=len(v)//2<=maximum or not re.fullmatch(r'(?:[0-9a-f]{2})+',v):
+            raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
+        return bytes.fromhex(v)
+    ticket=hexbytes(envelope,'ticket',8192)
+    attempt=load(ticket,8192)
+    scope=tuple(envelope['history_quarantine']) if type(envelope['history_quarantine']) is list else None
+    if (scope is None or not BINDINGS.issubset(attempt)
+            or any(attempt[k]!=pins[k] for k in ('scope_digest','ledger_digest'))
+            or attempt['candidate_runtime']!=RUNTIME_SHA or attempt['catalog_digest']!=CATALOG_SHA):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_BINDING_REFUSED')
+    # The native gate checks the whole signed ticket, independent trusted keys,
+    # and fresh policy before consuming. Extra envelope data cannot supply a pin.
+    return dict(ticket=ticket,signature=hexbytes(envelope,'signature',72),
+                release_public_key=hexbytes(pins,'release_public_key',65),
+                expected={k:attempt[k] for k in BINDINGS},
+                policy_public_key=hexbytes(pins,'policy_public_key',65),
+                inherited_history_quarantine=scope,reply_fd=0,request_fd=1)
+
+
+def dispatch_entry(argv, legacy, standing, *, standing_required):
+    if not argv:
+        if standing_required is False:
+            return legacy()
+        from binding import Hold
+        try:
+            if standing_required is not True:
+                raise ValueError('C11_STANDING_ENTRY_FLAG_INVALID')
+            return standing(**_standing_entry_inputs())
+        except (ImportError, OSError, ValueError, TypeError, Hold):
+            print('C11_STANDING_ENTRY_EVIDENCE_UNAVAILABLE',file=sys.stderr,flush=True)
+            return 2
+    print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
+    return 2
+
+
 if __name__=='__main__':
     if sys.argv[1:]==['--review-self-check']:check()
-    elif not sys.argv[1:]:raise SystemExit(activate())
     else:
-       print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
-       raise SystemExit(2)
+       import stage_pin
+       raise SystemExit(dispatch_entry(sys.argv[1:],activate,activate_standing_transport,
+                                     standing_required=getattr(stage_pin,'STANDING_ENTRY_REQUIRED', False)))

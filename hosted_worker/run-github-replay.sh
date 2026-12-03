@@ -419,12 +419,14 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
         --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
         --mount "type=bind,src=$d/test_standing_native_consume.py,dst=/ci/test_standing_native_consume.py,readonly" \
         --mount "type=bind,src=$d/test_standing_launch_wire.py,dst=/ci/test_standing_launch_wire.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_default_entry.py,dst=/ci/test_standing_default_entry.py,readonly" \
         --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/ci/test_standing_release_receipt.py,readonly" \
         --entrypoint python "$image" -B -c '
 import runpy,sys
 sys.path.insert(0, "/opt/c11_owned_modules")
 runpy.run_path("/ci/test_standing_native_consume.py",run_name="__main__")
-runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")' >"$out/standing-native-consume.log" 2>&1; then
+runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")
+runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out/standing-native-consume.log" 2>&1; then
         failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/standing-native-consume.log" | tail -n 1 || true)"
         printf '%s\n' '### C11 standing release native consumption' \
           '- Case: two isolated test releases, native startup receipt, factory claim and inherited recheck pipe; intervening closed/open positions, repeat, identity mismatch and revoked policy.' \
@@ -438,6 +440,7 @@ runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")' >"$out/s
     grep -Fx 'C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS' "$out/standing-native-consume.log"
     grep -Fx 'C11_STANDING_LAUNCH_WIRE_AUTHENTIC_RECHECK_PASS' "$out/standing-native-consume.log"
     if ! python3 -B "$d/../release_regressions/test_docker_policy_attach.py" "$image" >"$out/docker-policy-attach.log" 2>&1; then
         reason="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/docker-policy-attach.log" | tail -1 || true)"
