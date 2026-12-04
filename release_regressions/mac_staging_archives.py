@@ -2,12 +2,14 @@
 from hashlib import sha256
 from io import BytesIO
 import gzip
+import json
 import plistlib
 from pathlib import Path
 import re
 import stat
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 
@@ -83,10 +85,7 @@ def validate_staging_zip(raw, expected_digest, expected_tested_source):
     return 'C11_MAC_STAGING_BYTES_VERIFIED_NOT_AUTHORIZED'
 
 
-def prepare_admin_install_plan(raw, expected_digest, expected_tested_source):
-    '''Produce inert handoff data; a protected, operator-approved installer is separate.'''
-    from launcher_policy_relay import expected_mac_policy_service_spec
-
+def _verified_staged_files(raw, expected_digest, expected_tested_source):
     validate_staging_zip(raw, expected_digest, expected_tested_source)
     with zipfile.ZipFile(BytesIO(raw)) as archive:
         stored = archive.read(TAR)
@@ -95,6 +94,18 @@ def prepare_admin_install_plan(raw, expected_digest, expected_tested_source):
         for item in sorted(FILES):
             with packed.extractfile(item) as member:
                 contents[item] = member.read()
+    return contents
+
+
+def prepare_admin_install_plan(raw, expected_digest, expected_tested_source):
+    '''Produce inert handoff data; a protected, operator-approved installer is separate.'''
+    contents = _verified_staged_files(raw, expected_digest, expected_tested_source)
+    return _admin_install_plan(contents, expected_digest, expected_tested_source)
+
+
+def _admin_install_plan(contents, expected_digest, expected_tested_source):
+    from launcher_policy_relay import expected_mac_policy_service_spec
+
     plist_path = 'PaperRelease.app/Contents/Library/LaunchDaemons/org.pokadot.paper-release.plist'
     try:
         bundled = plistlib.loads(contents[plist_path])
@@ -120,6 +131,32 @@ def prepare_admin_install_plan(raw, expected_digest, expected_tested_source):
     }
 
 
+def stage_admin_handoff(raw, expected_digest, expected_tested_source, private_parent):
+    '''Assemble actual files in a throwaway layout, never install or enroll.'''
+    contents = _verified_staged_files(raw, expected_digest, expected_tested_source)
+    plan = _admin_install_plan(contents, expected_digest, expected_tested_source)
+    stage = Path(tempfile.mkdtemp(prefix='c11-mac-admin-handoff.', dir=private_parent))
+    layout = stage / 'root'
+    app = layout / 'Library/Application Support/Pokadot'
+    authorization = layout / 'private/var/db/paper-release/bin'
+
+    def put(path, body, mode):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as out:
+            out.write(body)
+        path.chmod(mode)
+
+    for name, item in contents.items():
+        put(app / name, item, 0o755 if name in BINARIES else 0o644)
+    for name in ('sign-current-policy', 'verify-pinned-signature'):
+        put(authorization / name, contents[f'PaperRelease.app/Contents/MacOS/{name}'], 0o755)
+    put(layout / 'Library/LaunchDaemons/org.pokadot.paper-release.plist',
+        plistlib.dumps(plan['launchd']), 0o644)
+    put(stage / 'REVIEW.json', (json.dumps(plan, sort_keys=True, indent=2) + '\n').encode(), 0o600)
+    put(stage / 'NOT_INSTALLED', b'Unsigned review layout only; no enrollment, ledgers or launch.\n', 0o600)
+    return stage
+
+
 if __name__ == '__main__':
     try:
         if len(sys.argv) == 3 and sys.argv[1] == '--test-ci-install-plan':
@@ -133,8 +170,15 @@ if __name__ == '__main__':
             plan = prepare_admin_install_plan(raw, expected, (root / 'source.sha').read_text().strip())
             _require(plan['install_authorized'] is False and plan['start_authorized'] is False,
                      'ADMIN_PLAN_GRANTED_PERMISSION')
-            blob = plistlib.dumps(plan['launchd'])
-            assert plistlib.loads(blob) == plan['launchd']
+            with tempfile.TemporaryDirectory(prefix='c11-admin-ci.') as parent:
+                stage = stage_admin_handoff(raw, expected, (root / 'source.sha').read_text().strip(),
+                                            Path(parent))
+                layout = stage / 'root'
+                out = layout / 'Library/LaunchDaemons/org.pokadot.paper-release.plist'
+                _require(plistlib.loads(out.read_bytes()) == plan['launchd'], 'ADMIN_PLAN_LAYOUT')
+                for name, digest in plan['files'].items():
+                    candidate = layout / 'Library/Application Support/Pokadot' / name
+                    _require(sha256(candidate.read_bytes()).hexdigest() == digest, 'ADMIN_PLAN_FILE')
             print('C11_MAC_EXACT_PACKAGE_ADMIN_PLAN_VERIFIED_NOT_AUTHORIZED')
             sys.exit(0)
         _require(len(sys.argv) == 4, 'USAGE')

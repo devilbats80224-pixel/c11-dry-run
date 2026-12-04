@@ -3,12 +3,14 @@ from hashlib import sha256
 from io import BytesIO
 import gzip
 import plistlib
+from pathlib import Path
+import tempfile
 import tarfile
 import unittest
 import zipfile
 
 from mac_staging_archives import BINARIES, DIRECTORIES, FILES, MARKER, PAYLOAD_FILES, TAR
-from mac_staging_archives import validate_staging_zip, prepare_admin_install_plan
+from mac_staging_archives import validate_staging_zip, prepare_admin_install_plan, stage_admin_handoff
 from launcher_policy_relay import expected_mac_policy_service_spec
 
 
@@ -73,6 +75,28 @@ class StagingArchiveTests(unittest.TestCase):
             raw = fixture(daemon=malformed)
             with self.subTest(fields=malformed.keys()), self.assertRaisesRegex(ValueError, 'DAEMON_SPEC'):
                 prepare_admin_install_plan(raw, digest(raw), SOURCE)
+
+    def test_admin_handoff_copies_exact_payload_to_disposable_layout_only(self):
+        raw = fixture()
+        with tempfile.TemporaryDirectory() as parent:
+            before = set(Path(parent).iterdir())
+            with self.assertRaisesRegex(ValueError, 'ZIP_DIGEST'):
+                stage_admin_handoff(raw, 'sha256:'+'0'*64, SOURCE, Path(parent))
+            self.assertEqual(set(Path(parent).iterdir()), before)
+            path = stage_admin_handoff(raw, digest(raw), SOURCE, Path(parent))
+            app = path/'root/Library/Application Support/Pokadot'
+            state = path/'root/private/var/db/paper-release'
+            plist = path/'root/Library/LaunchDaemons/org.pokadot.paper-release.plist'
+            plan = prepare_admin_install_plan(raw, digest(raw), SOURCE)
+            self.assertEqual(plistlib.loads(plist.read_bytes()), plan['launchd'])
+            for name, hash_value in plan['files'].items():
+                self.assertEqual(sha256((app/name).read_bytes()).hexdigest(), hash_value)
+            for name in ('sign-current-policy', 'verify-pinned-signature'):
+                self.assertEqual((state/'bin'/name).read_bytes(),
+                                 (app/'PaperRelease.app/Contents/MacOS'/name).read_bytes())
+            for name in ('enrollment.json', 'standing.json', 'staged.json'):
+                self.assertFalse((state/name).exists())
+            self.assertTrue((path/'NOT_INSTALLED').is_file())
 
     def test_refuse_wrong_package_without_executing_it(self):
         for raw, reason in (
