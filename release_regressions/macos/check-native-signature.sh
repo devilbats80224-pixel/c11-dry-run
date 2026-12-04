@@ -20,4 +20,9 @@ swiftc "$here/sign-test-receipt.swift" -o "$tmp/fixture-sign"
 python3 -I -B "$here/test-native-receipt.py" "$tmp/verify" "$tmp/fixture-sign"
 (CDPATH='' cd -- "$here/.." && python3 -B -m unittest test_mac_policy_boot)
 
+swiftc "$here/sign-current-policy.swift" -o "$tmp/sign-current-policy"
+"$tmp/sign-current-policy" --self-test
+if printf '%s' '{}' | "$tmp/sign-current-policy"; then exit 1; fi
+printf '%s\n' C11_MAC_POLICY_SIGNER_REFUSES_UNENROLLED_INVOCATION
+
 sh "$here/test-staged-policy-bundle.sh"

@@ -93,7 +93,7 @@ def run_service():
         os.close(root)
 
     def sign(document):
-        r = subprocess.run(['/' + '/'.join(_SIGNER)], input=document,
+        r = subprocess.run(['/' + '/'.join(_SIGNER), d['policy_pin']], input=document,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            env={'PATH': '/usr/bin:/bin'}, cwd='/', timeout=1, check=False)
         if r.returncode or not re.fullmatch(b'[0-9a-f]{16,144}\\n', r.stdout):
