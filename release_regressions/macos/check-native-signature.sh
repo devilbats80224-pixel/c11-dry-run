@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/c11-native-verify.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+swiftc "$here/verify-pinned-signature.swift" -o "$tmp/verify"
+# CryptoKit P-256 and RFC 8032 Ed25519 known-answer tests.
+"$tmp/verify" --self-test
+# Verify the actual stdin/exit-code transport, not only direct function calls.
+pin=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+sig=e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b
+printf '{"message":"","pin":"%s","signature":"%s"}' "$pin" "$sig" | "$tmp/verify"
+if printf '{"message":"","message":"","pin":"%s","signature":"%s"}' "$pin" "$sig" | "$tmp/verify"; then exit 1; fi
+# Stdin is bounded, shape is strict, and the program returns only a verdict.
+printf '{"pin":"00","message":"61","signature":"00"}' | "$tmp/verify" && exit 1
+if /usr/bin/head -c 25000 /dev/zero | "$tmp/verify"; then exit 1; fi
+printf '%s\n' C11_MAC_PINNED_SIGNATURE_VERIFIED_WITHOUT_INSTALL

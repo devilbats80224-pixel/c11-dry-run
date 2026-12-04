@@ -11,13 +11,38 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  macos-native-signature:
+    name: macOS native release signature verifier
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - name: Check out the same candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify pinned Ed25519 and P-256 without installing a service
+        run: |
+          if ! sh release_regressions/macos/check-native-signature.sh; then
+            {
+              echo '### macOS signature verifier failed'
+              echo 'Step: compile and run the native verifier.'
+              echo 'Cases: known-good signatures and rejection of malformed input.'
+              echo 'Expected: signature fixtures verify; bad inputs are refused.'
+              echo 'Actual: compiler or fixture runner returned nonzero. See log for the first failing case.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
   portable-checks:
     name: Portable checks (no full Worker replay)
-    needs: hosted-worker
+    needs: [hosted-worker, macos-native-signature]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Require exact macOS signature checks
+        env:
+          MAC_RESULT: ${{ needs.macos-native-signature.result }}
+        run: test "$MAC_RESULT" = success
       - name: Check out proposed code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
