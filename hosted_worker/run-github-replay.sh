@@ -1279,7 +1279,7 @@ case "$2" in
     mixed-unusable) nov_partition=6;;
     warm-terminal-gap) nov_partition=7;;
 esac
-if [ -n "$nov_partition" ]; then
+if [ -n "$nov_partition" ] && [ "${C11_CI_NOVEMBER_DEDICATED:-}" != yes ]; then
     sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
     primary_pid=$!
     sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" &

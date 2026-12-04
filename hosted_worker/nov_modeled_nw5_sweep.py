@@ -102,7 +102,7 @@ class Analytical:
         self.sink(r)
 
 
-def run(source,oi,pin,output,partition_index,partition_count):
+def run(source,oi,pin,output,partition_index,partition_count,*,partition_symbols=None):
     tape=DayOiSelector(oi,pin)
     from inspect import getfile
     if any(not Path(getfile(fn)).is_relative_to('/opt/c11_worker') for fn in (first_offer,sweep_offer)):
@@ -111,7 +111,8 @@ def run(source,oi,pin,output,partition_index,partition_count):
         db=CausalBars(str(Path(tmp)/'route.sqlite'))
         try:
             evaluator=Analytical(db,tape,lambda r:out.write(json.dumps(r,sort_keys=True,ensure_ascii=False)+'\n'))
-            v=stream(source,evaluator,partition_index=partition_index,partition_count=partition_count)
+            v=stream(source,evaluator,partition_index=partition_index,partition_count=partition_count,
+                     partition_symbols=partition_symbols)
             if tape.loaded_days!=16 or sum(evaluator.count.values())!=2*v['modeled_keys']:
                 raise ValueError('C11_NOV_MODELED_ROUTE_COVERAGE')
             print(json.dumps(dict(coverage=v,outcomes=[(*k,n) for k,n in sorted(evaluator.count.items())],

@@ -34,12 +34,25 @@ class TestPackagedWorkerGraph(unittest.TestCase):
     def test_required_result_blocks_skipped_failed_or_wrong_head(self):
         final = job('hosted-worker')
         self.assertIn('name: ARM64 full C11 Worker replay', final)
-        self.assertIn('needs: [build-image, hosted-case, packaged-worker-tests]', final)
+        self.assertIn('needs: [build-image, hosted-case, packaged-worker-tests, november-golden]', final)
         self.assertIn('PACKAGED_RESULT: ${{ needs.packaged-worker-tests.result }}', final)
         self.assertIn('PACKAGED_SHA: ${{ needs.packaged-worker-tests.outputs.verified_merge_sha }}', final)
         self.assertIn('test "$PACKAGED_RESULT" = success', final)
         self.assertIn('test "$BUILT_SHA" = "$PACKAGED_SHA"', final)
 
+
+    def test_old_embedded_replays_replaced_only_by_required_exact_path(self):
+        shard, golden, matrix, aggregate = map(job, ('november-shards', 'november-golden',
+                                                      'hosted-case', 'hosted-worker'))
+        self.assertIn('needs: [build-image, november-inputs]', shard)
+        self.assertIn('name: c11-arm64-replay-image', shard)
+        self.assertIn('run-nov-current-shard.sh', shard)
+        self.assertIn('needs: [build-image, november-shards]', golden)
+        self.assertIn('--exact-sha "$BUILT_SHA" --exact-image "$BUILT_IMAGE"', golden)
+        self.assertIn('C11_CI_NOVEMBER_DEDICATED:', matrix)
+        self.assertIn('test "$NOVEMBER_RESULT" = success', aggregate)
+        self.assertIn('test "$BUILT_SHA" = "$NOVEMBER_SHA"', aggregate)
+        self.assertIn('C11_CI_NOVEMBER_DEDICATED:-', SHELL)
 
     def test_packaged_mode_refuses_wrong_candidate_before_docker(self):
         with tempfile.TemporaryDirectory() as temp:

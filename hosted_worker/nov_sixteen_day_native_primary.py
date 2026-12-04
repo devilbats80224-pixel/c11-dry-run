@@ -124,7 +124,7 @@ class NativeConsumer:
         self.last_close=end
 
 
-def run(source, output, *, partition_index=0, partition_count=1):
+def run(source, output, *, partition_index=0, partition_count=1, partition_symbols=None):
     from october_contiguous_primary import primary, no_event
     from C11NativePaperCandidate import C11NativePaperCandidate
     need(version('freqtrade')=='2026.10' and Path(getfile(C11NativePaperCandidate))==
@@ -143,7 +143,8 @@ def run(source, output, *, partition_index=0, partition_count=1):
                       keys=keys,minutes=minutes,actual_callbacks=evaluator.count['actual_callbacks'],
                       partition_index=partition_index,partition_count=partition_count),sort_keys=True),flush=True)
             evaluator.source_progress=progress
-            coverage=stream(source,evaluator,partition_index=partition_index,partition_count=partition_count)
+            coverage=stream(source,evaluator,partition_index=partition_index,partition_count=partition_count,
+                            partition_symbols=partition_symbols)
             need(evaluator.count['modeled_keys']==coverage['modeled_keys'] and
                  evaluator.count['due']==coverage['nw15_due'] and coverage['clocks']==4608 and
                  (partition_count>1 or (coverage['modeled_keys'],coverage['nw15_due'])==(45860,15305)),
