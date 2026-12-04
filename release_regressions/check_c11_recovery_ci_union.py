@@ -35,9 +35,15 @@ def main():
     shell=(ROOT/'hosted_worker/run-github-replay.sh').read_text()
     workflow=(ROOT/'.github/workflows/c11-ci.yml').read_text()
     lines=re.findall(r'^\s*for test_name in (.*?)\s*;\s*do\s*$',shell,re.M)
-    cases=re.findall(r'^\s*case: \[(.*?)\]\s*$',workflow,re.M)
+    import runpy
+    inventory=runpy.run_path(ROOT/'hosted_worker/c11_case_lanes.py')
+    groups=inventory['read_plan']()
+    inventory['verify'](groups)
+    cases=re.findall(r'^\s*lane: \[(.*?)\]\s*$',workflow,re.M)
     executed=set(lines[0].split()) if len(lines)==1 else set()
-    matrix={x.strip() for x in cases[0].split(',')} if len(cases)==1 else set()
+    lanes=','.join(str(i) for i in range(len(groups)))
+    matrix={x for g in groups for x in g} if (len(cases)==1 and
+            cases[0].replace(' ','')==lanes and 'C11_CASE_COMPLETED' in workflow) else set()
     absent=sorted((STARTUP_REGRESSIONS-executed)|(WORKER_REPLAYS-matrix))
     absent.extend(sorted(t for t in STARTUP_REGRESSIONS if not (ROOT/'hosted_worker'/t).is_file()))
     portable=(ROOT/'release_regressions/test_one_minute_ci_portable.py').read_text()
