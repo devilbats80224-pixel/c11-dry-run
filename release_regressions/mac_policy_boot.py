@@ -35,8 +35,13 @@ def parse_enrollment(raw):
     for k in ('verifier_sha256', 'signer_sha256'):
         if type(d[k]) is not str or not re.fullmatch('[0-9a-f]{64}', d[k]):
             raise PermissionError(_DENIED)
-    for k in ('release_pin', 'policy_pin'):
-        if type(d[k]) is not str or not re.fullmatch('([0-9a-f]{64}|04[0-9a-f]{128})', d[k]):
+    # The release verifier accepts Ed25519 and P-256, but the native owner
+    # policy signer is P-256 only. Do not admit an enrollment it cannot use.
+    for k, pattern in (
+        ('release_pin', r'([0-9a-f]{64}|04[0-9a-f]{128})'),
+        ('policy_pin', r'04[0-9a-f]{128}'),
+    ):
+        if type(d[k]) is not str or not re.fullmatch(pattern, d[k]):
             raise PermissionError(_DENIED)
     if d['release_pin'] == d['policy_pin']:
         raise PermissionError(_DENIED)

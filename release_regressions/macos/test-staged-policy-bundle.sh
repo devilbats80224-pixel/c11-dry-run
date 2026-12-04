@@ -42,6 +42,25 @@ if printf '%s' '{}' | "$signer"; then
     exit 1
 fi
 test -f "$app/Contents/Resources/paper-policy.pyz"
+# Exercise the packaged parser, not just the checkout copy. These are public
+# fixture values only; do not create an enrollment or open a real keychain.
+/usr/bin/python3 -I -S -B - "$app/Contents/Resources/paper-policy.pyz" <<'PY_PACKAGED'
+import sys
+sys.path.insert(0, sys.argv[1])
+from launcher_policy_relay import frame
+from mac_policy_boot import parse_enrollment
+
+case = dict(schema="C11_MAC_PAPER_ENROLLMENT_V1", client_uid=501,
+            release_pin="a"*64, policy_pin="04"+"b"*128,
+            verifier_sha256="c"*64, signer_sha256="d"*64)
+assert parse_enrollment(frame(case)) == case
+try:
+    parse_enrollment(frame(dict(case, policy_pin="b"*64)))
+except PermissionError:
+    print("C11_MAC_PACKAGED_SIGNER_FORMAT_MATCH")
+else:
+    raise SystemExit("C11_MAC_PACKAGED_SIGNER_FORMAT: owner P-256 required; incompatible Ed25519 accepted")
+PY_PACKAGED
 # Syntax and actual entry verified without accepting any enrollment or ticket.
 "$app/Contents/MacOS/paper-release-policy" --inspect | grep -qx 'C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED'
 if "$app/Contents/MacOS/paper-release-policy" --fixture-ticket; then exit 1; fi
