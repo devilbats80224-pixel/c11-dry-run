@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 
+from unittest.mock import patch
+
 from launcher_policy_relay import (
+    MacStandingAttachSession,
     _query_system_provider, _read_protected_policy, frame,
-    fresh_paper_policy_issuer, relay_policy_exchange, serve_policy_connection,
+    fresh_paper_policy_issuer, serve_policy_connection,
 )
 
 if sys.argv[1:] == ['--check-policy-storage']:
@@ -19,6 +22,7 @@ if sys.argv[1:] == ['--check-policy-storage']:
     result = unittest.TextTestRunner().run(unittest.TestSuite(
         TestMacStandingProvider(name) for name in (
             'test_standing_policy_source_rejects_mutable_or_substituted_files',
+            'test_mac_attach_session_forwards_fresh_exact_receipt_queries',
             'test_policy_binds_only_verified_release_and_rechecks_at_issuance',
             'test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary',
             'test_darwin_code_requirement_has_independent_publisher_and_no_overrides',
@@ -42,7 +46,7 @@ import tempfile
 sys.path.insert(0,'/opt/c11_owned_modules')
 from standing_launch_wire import PolicyWire
 wire=PolicyWire(0,1,timeout_s=5)
-for index in (1,2):
+for index in (1,2,3,4):
     c=str(index)*64
     status,sig=wire(c,'f'*64)
     assert (status,sig)==(c.encode(),b'12345678')
@@ -91,12 +95,13 @@ def fixture_provider(challenge,digest):
 
 try:
     proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
-    with proc.stdin,proc.stdout:
-        for _ in range(2):
-            relay_policy_exchange(proc.stdout.fileno(),proc.stdin.fileno(),fixture_provider,timeout_s=5)
+    with proc.stdin,proc.stdout,patch('launcher_policy_relay.mac_system_policy_provider',fixture_provider):
+        session = MacStandingAttachSession('f'*64)
+        for _ in range(4):
+            session.forward(proc.stdout.fileno(),proc.stdin.fileno())
         proc.stdin.close()
         assert proc.wait(timeout=8)==0
-    assert seen==['1'*64,'2'*64]
+    assert seen==[str(i)*64 for i in (1,2,3,4)]
 finally:
     subprocess.run(['docker','rm','-f',cid],check=True,capture_output=True,timeout=15)
 print('C11_DOCKER_ATTACHED_POLICY_PIPE_PASS')

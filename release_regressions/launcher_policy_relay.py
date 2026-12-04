@@ -140,6 +140,31 @@ def mac_system_policy_provider(challenge, digest):
         return _query_system_provider(s,challenge,digest,_darwin_peer_ids)
 
 
+class MacStandingAttachSession:
+    """Bind one inspected candidate's attach pipes to the real Mac service.
+
+    The caller must own the exact Docker session and pass the independently
+    verified release receipt digest. A failed frame aborts that caller's
+    startup; this object neither launches, signs, nor changes a service.
+    The worker, not the relay, owns the sequence of native lock checks.
+    """
+
+    def __init__(self, receipt_sha256):
+        if type(receipt_sha256) is not str or not _HASH.fullmatch(receipt_sha256):
+            raise PermissionError('C11_HOST_POLICY_ATTACH_BINDING')
+        self._receipt_sha256 = receipt_sha256
+        self._seen = set()
+
+    def forward(self, request_fd, reply_fd):
+        def from_mac(challenge, receipt_sha256):
+            if receipt_sha256 != self._receipt_sha256 or challenge in self._seen:
+                raise PermissionError('C11_HOST_POLICY_ATTACH_BINDING')
+            self._seen.add(challenge)
+            return mac_system_policy_provider(challenge, receipt_sha256)
+
+        relay_policy_exchange(request_fd, reply_fd, from_mac, timeout_s=5)
+
+
 def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_ids=_darwin_peer_ids):
     """Serve one connected request using independently supplied release and policy authorities.
 

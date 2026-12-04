@@ -149,6 +149,38 @@ class TestReusableLaunchPlan(unittest.TestCase):
                 plan_paper_launch(dict(c,verified_local_image_id=None),state,dict(state),'sha256:'+'c'*64)
 
 class TestMacStandingProvider(unittest.TestCase):
+    def test_mac_attach_session_forwards_fresh_exact_receipt_queries(self):
+        import os
+        from unittest.mock import patch
+        import launcher_policy_relay as relay
+
+        digest='f'*64
+        with patch.object(relay,'mac_system_policy_provider',
+                          return_value=(b'fixture',b'12345678')) as provider:
+            session=relay.MacStandingAttachSession(digest)
+            for challenge,seen,error in (
+                ('a'*64,'e'*64,True),('a'*64,digest,False),
+                ('a'*64,digest,True),('b'*64,digest,False),
+                ('c'*64,digest,False),('d'*64,digest,False),
+            ):
+                request,send=os.pipe()
+                read,reply=os.pipe()
+                try:
+                    os.write(send,relay.frame(dict(schema='C11_POLICY_PROBE_V1',
+                                                  challenge=challenge,receipt_sha256=seen)))
+                    if error:
+                        with self.assertRaisesRegex(PermissionError,'C11_HOST_POLICY_ATTACH_BINDING'):
+                            session.forward(request,reply)
+                        os.set_blocking(read,False)
+                        with self.assertRaises(BlockingIOError):os.read(read,1)
+                    else:
+                        session.forward(request,reply)
+                        self.assertEqual(json.loads(os.read(read,8448))['status'],b'fixture'.hex())
+                finally:
+                    for fd in (request,send,read,reply):os.close(fd)
+            self.assertEqual([x.args for x in provider.call_args_list],
+                             [(mark*64,digest) for mark in 'abcd'])
+
     def test_non_root_peer_is_rejected_before_sending_request(self):
         from launcher_policy_relay import _query_system_provider
         import socket

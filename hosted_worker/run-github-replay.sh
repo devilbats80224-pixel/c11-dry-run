@@ -447,7 +447,7 @@ runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out
         reason="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/docker-policy-attach.log" | tail -1 || true)"
         printf '%s\n' '### C11 Mac-to-container policy transport' \
           '- Failed step: exact packaged Docker attach test.' \
-          '- Expected: two distinct probes and exact replies over Docker attach.' \
+          '- Expected: four distinct native-startup-shaped probes and exact replies over Docker attach.' \
           "- Actual / first confirmed stage: ${reason:-see attach fixture log}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
         cat "$out/docker-policy-attach.log"
         return 1
