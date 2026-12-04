@@ -43,7 +43,8 @@ print('C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS')
 # Docker Desktop presents the Mac file-sharing sender as the container user.
 # Replay that ownership with real local fstat, mocking only read-only mount status.
 assert os.getuid() != 0
-with TemporaryDirectory() as folder:
+# Reuse CI's private tmpfs so the root filesystem stays read-only.
+with TemporaryDirectory(dir=None if source.exists() else "/c11-paper", prefix="mapped-owner-") as folder:
     path=Path(folder)/"release.json"
     path.write_bytes(b'{"test":true}')
     path.chmod(0o444)
