@@ -42,6 +42,38 @@ assert not verify(live, sign(live), pin, binding, 12), 'even signed live operati
 assert not _make_native_ticket_verifier(path + '.absent')(valid, sig, pin, binding, 12)
 print('C11_MAC_HOST_NATIVE_PAPER_RECEIPT_CHAIN_PASS')
 
+from launcher_policy_relay import prepare_verified_staged_release, _read_protected_staged_release  # noqa: E402
+from tempfile import TemporaryDirectory
+
+packet = prepare_verified_staged_release(valid, sig, expected=binding, release_key=pin,
+                                         now_ms=12, verify_ticket=verify)
+with TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    record = root / 'staged.json'
+    record.write_bytes(packet)
+    record.chmod(0o600)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert _read_protected_staged_release(fd, ('staged.json',), os.getuid()) == (valid, sig, binding)
+    finally:
+        os.close(fd)
+
+for raw, proof, expected, trusted_pin, now in (
+    (valid, sig, binding, pin, 20),
+    (valid, sig, dict(binding, scope_digest='c'*64), pin, 12),
+    (valid, sig, binding, bytes(32), 12),
+    (valid, b'0'*64, binding, pin, 12),
+    (live, sign(live), binding, pin, 12),
+):
+    try:
+        prepare_verified_staged_release(raw, proof, expected=expected, release_key=trusted_pin,
+                                        now_ms=now, verify_ticket=verify)
+    except PermissionError as exc:
+        assert str(exc) == 'C11_HOST_POLICY_RELEASE_NOT_VERIFIED'
+    else:
+        raise AssertionError('invalid staged release was prepared')
+print('C11_MAC_VERIFIED_STAGE_ROUNDTRIP_PASS')
+
 check_signature = _make_native_signature_checker(path)
 status = pack({'schema': 'C11_PAPER_CURRENT_POLICY_V1', 'state': 'active'})
 assert check_signature(pin, checked_signer(sign, check_signature, pin)(status), status)

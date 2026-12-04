@@ -404,6 +404,29 @@ def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
     return doc
 
 
+
+def prepare_verified_staged_release(receipt, signature, *, expected, release_key,
+                                    now_ms, verify_ticket):
+    """Encode an already signed, independently verified paper release proposal.
+
+    The caller supplies the enrolled verifier/key and separately checked bindings.
+    No signer is called and no file is published. The Mac service must still
+    independently verify the bytes and current policy; output is not consent.
+    """
+    if (type(receipt) is not bytes or not 1 <= len(receipt) <= 8192
+            or type(signature) is not bytes or not 8 <= len(signature) <= 72
+            or type(expected) is not dict or type(now_ms) is not int):
+        raise PermissionError('C11_HOST_POLICY_RELEASE_NOT_VERIFIED')
+    bindings = expected.copy()
+    if verify_ticket(receipt, signature, release_key, bindings, now_ms) is not True:
+        raise PermissionError('C11_HOST_POLICY_RELEASE_NOT_VERIFIED')
+    packet = frame(dict(schema='C11_MAC_STAGED_RELEASE_V1', ticket=receipt.hex(),
+                        signature=signature.hex(), expected=bindings))
+    if len(packet) > 18_000:
+        raise PermissionError('C11_HOST_POLICY_RELEASE_NOT_VERIFIED')
+    return packet
+
+
 def _read_protected_staged_release(base_fd, parts, uid, check_acl=lambda _: None):
     """Load a proposed release, not a key, signer, authorization, or launch command."""
     raw = _read_protected_bytes(base_fd, parts, uid, check_acl, limit=18_000)
