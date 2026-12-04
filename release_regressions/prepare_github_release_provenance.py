@@ -8,9 +8,12 @@ import zipfile
 
 if __name__=='__main__':
     try:
-        if len(sys.argv)!=3:
+        staging_mac=sys.argv[1:2]==['--mac-staging']
+        args=sys.argv[2:] if staging_mac else sys.argv[1:]
+        if len(args)!=2:
             raise ReadinessError('C11_PROVENANCE_INPUT_INVALID')
-        print(json.dumps(publishable_provenance(sys.argv[1],Path(sys.argv[2])),sort_keys=True))
+        print(json.dumps(publishable_provenance(args[0],Path(args[1]),staging_mac=staging_mac),
+                         sort_keys=True))
     except (OSError,subprocess.SubprocessError,ValueError,KeyError,TypeError,zipfile.BadZipFile) as exc:
         raise SystemExit(str(exc) if isinstance(exc,ReadinessError)
                          else 'C11_PROVENANCE_SOURCE_UNAVAILABLE') from None

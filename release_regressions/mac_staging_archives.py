@@ -1,0 +1,93 @@
+"""Validate reviewed Mac staging bytes without extracting or launching any code."""
+from hashlib import sha256
+from io import BytesIO
+import gzip
+import re
+import stat
+import sys
+import tarfile
+import zipfile
+
+
+TAR = 'c11-macos-policy-staging.tar.gz'
+PAYLOAD_FILES = (TAR, 'source.sha', 'STAGING_ONLY')
+MARKER = b'UNSIGNED_STAGING_ONLY_NOT_ENROLLED_DO_NOT_INSTALL\n'
+DIRECTORIES = {
+    'PaperRelease.app', 'PaperRelease.app/Contents',
+    'PaperRelease.app/Contents/Library',
+    'PaperRelease.app/Contents/Library/LaunchDaemons',
+    'PaperRelease.app/Contents/MacOS',
+    'PaperRelease.app/Contents/Resources',
+}
+BINARIES = {'PaperRelease.app/Contents/MacOS/' + name for name in (
+    'paper-release-policy', 'register-paper-service', 'sign-current-policy',
+    'verify-pinned-signature',
+)}
+FILES = BINARIES | {
+    'PaperRelease.app/Contents/Info.plist',
+    'PaperRelease.app/Contents/Library/LaunchDaemons/org.pokadot.paper-release.plist',
+    'PaperRelease.app/Contents/Resources/paper-policy.pyz',
+}
+MAX_BYTES = 8 * 1024 * 1024
+
+
+def _require(condition, reason):
+    if not condition:
+        raise ValueError('C11_MAC_STAGING_' + reason)
+
+
+def validate_staging_zip(raw, expected_digest, expected_tested_source):
+    """Both expected values must come from independent CI evidence, not this ZIP."""
+    _require(len(raw) <= MAX_BYTES and
+             'sha256:' + sha256(raw).hexdigest() == expected_digest, 'ZIP_DIGEST')
+    _require(re.fullmatch('[0-9a-f]{40}', expected_tested_source), 'SOURCE_FORMAT')
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            allowed = set(PAYLOAD_FILES) | {'SHA256SUMS'}
+            _require(len(entries) == len(allowed) and
+                     {i.filename for i in entries} == allowed, 'ZIP_INVENTORY')
+            _require(all(stat.S_IFMT(i.external_attr >> 16) in (0, stat.S_IFREG)
+                         and 0 < i.file_size <= (MAX_BYTES if i.filename == TAR else 1024)
+                         for i in entries), 'ZIP_FILE_TYPE_OR_SIZE')
+            blobs = {name: archive.read(name) for name in allowed}
+        manifest = ''.join(sha256(blobs[name]).hexdigest() + '  ' + name + '\n'
+                           for name in PAYLOAD_FILES).encode()
+        _require(blobs['SHA256SUMS'] == manifest, 'FILE_DIGESTS')
+        _require(blobs['STAGING_ONLY'] == MARKER, 'STAGING_MARKER')
+        _require(blobs['source.sha'] == (expected_tested_source + '\n').encode(),
+                 'WRONG_TESTED_SOURCE')
+        with gzip.GzipFile(fileobj=BytesIO(blobs[TAR])) as compressed:
+            expanded = compressed.read(MAX_BYTES + 1)
+        _require(len(expanded) <= MAX_BYTES, 'TAR_EXPANDED_SIZE')
+        with tarfile.open(fileobj=BytesIO(expanded), mode='r:') as packed:
+            seen = set()
+            for m in packed:
+                _require(m.name not in seen, 'TAR_INVENTORY')
+                seen.add(m.name)
+                if m.name in DIRECTORIES:
+                    _require(m.isdir(), 'TAR_FILE_TYPE')
+                else:
+                    _require(m.name in FILES and m.isfile() and 0 < m.size <= MAX_BYTES,
+                             'TAR_FILE_TYPE')
+                    if m.name in BINARIES:
+                        f = packed.extractfile(m)
+                        _require(m.mode & 0o111 and f is not None
+                                 and f.read(8) == b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01',
+                                 'WRONG_CPU')
+            _require(seen == DIRECTORIES | FILES, 'TAR_INVENTORY')
+    except (OSError, EOFError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        raise ValueError('C11_MAC_STAGING_ARCHIVE_INVALID') from exc
+    return 'C11_MAC_STAGING_BYTES_VERIFIED_NOT_AUTHORIZED'
+
+
+if __name__ == '__main__':
+    try:
+        _require(len(sys.argv) == 4, 'USAGE')
+        with open(sys.argv[1], 'rb') as source:
+            raw = source.read(MAX_BYTES + 1)
+        print(validate_staging_zip(raw, sys.argv[2], sys.argv[3]))
+    except (OSError, ValueError) as exc:
+        message = str(exc)
+        raise SystemExit(message if re.fullmatch(r'C11_MAC_STAGING_[A-Z_]+', message)
+                         else 'C11_MAC_STAGING_UNREADABLE') from None

@@ -85,6 +85,8 @@ jobs:
         run: python3 -I -B release_regressions/check_public_tracked_files.py
       - name: Require packaged continuation coverage
         run: python3 -I -B hosted_worker/test_required_native_handoff_ci.py
+      - name: Verify Mac archive review and rejection without running the package
+        run: python3 -E -B release_regressions/test_mac_staging_archives.py
       - name: Verify safe native replay failure diagnostics
         run: python3 -I -B hosted_worker/test_replay_public_diagnostics.py
       - name: Run portable regression tests

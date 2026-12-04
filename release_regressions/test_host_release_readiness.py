@@ -55,6 +55,28 @@ class TestHostProof(unittest.TestCase):
                 with self.assertRaisesRegex(ReadinessError,'ATTESTATION_ARTIFACT_CHANGED'):
                     verify_github_provenance(checked,artifact,signer,gh_cli=tool)
 
+    def test_mac_provenance_cannot_reuse_worker_signer_or_predicate(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from host_release_readiness import verify_github_provenance, MAC_PROVENANCE_TYPE
+
+        with TemporaryDirectory() as tmp:
+            artifact=Path(tmp).resolve()/'sealed.zip'
+            artifact.write_bytes(b'tested Mac candidate')
+            staged=dict(state='MAC_STAGING_CHECKS_VERIFIED_NOT_AUTHORIZED',merged=MAIN,
+                        github_artifact_digest='sha256:'+sha256(artifact.read_bytes()).hexdigest())
+            kw=dict(gh_cli='/opt/homebrew/bin/gh',staging_mac=True)
+            with patch('host_release_readiness.command') as run:
+                with self.assertRaisesRegex(ReadinessError,'CI_EVIDENCE_REQUIRED'):
+                    verify_github_provenance(dict(staged,state='CHECKS_VERIFIED_NOT_AUTHORIZED'),
+                                            artifact,'7'*40,**kw)
+                run.assert_not_called()
+                self.assertEqual(verify_github_provenance(staged,artifact,'7'*40,**kw),
+                                 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED')
+                self.assertIn(MAC_PROVENANCE_TYPE,run.call_args.args)
+                self.assertTrue(any(x.endswith('/c11-mac-provenance-signer.yml') for x in run.call_args.args))
+
     def test_keyless_publisher_will_not_attest_pr_or_stale_artifact(self):
         from host_release_readiness import provenance_subject, PROVENANCE_CHECKS
         current=dict(merged=MAIN,pr=196,run=2)
@@ -77,6 +99,25 @@ class TestHostProof(unittest.TestCase):
         for artifact in (dict(entry,expired=True),dict(entry,workflow_run={'id':3}),
                          dict(entry,digest='latest'),dict(entry,size_in_bytes=2**31)):
             with self.assertRaises(ReadinessError):check(list_=dict(total_count=1,artifacts=[artifact]))
+
+    def test_mac_staging_subject_requires_exact_protected_merge_and_tested_artifact(self):
+        from host_release_readiness import provenance_subject, PROVENANCE_CHECKS
+
+        current=dict(merged=MAIN,pr=196,run=2)
+        jobs=[dict(name=name,status='completed',conclusion='success') for name in PROVENANCE_CHECKS]
+        run=dict(RUN,jobs=jobs)
+        mac=dict(id=6,name='c11-macos-policy-staging-unsigned',digest='sha256:'+'6'*64,
+                 size_in_bytes=405,expired=False,workflow_run={'id':2,'head_sha':HEAD})
+        worker=dict(mac,id=7,name='c11-arm64-replay-image')
+        def check(a, pr=PR):
+            return provenance_subject(MAIN,current,pr,run,
+                    {'total_count':2,'artifacts':[worker,a]},staging_mac=True)
+        self.assertEqual(check(mac),mac)
+        for bad in (dict(mac,workflow_run={'id':2,'head_sha':'e'*40}),
+                    dict(mac,workflow_run={'id':9,'head_sha':HEAD}),
+                    dict(mac,expired=True),dict(mac,size_in_bytes=8_388_609)):
+            with self.assertRaises(ReadinessError):check(bad)
+        with self.assertRaises(ReadinessError):check(mac,dict(PR,state='OPEN'))
 
     def test_mac_pin_does_not_follow_each_new_main_commit(self):
         from pathlib import Path

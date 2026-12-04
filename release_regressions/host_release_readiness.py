@@ -14,6 +14,8 @@ SHA=re.compile(r'[a-f0-9]{40}')
 SHA256=re.compile(r'sha256:[a-f0-9]{64}')
 PROVENANCE_TYPE='https://github.com/'+REPO+'/release-artifact/v1'
 PROVENANCE_SIGNER_WORKFLOW='c11-release-provenance-signer.yml'
+MAC_PROVENANCE_TYPE='https://github.com/'+REPO+'/mac-staging-artifact/v1'
+MAC_PROVENANCE_SIGNER_WORKFLOW='c11-mac-provenance-signer.yml'
 PROVENANCE_CHECKS=('macOS native release signature verifier',
                    'Portable checks (no full Worker replay)',
                    'ARM64 full C11 Worker replay')
@@ -185,7 +187,7 @@ def select_release(merged, prs, runs):
     return pr['number'],latest['id']
 
 
-def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli):
+def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli, staging_mac=False):
     """Extra exact-byte provenance through GitHub; not paper execution authority.
 
     The stable signer workflow revision and GH tool path must belong to the
@@ -195,8 +197,11 @@ def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli):
     import os
     import stat
 
-    expected_workflow = REPO+'/.github/workflows/'+PROVENANCE_SIGNER_WORKFLOW
-    require(type(checked) is dict and checked.get('state')=='CHECKS_VERIFIED_NOT_AUTHORIZED',
+    workflow=MAC_PROVENANCE_SIGNER_WORKFLOW if staging_mac else PROVENANCE_SIGNER_WORKFLOW
+    predicate=MAC_PROVENANCE_TYPE if staging_mac else PROVENANCE_TYPE
+    expected_workflow = REPO+'/.github/workflows/'+workflow
+    state='MAC_STAGING_CHECKS_VERIFIED_NOT_AUTHORIZED' if staging_mac else 'CHECKS_VERIFIED_NOT_AUTHORIZED'
+    require(type(checked) is dict and checked.get('state')==state,
             'C11_HOST_CI_EVIDENCE_REQUIRED')
     merged=checked.get('merged')
     digest=checked.get('github_artifact_digest')
@@ -223,7 +228,7 @@ def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli):
         command(gh_cli,'attestation','verify',str(artifact),'--repo',REPO,
                 '--signer-workflow',expected_workflow,'--signer-digest',signer_revision,
                 '--source-ref','refs/heads/main','--source-digest',merged,
-                '--deny-self-hosted-runners','--predicate-type',PROVENANCE_TYPE)
+                '--deny-self-hosted-runners','--predicate-type',predicate)
     except (OSError,subprocess.SubprocessError) as exc:
         raise ReadinessError('C11_HOST_ATTESTATION_NOT_VERIFIED') from exc
     require(fingerprint()==identity,'C11_HOST_ATTESTATION_ARTIFACT_CHANGED')
@@ -244,7 +249,7 @@ def discover_release():
     return dict(pr=pr,run=run,merged=merged)
 
 
-def provenance_subject(event_commit, selection, pr, run, collection):
+def provenance_subject(event_commit, selection, pr, run, collection, *, staging_mac=False):
     """Select immutable, successfully replayed bytes for a main-only attestation."""
     require(type(event_commit) is str and SHA.fullmatch(event_commit)
             and selection.get('merged')==event_commit
@@ -262,25 +267,28 @@ def provenance_subject(event_commit, selection, pr, run, collection):
                 'C11_PROVENANCE_MISSING_REQUIRED_CHECK')
     entries=collection['artifacts']
     require(len(entries)==collection['total_count']<=100, 'C11_PROVENANCE_ARTIFACT_LIST_INCOMPLETE')
-    matches=[a for a in entries if a.get('name')=='c11-arm64-replay-image']
+    name='c11-macos-policy-staging-unsigned' if staging_mac else 'c11-arm64-replay-image'
+    matches=[a for a in entries if a.get('name')==name]
     require(len(matches)==1,'C11_PROVENANCE_ARTIFACT_AMBIGUOUS')
     a=matches[0]
     require(a.get('expired') is False and type(a.get('id')) is int and a['id']>0
-            and type(a.get('size_in_bytes')) is int and 1<=a['size_in_bytes']<=1_073_741_824
+            and type(a.get('size_in_bytes')) is int
+            and 1<=a['size_in_bytes']<=(8_388_608 if staging_mac else 1_073_741_824)
             and type(a.get('digest')) is str and SHA256.fullmatch(a['digest'])
-            and a.get('workflow_run',{}).get('id')==selection['run'],
+            and a.get('workflow_run',{}).get('id')==selection['run']
+            and (not staging_mac or a.get('workflow_run',{}).get('head_sha')==pr['headRefOid']),
             'C11_PROVENANCE_ARTIFACT_REJECTED')
     return a
 
 
-def publishable_provenance(event_commit, output):
+def publishable_provenance(event_commit, output, *, staging_mac=False):
     """Download trusted GitHub release bytes into a new output, never execute them."""
     current=discover_release()
     require(event_commit==current['merged'],'C11_PROVENANCE_NOT_CURRENT_MERGED_MAIN')
     pr=gh('pr','view',str(current['pr']),'-R',REPO,'--json','state,baseRefName,headRefOid,mergeCommit')
     run=gh('run','view',str(current['run']),'-R',REPO,'--json','event,headSha,status,conclusion,jobs')
     collection=gh('api',f'repos/{REPO}/actions/runs/{current["run"]}/artifacts?per_page=100')
-    a=provenance_subject(event_commit,current,pr,run,collection)
+    a=provenance_subject(event_commit,current,pr,run,collection,staging_mac=staging_mac)
     with output.open('xb') as f:
         subprocess.run(['gh','api',f'repos/{REPO}/actions/artifacts/{a["id"]}/zip'],
                        stdout=f,stderr=subprocess.DEVNULL,timeout=150,check=True)
@@ -293,7 +301,11 @@ def publishable_provenance(event_commit, output):
                     'C11_PROVENANCE_SOURCE_MISSING')
             source=z.read('source.sha').decode('ascii').rstrip('\n')
             require(type(source) is str and SHA.fullmatch(source),'C11_PROVENANCE_SOURCE_MISSING')
-            image=package_manifest_id(z,package_image_id(z))
+            image=None if staging_mac else package_manifest_id(z,package_image_id(z))
+        if staging_mac:
+            from mac_staging_archives import MAX_BYTES, validate_staging_zip
+            f.seek(0)
+            validate_staging_zip(f.read(MAX_BYTES+1),a['digest'],source)
     run_git=gh('api',f'repos/{REPO}/git/commits/{source}')
     live_git=gh('api',f'repos/{REPO}/git/commits/{event_commit}')
     parents=run_git['parents']
@@ -302,6 +314,9 @@ def publishable_provenance(event_commit, output):
             and run_git['tree']['sha']==live_git['tree']['sha'],
             'C11_PROVENANCE_WRONG_TESTED_TREE')
     require(discover_release()==current,'C11_PROVENANCE_RELEASE_CHANGED')
+    if staging_mac:
+        return dict(artifact=a['digest'],run=current['run'],tested_source=source,
+                    state='MAC_STAGING_PROVENANCE_NOT_AUTHORIZED')
     return dict(artifact=a['digest'],image=image,run=current['run'])
 
 
