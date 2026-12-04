@@ -49,6 +49,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from launcher_policy_relay import frame
 from mac_policy_boot import parse_enrollment
+from mac_admin_registration import PROGRAM, register_installed
 
 case = dict(schema="C11_MAC_PAPER_ENROLLMENT_V1", client_uid=501,
             release_pin="a"*64,
@@ -56,6 +57,15 @@ case = dict(schema="C11_MAC_PAPER_ENROLLMENT_V1", client_uid=501,
                         "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
             verifier_sha256="c"*64, signer_sha256="d"*64)
 assert parse_enrollment(frame(case)) == case
+assert PROGRAM.startswith("/Library/Application Support/Pokadot/PaperRelease.app/")
+assert __import__("os").geteuid() != 0
+try:
+    register_installed()
+except PermissionError as exc:
+    assert str(exc) == "C11_MAC_ADMIN_TRUST_NOT_READY"
+else:
+    raise AssertionError("unenrolled packaged registration was accepted")
+
 for field, bad_pin in (("policy_pin", "b"*64), ("policy_pin", "04"+"b"*128),
                        ("policy_pin", "04"+"ff"*64), ("release_pin", "04"+"00"*64)):
     try:
@@ -69,6 +79,7 @@ PY_PACKAGED
 # Syntax and actual entry verified without accepting any enrollment or ticket.
 "$app/Contents/MacOS/paper-release-policy" --inspect | grep -qx 'C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED'
 if "$app/Contents/MacOS/paper-release-policy" --fixture-ticket; then exit 1; fi
+if "$app/Contents/MacOS/paper-release-policy" --register-detached; then exit 1; fi
 if "$app/Contents/MacOS/paper-release-policy" --probe-connection; then exit 1; fi
 printf '\n' >> "$app/Contents/Resources/paper-policy.pyz"
 if "$app/Contents/MacOS/paper-release-policy" --inspect; then exit 1; fi

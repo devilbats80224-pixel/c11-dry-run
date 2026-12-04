@@ -18,7 +18,7 @@ printf '%s\n' C11_MAC_PINNED_SIGNATURE_VERIFIED_WITHOUT_INSTALL
 # Use the actual binary through shared receipt semantics, with no Python crypto.
 swiftc "$here/sign-test-receipt.swift" -o "$tmp/fixture-sign"
 python3 -I -B "$here/test-native-receipt.py" "$tmp/verify" "$tmp/fixture-sign"
-(CDPATH='' cd -- "$here/.." && python3 -B -m unittest test_mac_policy_boot)
+(CDPATH='' cd -- "$here/.." && python3 -B -m unittest test_mac_policy_boot test_mac_admin_registration)
 
 swiftc "$here/sign-current-policy.swift" -o "$tmp/sign-current-policy"
 "$tmp/sign-current-policy" --self-test

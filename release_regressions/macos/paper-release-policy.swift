@@ -12,7 +12,8 @@ func fail() -> Never {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         let inspection = args == ["--inspect"]
-        guard inspection || args == ["--probe-connection"] || (args.isEmpty && geteuid() == 0),
+        let administrativeRegistration = args == ["--register-detached"] && geteuid() == 0
+        guard inspection || args == ["--probe-connection"] || administrativeRegistration || (args.isEmpty && geteuid() == 0),
               let executable = Bundle.main.executableURL else { fail() }
         let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let payload = app.appendingPathComponent("Contents/Resources/paper-policy.pyz")

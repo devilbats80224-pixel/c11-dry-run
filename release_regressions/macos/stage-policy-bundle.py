@@ -32,6 +32,7 @@ def main(app):
         CFBundleExecutable='paper-release-policy', CFBundlePackageType='APPL',
         CFBundleVersion='1', CFBundleShortVersionString='1.0')))
     allowlist = [here.parent/'mac_policy_boot.py', here.parent/'launcher_policy_relay.py',
+                 here.parent/'mac_admin_registration.py',
                  root/'hosted_worker/source/c11_owned_modules/binding.py',
                  root/'hosted_worker/source/c11_owned_modules/standing_release_receipt.py',
                  root/'hosted_worker/source/c11_worker/exact_symbol.py']
