@@ -417,8 +417,12 @@ class TestMacStandingProvider(unittest.TestCase):
             helper.chmod(0o755)
             spec.write_bytes(plistlib.dumps(expected_mac_policy_service_spec()))
             digest = sha256(helper.read_bytes()).hexdigest()
+            verifier = helper.with_name('verify-pinned-signature')
+            verifier.write_bytes(b'fixture native verifier')
+            verifier.chmod(0o755)
             def check(identity):
                 return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,
+                    expected_verifier_sha256=sha256(verifier.read_bytes()).hexdigest(),
                     verify_bundle=identity)
             self.assertEqual(check(lambda path: path == str(app)), 'PACKAGE_VERIFIED_NOT_ENROLLED')
             def mutate(_):
@@ -430,6 +434,49 @@ class TestMacStandingProvider(unittest.TestCase):
             helper.symlink_to('/bin/sh')
             with self.assertRaises((OSError, PermissionError)):
                 check(lambda _: True)
+
+    def test_mac_bundle_requires_exact_native_verifier_as_an_independent_component(self):
+        import plistlib
+        import tempfile
+        from pathlib import Path
+        from launcher_policy_relay import _preflight_mac_helper_bundle, expected_mac_policy_service_spec
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp).resolve() / 'PaperRelease.app'
+            helper = app / 'Contents/MacOS/paper-release-policy'
+            verifier = helper.with_name('verify-pinned-signature')
+            spec = app / 'Contents/Library/LaunchDaemons/org.pokadot.paper-release.plist'
+            helper.parent.mkdir(parents=True)
+            spec.parent.mkdir(parents=True)
+            helper.write_bytes(b'fixture executable')
+            helper.chmod(0o755)
+            spec.write_bytes(plistlib.dumps(expected_mac_policy_service_spec()))
+            digest = sha256(helper.read_bytes()).hexdigest()
+            verifier_digest = sha256(b'fixture native verifier').hexdigest()
+
+            def check(identity=lambda _: True):
+                return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,
+                    expected_verifier_sha256=verifier_digest, verify_bundle=identity)
+
+            with self.assertRaises((OSError, PermissionError)):
+                check()
+            verifier.write_bytes(b'wrong native verifier')
+            verifier.chmod(0o755)
+            with self.assertRaises(PermissionError):
+                check()
+            verifier.write_bytes(b'fixture native verifier')
+            self.assertEqual(check(), 'PACKAGE_VERIFIED_NOT_ENROLLED')
+
+            def mutate(_):
+                verifier.write_bytes(b'substituted native verifier')
+                return True
+
+            with self.assertRaises(PermissionError):
+                check(mutate)
+            verifier.unlink()
+            verifier.symlink_to('/bin/sh')
+            with self.assertRaises((OSError, PermissionError)):
+                check()
 
     def test_darwin_code_requirement_has_independent_publisher_and_no_overrides(self):
         from launcher_policy_relay import _mac_helper_requirement

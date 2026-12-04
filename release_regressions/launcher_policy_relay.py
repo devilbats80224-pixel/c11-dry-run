@@ -367,9 +367,12 @@ def _make_native_ticket_verifier(executable):
     return verify
 
 
-def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_policy):
+def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_policy,
+                                           expected_verifier_sha256):
     """Start only the authorization socket handler using independently supplied enrollment."""
     import sys
+    from hashlib import sha256
+
     if sys.platform != 'darwin' or os.geteuid() != 0:
         raise PermissionError('C11_HOST_POLICY_SYSTEM_SERVICE_REQUIRED')
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -378,8 +381,10 @@ def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_po
         receipt, signature, expected = _read_protected_staged_release(
             fd, base + ('staged.json',), 0, _assert_darwin_no_extended_acl)
         verifier_parts = base + ('bin', 'verify-pinned-signature')
-        _read_protected_bytes(fd, verifier_parts, 0, _assert_darwin_no_extended_acl,
-                              limit=4 * 1024 * 1024)
+        verifier = _read_protected_bytes(fd, verifier_parts, 0, _assert_darwin_no_extended_acl,
+                                         limit=4 * 1024 * 1024)
+        if sha256(verifier).hexdigest() != expected_verifier_sha256:
+            raise PermissionError('C11_HOST_POLICY_VERIFIER_IDENTITY_DENIED')
         verify_ticket = _make_native_ticket_verifier('/' + '/'.join(verifier_parts))
     finally:
         os.close(fd)
@@ -565,7 +570,7 @@ def darwin_verify_helper_code_identity(path, *, expected_identifier, expected_te
     return True
 
 
-def _preflight_mac_helper_bundle(app_path, *, expected_sha256, verify_bundle):
+def _preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier_sha256, verify_bundle):
     """Read and attest a staged application without enrolling it."""
     import stat
 
@@ -602,9 +607,13 @@ def _preflight_mac_helper_bundle(app_path, *, expected_sha256, verify_bundle):
         return (
             read(('Contents', 'Library', 'LaunchDaemons', 'org.pokadot.paper-release.plist'), 4096),
             read(('Contents', 'MacOS', 'paper-release-policy'), 32 * 1024 * 1024, True),
+            read(('Contents', 'MacOS', 'verify-pinned-signature'), 4 * 1024 * 1024, True),
         )
 
+    from hashlib import sha256
     before = snapshot()
+    if sha256(before[2][0]).hexdigest() != expected_verifier_sha256:
+        raise PermissionError(denied)
     verified = verify_bundle(app_path)
     if before != snapshot():
         raise PermissionError(denied)
@@ -612,9 +621,11 @@ def _preflight_mac_helper_bundle(app_path, *, expected_sha256, verify_bundle):
         expected_sha256=expected_sha256, verified_code_identity=verified)
 
 
-def preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_identifier, expected_team):
+def preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier_sha256,
+                                expected_identifier, expected_team):
     """Check actual staged bundle bytes and pinned publisher; never install or activate."""
     return _preflight_mac_helper_bundle(app_path, expected_sha256=expected_sha256,
+        expected_verifier_sha256=expected_verifier_sha256,
         verify_bundle=lambda path: darwin_verify_helper_code_identity(path,
             expected_identifier=expected_identifier, expected_team=expected_team))
 

@@ -5,6 +5,7 @@
     "mac_policy_revoked_during_signer_call": "HostReleaseReadinessChecks.test_policy_responder_does_not_deliver_witness_if_revoked_while_signing",
     "host_activated_listener_rejects_unreviewed_receipt": "HostReleaseReadinessChecks.test_listener_dispatches_one_locally_verified_authority_request",
     "mac_helper_bundle_matches_publisher_and_unchanged_payload": "HostReleaseReadinessChecks.test_mac_bundle_preflight_rejects_symlink_and_mutation",
+    "mac_bundle_covers_the_native_verifier_bytes": "HostReleaseReadinessChecks.test_mac_bundle_requires_exact_native_verifier_as_an_independent_component",
     "verified_host_release_remains_unarmed": "HostReleaseReadinessChecks.test_checked_pr_and_same_packaged_tree",
     "host_required_checks_fail_closed": "HostReleaseReadinessChecks.test_missing_duplicate_failed_or_skipped",
     "host_exact_ci_head_and_package": "HostReleaseReadinessChecks.test_wrong_checked_head_or_wrong_runtime_source_tree",
