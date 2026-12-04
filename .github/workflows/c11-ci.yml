@@ -26,8 +26,8 @@ jobs:
             {
               echo '### macOS signature verifier failed'
               echo 'Step: compile and run the native verifier.'
-              echo 'Cases: known-good signatures and rejection of malformed input.'
-              echo 'Expected: signature fixtures verify; bad inputs are refused.'
+              echo 'Cases: known-good signatures, malformed input, and host paper-receipt validation.'
+              echo 'Expected: the host accepts only a correctly signed, current, exact paper receipt; bad inputs are refused.'
               echo 'Actual: compiler or fixture runner returned nonzero. See log for the first failing case.'
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1

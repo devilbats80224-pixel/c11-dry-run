@@ -342,16 +342,45 @@ def _read_protected_staged_release(base_fd, parts, uid, check_acl=lambda _: None
         raise ValueError('C11_HOST_POLICY_STAGED_RELEASE_INVALID') from e
 
 
-def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, verify_ticket, sign_policy):
+def _make_native_ticket_verifier(executable):
+    """Bind the shared receipt rules to the installed CryptoKit adapter."""
+    import subprocess
+    from standing_release_receipt import verify_with_signature
+
+    def valid(pin, signature, message):
+        if type(signature) is not bytes or not 8 <= len(signature) <= 72:
+            return False
+        packet = frame(dict(pin=pin.hex(), signature=signature.hex(),
+                            message=message.hex()))[:-1]
+        try:
+            result = subprocess.run([executable], input=packet, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=3, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return (result.returncode == 0
+                and result.stdout == b'C11_MAC_SIGNATURE_VALID_NOT_AUTHORIZATION\n')
+
+    def verify(data, signature, pin, expected, now_ms):
+        return verify_with_signature(data, signature, pin, expected, now_ms,
+                                     verify_signature=valid)
+
+    return verify
+
+
+def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_policy):
     """Start only the authorization socket handler using independently supplied enrollment."""
     import sys
     if sys.platform != 'darwin' or os.geteuid() != 0:
         raise PermissionError('C11_HOST_POLICY_SYSTEM_SERVICE_REQUIRED')
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
+        base = ('private', 'var', 'db', 'paper-release')
         receipt, signature, expected = _read_protected_staged_release(
-            fd, ('private', 'var', 'db', 'paper-release', 'staged.json'),
-            0, _assert_darwin_no_extended_acl)
+            fd, base + ('staged.json',), 0, _assert_darwin_no_extended_acl)
+        verifier_parts = base + ('bin', 'verify-pinned-signature')
+        _read_protected_bytes(fd, verifier_parts, 0, _assert_darwin_no_extended_acl,
+                              limit=4 * 1024 * 1024)
+        verify_ticket = _make_native_ticket_verifier('/' + '/'.join(verifier_parts))
     finally:
         os.close(fd)
     serve_enrolled_mac_paper_release_once(receipt, signature, expected=expected,

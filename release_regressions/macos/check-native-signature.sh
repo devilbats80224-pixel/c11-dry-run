@@ -15,3 +15,6 @@ if printf '{"message":"","message":"","pin":"%s","signature":"%s"}' "$pin" "$sig
 printf '{"pin":"00","message":"61","signature":"00"}' | "$tmp/verify" && exit 1
 if /usr/bin/head -c 25000 /dev/zero | "$tmp/verify"; then exit 1; fi
 printf '%s\n' C11_MAC_PINNED_SIGNATURE_VERIFIED_WITHOUT_INSTALL
+# Use the actual binary through shared receipt semantics, with no Python crypto.
+swiftc "$here/sign-test-receipt.swift" -o "$tmp/fixture-sign"
+python3 -I -B "$here/test-native-receipt.py" "$tmp/verify" "$tmp/fixture-sign"
