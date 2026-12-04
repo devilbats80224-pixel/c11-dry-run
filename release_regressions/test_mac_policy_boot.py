@@ -8,10 +8,13 @@ from launcher_policy_relay import frame
 from mac_policy_boot import parse_enrollment, read_enrollment
 
 
+P256_PUBLIC_FIXTURE = '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+
+
 class TestMacPolicyBootstrap(unittest.TestCase):
     def setUp(self):
         self.cfg = dict(schema='C11_MAC_PAPER_ENROLLMENT_V1', client_uid=501,
-                        release_pin='a'*64, policy_pin='04'+'b'*128,
+                        release_pin='a'*64, policy_pin=P256_PUBLIC_FIXTURE,
                         verifier_sha256='c'*64, signer_sha256='d'*64)
 
     def test_enrollment_requires_two_pins_not_version_or_caller_inputs(self):
@@ -23,11 +26,19 @@ class TestMacPolicyBootstrap(unittest.TestCase):
                 parse_enrollment(frame(dict(self.cfg, **kwargs)))
 
     def test_owner_policy_must_match_native_p256_signer_format(self):
-        usable = dict(self.cfg, policy_pin='04'+'b'*128)
+        usable = dict(self.cfg, policy_pin=P256_PUBLIC_FIXTURE)
         self.assertEqual(parse_enrollment(frame(usable))['policy_pin'], usable['policy_pin'])
-        for impossible in ('b'*64, '03'+'b'*128):
+        for impossible in ('b'*64, '03'+'b'*128, '04'+'00'*64, '04'+'ff'*64, '04'+'b'*128):
             with self.subTest(impossible=impossible), self.assertRaises(PermissionError):
                 parse_enrollment(frame(dict(usable, policy_pin=impossible)))
+
+    def test_release_supports_both_formats_without_using_the_owner_point(self):
+        # Public fixture: negation of the generator is another valid point.
+        second = P256_PUBLIC_FIXTURE[:66] + (
+            'b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a')
+        self.assertEqual(parse_enrollment(frame(dict(self.cfg, release_pin=second)))['release_pin'], second)
+        with self.assertRaises(PermissionError):
+            parse_enrollment(frame(dict(self.cfg, release_pin='04'+'00'*64)))
 
     def test_missing_or_mutable_enrollment_is_never_synthesized(self):
         with tempfile.TemporaryDirectory() as tmp:

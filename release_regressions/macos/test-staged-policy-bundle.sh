@@ -51,15 +51,20 @@ from launcher_policy_relay import frame
 from mac_policy_boot import parse_enrollment
 
 case = dict(schema="C11_MAC_PAPER_ENROLLMENT_V1", client_uid=501,
-            release_pin="a"*64, policy_pin="04"+"b"*128,
+            release_pin="a"*64,
+            policy_pin=("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+                        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
             verifier_sha256="c"*64, signer_sha256="d"*64)
 assert parse_enrollment(frame(case)) == case
-try:
-    parse_enrollment(frame(dict(case, policy_pin="b"*64)))
-except PermissionError:
-    print("C11_MAC_PACKAGED_SIGNER_FORMAT_MATCH")
-else:
-    raise SystemExit("C11_MAC_PACKAGED_SIGNER_FORMAT: owner P-256 required; incompatible Ed25519 accepted")
+for field, bad_pin in (("policy_pin", "b"*64), ("policy_pin", "04"+"b"*128),
+                       ("policy_pin", "04"+"ff"*64), ("release_pin", "04"+"00"*64)):
+    try:
+        parse_enrollment(frame(dict(case, **{field: bad_pin})))
+    except PermissionError:
+        pass
+    else:
+        raise SystemExit(f"C11_MAC_PACKAGED_SIGNER_FORMAT: expected invalid {field} refused; actual accepted")
+print("C11_MAC_PACKAGED_SIGNER_FORMAT_MATCH")
 PY_PACKAGED
 # Syntax and actual entry verified without accepting any enrollment or ticket.
 "$app/Contents/MacOS/paper-release-policy" --inspect | grep -qx 'C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED'

@@ -26,6 +26,18 @@ _FIELDS = {'schema', 'client_uid', 'release_pin', 'policy_pin',
 _DENIED = 'C11_MAC_PAPER_ENROLLMENT_REQUIRED'
 
 
+# SEC 2 secp256r1 parameters. This is public-point input validation only;
+# actual signatures are still verified by the enrolled native verifier.
+_P256_PRIME = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+_P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+
+
+def _valid_p256_point(pin):
+    x, y = int(pin[2:66], 16), int(pin[66:], 16)
+    return (x < _P256_PRIME and y < _P256_PRIME
+            and (y*y - (x*x*x - 3*x + _P256_B)) % _P256_PRIME == 0)
+
+
 def parse_enrollment(raw):
     d = json.loads(raw)
     if (type(d) is not dict or set(d) != _FIELDS or frame(d) != raw
@@ -43,7 +55,8 @@ def parse_enrollment(raw):
     ):
         if type(d[k]) is not str or not re.fullmatch(pattern, d[k]):
             raise PermissionError(_DENIED)
-    if d['release_pin'] == d['policy_pin']:
+    if (d['release_pin'] == d['policy_pin'] or not _valid_p256_point(d['policy_pin'])
+            or (len(d['release_pin']) == 130 and not _valid_p256_point(d['release_pin']))):
         raise PermissionError(_DENIED)
     return d
 
