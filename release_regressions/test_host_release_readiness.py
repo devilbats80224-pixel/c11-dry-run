@@ -192,6 +192,45 @@ class TestMacStandingProvider(unittest.TestCase):
                                             issue=lambda *x: issued.append(x), peer_ids=lambda _: (uid, 20))
                 self.assertEqual(issued, [])
 
+    def test_listener_dispatches_one_locally_verified_authority_request(self):
+        import os
+        import socket
+        import sys
+        import tempfile
+        from pathlib import Path
+        from launcher_policy_relay import _darwin_peer_ids, serve_policy_listener_once, frame
+        uid = os.getuid() or 501
+        peer = _darwin_peer_ids if sys.platform == 'darwin' and os.getuid() else lambda _: (uid, 20)
+        approved = 'a' * 64
+        with tempfile.TemporaryDirectory() as directory:
+            address = str(Path(directory).resolve() / 'p.sock')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(address)
+                listener.listen(2)
+                for digest in ('b' * 64, approved):
+                    issued = []
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                        client.connect(address)
+                        client.settimeout(1)
+                        client.sendall(frame(dict(schema='C11_POLICY_PROBE_V1',
+                            challenge='c' * 64, receipt_sha256=digest)))
+                        def issue(challenge, receipt):
+                            issued.append((challenge, receipt))
+                            return b'mock policy', b'12345678'
+                        args = dict(expected_address=address, allowed_uid=uid,
+                                    verified_receipt=lambda x: x == approved,
+                                    issue=issue, peer_ids=peer)
+                        if digest == approved:
+                            serve_policy_listener_once(listener, **args)
+                            self.assertEqual(issued, [('c' * 64, approved)])
+                            self.assertEqual(json.loads(client.recv(1024))['status'], b'mock policy'.hex())
+                        else:
+                            with self.assertRaisesRegex(PermissionError, 'RECEIPT_DENIED'):
+                                serve_policy_listener_once(listener, **args)
+                            self.assertEqual(issued, [])
+                with self.assertRaisesRegex(PermissionError, 'LISTENER_MISMATCH'):
+                    serve_policy_listener_once(listener, **dict(args, expected_address=address+'2'))
+
     def test_standing_policy_source_rejects_mutable_or_substituted_files(self):
         from launcher_policy_relay import _read_protected_policy, frame
         import os
@@ -253,12 +292,10 @@ class TestMacStandingProvider(unittest.TestCase):
 
     def test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary(self):
         import plistlib
-        from launcher_policy_relay import check_mac_helper_package
+        from launcher_policy_relay import check_mac_helper_package, expected_mac_policy_service_spec
         helper = b'isolated helper fixture'
         pinned = sha256(helper).hexdigest()
-        spec = dict(Label='org.pokadot.paper-release',
-                    BundleProgram='Contents/MacOS/paper-release-policy',
-                    RunAtLoad=False)
+        spec = expected_mac_policy_service_spec()
         payload = plistlib.dumps(spec)
         def check(data=payload, binary=helper, identity=True):
             return check_mac_helper_package(data, binary, expected_sha256=pinned,
@@ -269,6 +306,8 @@ class TestMacStandingProvider(unittest.TestCase):
             dict(spec, EnvironmentVariables={'PYTHONPATH':'/tmp'}),
             dict(spec, BundleProgram='../other'),
             dict(spec, RunAtLoad=1),
+            dict(spec, Sockets={}),
+            dict(spec, Sockets={'PaperPolicy': {'SockServiceName': '12345'}}),
             dict(spec, Label='org.pokadot.not-the-policy'),
         ):
             with self.assertRaisesRegex(ValueError, 'POLICY_PACKAGE_SPEC_DENIED'):
@@ -286,7 +325,7 @@ class TestMacStandingProvider(unittest.TestCase):
         import plistlib
         import tempfile
         from pathlib import Path
-        from launcher_policy_relay import _preflight_mac_helper_bundle
+        from launcher_policy_relay import _preflight_mac_helper_bundle, expected_mac_policy_service_spec
 
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp).resolve() / 'PaperRelease.app'
@@ -296,8 +335,7 @@ class TestMacStandingProvider(unittest.TestCase):
             spec.parent.mkdir(parents=True)
             helper.write_bytes(b'fixture executable')
             helper.chmod(0o755)
-            spec.write_bytes(plistlib.dumps(dict(Label='org.pokadot.paper-release',
-                BundleProgram='Contents/MacOS/paper-release-policy', RunAtLoad=False)))
+            spec.write_bytes(plistlib.dumps(expected_mac_policy_service_spec()))
             digest = sha256(helper.read_bytes()).hexdigest()
             def check(identity):
                 return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,

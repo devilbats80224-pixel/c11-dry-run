@@ -11,6 +11,22 @@ import time
 
 _HASH = re.compile(r'[a-f0-9]{64}')
 _FIELDS = {'schema', 'challenge', 'receipt_sha256'}
+_MAC_SOCKET_NAME = 'PaperPolicy'
+_MAC_SOCKET_PATH = '/var/run/org.pokadot.paper-release.sock'
+
+
+def expected_mac_policy_service_spec():
+    return {
+        'Label': 'org.pokadot.paper-release',
+        'BundleProgram': 'Contents/MacOS/paper-release-policy',
+        'RunAtLoad': False,
+        'Sockets': {_MAC_SOCKET_NAME: {
+            'SockType': 'stream', 'SockPathName': _MAC_SOCKET_PATH,
+            # The filesystem is not the authorization layer. Check the kernel peer UID.
+            'SockPathMode': 0o666,
+        }},
+    }
+
 
 
 def frame(doc):
@@ -120,7 +136,7 @@ def mac_system_policy_provider(challenge, digest):
         raise OSError('C11_HOST_SYSTEM_PROVIDER_MACOS_REQUIRED')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
         s.settimeout(2)
-        s.connect('/var/run/org.pokadot.paper-release.sock')
+        s.connect(_MAC_SOCKET_PATH)
         return _query_system_provider(s,challenge,digest,_darwin_peer_ids)
 
 
@@ -165,6 +181,68 @@ def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_
         raise TimeoutError('C11_HOST_POLICY_RECEIVER_TIMEOUT')
     sock.settimeout(remaining)
     sock.sendall(frame(dict(schema='C11_POLICY_REPLY_V1', status=status.hex(), signature=signature.hex())))
+
+
+def serve_policy_listener_once(listener, *, expected_address, allowed_uid,
+                               verified_receipt, issue, peer_ids=_darwin_peer_ids):
+    """Handle one request on a pre-opened, uniquely identified local listener."""
+    import socket
+
+    if (listener.family != socket.AF_UNIX
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+            or os.path.realpath(listener.getsockname()) != os.path.realpath(expected_address)):
+        raise PermissionError('C11_HOST_POLICY_LISTENER_MISMATCH')
+    listener.settimeout(2)
+    client, _ = listener.accept()
+    with client:
+        serve_policy_connection(client, allowed_uid=allowed_uid,
+            verified_receipt=verified_receipt, issue=issue, peer_ids=peer_ids)
+
+
+def serve_mac_launchd_policy_once(*, allowed_uid, verified_receipt, issue):
+    """Serve a request on the fixed socket supplied by launchd, never bind it ourselves.
+
+    The installed executable must supply independent protected capabilities.
+    This entry point grants no policy and cannot register or install a daemon.
+    """
+    import ctypes
+    import socket
+    import sys
+
+    if sys.platform != 'darwin' or os.geteuid() != 0:
+        raise PermissionError('C11_HOST_POLICY_SYSTEM_SERVICE_REQUIRED')
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+    get_sockets = lib.launch_activate_socket
+    fd_array_type = ctypes.POINTER(ctypes.c_int)
+    get_sockets.argtypes = (ctypes.c_char_p, ctypes.POINTER(fd_array_type),
+                            ctypes.POINTER(ctypes.c_size_t))
+    get_sockets.restype = ctypes.c_int
+    lib.free.argtypes = (ctypes.c_void_p,)
+    lib.free.restype = None
+    fds = fd_array_type()
+    count = ctypes.c_size_t()
+    result = get_sockets(_MAC_SOCKET_NAME.encode('ascii'), ctypes.byref(fds), ctypes.byref(count))
+    if result != 0:
+        raise OSError(result, 'C11_HOST_POLICY_SOCKET_ACTIVATION_FAILED')
+    try:
+        if not fds or count.value != 1:
+            if fds:
+                for i in range(count.value):
+                    os.close(fds[i])
+            raise PermissionError('C11_HOST_POLICY_LISTENER_MISMATCH')
+        fd = fds[0]
+    finally:
+        if fds:
+            lib.free(fds)
+    try:
+        os.set_inheritable(fd, False)
+        listener = socket.socket(fileno=fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    with listener:
+        serve_policy_listener_once(listener, expected_address=_MAC_SOCKET_PATH,
+            allowed_uid=allowed_uid, verified_receipt=verified_receipt, issue=issue)
 
 
 def _assert_darwin_no_extended_acl(fd):
@@ -302,11 +380,9 @@ def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, veri
         spec = plistlib.loads(plist_bytes, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
     except (ValueError, TypeError, OverflowError, ExpatError, plistlib.InvalidFileException) as exc:
         raise ValueError('C11_HOST_POLICY_PACKAGE_SPEC_DENIED') from exc
-    if (type(spec) is not UniqueKeys
-            or set(spec) != {'Label', 'BundleProgram', 'RunAtLoad'}
-            or spec['Label'] != 'org.pokadot.paper-release'
-            or spec['BundleProgram'] != 'Contents/MacOS/paper-release-policy'
-            or spec['RunAtLoad'] is not False):
+    if (type(spec) is not UniqueKeys or spec != expected_mac_policy_service_spec()
+            or spec['RunAtLoad'] is not False
+            or type(spec['Sockets'][_MAC_SOCKET_NAME]['SockPathMode']) is not int):
         raise ValueError('C11_HOST_POLICY_PACKAGE_SPEC_DENIED')
     if (verified_code_identity is not True
             or type(expected_sha256) is not str or not _HASH.fullmatch(expected_sha256)
