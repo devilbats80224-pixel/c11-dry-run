@@ -29,4 +29,6 @@ swiftc "$here/sign-independent-release.swift" -o "$tmp/sign-independent-release"
 python3 -I -B "$here/test-independent-release-signer.py" "$tmp/sign-independent-release"
 C11_NATIVE_RELEASE_REVIEW_TEST_BINARY="$tmp/sign-independent-release" python3 -I -B "$here/../test_independent_release_review.py"
 
+python3 -I -B "$here/../test_mac_enrollment_seal.py"
+
 sh "$here/test-staged-policy-bundle.sh" "$@"

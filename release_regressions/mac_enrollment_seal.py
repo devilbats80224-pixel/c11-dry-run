@@ -1,0 +1,39 @@
+"""Read-only verification of one protected public enrollment plan. Does not write."""
+from hashlib import sha256
+import json
+
+from host_release_readiness import require
+from launcher_policy_relay import frame
+from mac_policy_boot import parse_enrollment
+
+
+def verify_public_enrollment(*, packet, current_admin_review, approve_record, actual_scope,
+                            signer, verifier, current_role_pins):
+    """Caller supplies independently authenticated administrator review, not a candidate flag."""
+    denied = 'C11_MAC_ENROLLMENT_PUBLIC_PLAN_MISMATCH'
+    files = {'admin-review.json','standing.json','enrollment.json','standing_public_trust.json'}
+    require(type(packet) is dict and set(packet)==files
+            and all(type(raw) is bytes and 0<len(raw)<=8192 for raw in packet.values()), denied)
+    require(packet['admin-review.json']==current_admin_review, denied)
+    admin = json.loads(current_admin_review)
+    require(type(admin) is dict and set(admin)=={'schema','program_sha256','plist_sha256','payload_sha256'}
+            and admin['schema']=='C11_MAC_ADMIN_INSTALLED_REVIEW_V1', denied)
+    scope = json.loads(packet['standing.json'])
+    require(type(scope) is dict and set(scope)=={'schema','state','policy_revision','ledger_digest','scope_digest'}
+            and scope==actual_scope and scope['schema']=='PAPER_LAUNCH_POLICY_V1' and scope['state']=='active'
+            and frame(scope)==packet['standing.json'], denied)
+    enrollment = parse_enrollment(packet['enrollment.json'])
+    require((enrollment['release_pin'],enrollment['policy_pin'])==current_role_pins
+            and type(signer) is bytes and sha256(signer).hexdigest()==enrollment['signer_sha256']
+            and type(verifier) is bytes and sha256(verifier).hexdigest()==enrollment['verifier_sha256'], denied)
+    public = frame(dict(schema='C11_STANDING_ENTRY_TRUST_V1',
+                 release_public_key=enrollment['release_pin'],policy_public_key=enrollment['policy_pin'],
+                 scope_digest=scope['scope_digest'],ledger_digest=scope['ledger_digest']))[:-1]
+    require(packet['standing_public_trust.json']==public, denied)
+    expect = dict(operation='register_fixed_paper_service',purpose='paper_simulation_only',
+        scope_sha256=sha256(packet['standing.json']).hexdigest(),
+        fixed_service_review_sha256=sha256(current_admin_review).hexdigest(),
+        enrollment_sha256=sha256(packet['enrollment.json']).hexdigest(),
+        worker_public_trust_sha256=sha256(public).hexdigest())
+    require(type(approve_record) is dict and approve_record==expect, denied)
+    return 'READY_TO_INSTALL_PUBLIC_TRUST_NOT_AUTHORIZED_TO_LAUNCH'
