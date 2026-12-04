@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 import json
+import re
 import sys
 
 LANES=9
@@ -75,6 +76,19 @@ def plan(measured_seconds):
 def read_plan():
     path=Path(__file__).with_name('c11-short-observed-seconds.json')
     return plan(json.loads(path.read_bytes()))
+
+
+def workflow_cases(text):
+    matrix=re.findall(r"(?m)^ +lane: \[([^\n]*)\]$",text)
+    expected=','.join(str(i) for i in range(LANES))
+    if (len(matrix)!=1 or matrix[0].replace(' ','')!=expected
+            or 'c11_case_lanes.py "$LANE"' not in text
+            or 'C11_CASE_COMPLETED $case' not in text
+            or 'C11_CI_DURABLE_FILL_RESTART=yes sh hosted_worker/run-github-replay.sh' not in text):
+        raise ValueError('C11_CASE_WORKFLOW_MATRIX_OR_EXECUTION_NOT_WIRED')
+    groups=read_plan()
+    verify(groups)
+    return {x for group in groups for x in group}
 
 
 if __name__=='__main__':

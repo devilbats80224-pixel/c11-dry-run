@@ -1,14 +1,17 @@
 """Keep packaged continuation checks wired into the required ARM64 job."""
 from pathlib import Path
 import os
-import re
+import runpy
 
 
 def main() -> None:
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/c11-ci.yml"
     text = workflow.read_text(encoding="utf-8")
-    matrix = re.findall(r"(?m)^ +case: \[([^\n]*)\]$", text)
-    cases = {case.strip() for case in matrix[0].split(",")} if len(matrix) == 1 else set()
+    check = runpy.run_path(str(Path(__file__).with_name('c11_case_lanes.py')))['workflow_cases']
+    try:
+        cases = check(text)
+    except ValueError:
+        cases = set()
     needed = {
         "warm-terminal-gap",
         "warm-mixed-history-pressure",
