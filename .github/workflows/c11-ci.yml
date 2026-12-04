@@ -232,9 +232,10 @@ jobs:
             cat "$log"
             exit 1
           fi
+      - run: python3 -I -B release_regressions/test_packaged_worker_workflow.py
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
-      - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build "$RUNNER_TEMP/c11-artifact"
+      - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
       - name: Bind proof to the same built merge
         id: exact_commit
         run: |
@@ -248,6 +249,48 @@ jobs:
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+
+  packaged-worker-tests:
+    name: C11 packaged ARM64 Worker regression suite
+    needs: build-image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    outputs:
+      verified_merge_sha: ${{ steps.packaged.outputs.merge_sha }}
+    steps:
+      - name: Check out candidate merge
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-arm64-replay-image
+          path: ${{ runner.temp }}/c11-artifact
+      - name: Run all packaged Worker regressions on the sealed candidate
+        id: packaged
+        env:
+          BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+        run: |
+          exact="$(git rev-parse HEAD)"
+          log="$RUNNER_TEMP/c11-packaged.log"
+          if [ "$BUILT_SHA" != "$exact" ]; then
+            echo '### C11 packaged suite: downloaded build and checked-out merge differ' >> "$GITHUB_STEP_SUMMARY"
+            printf 'Expected: %s; actual: %s\n' "$exact" "$BUILT_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" packaged-tests "$RUNNER_TEMP/c11-artifact" >"$log" 2>&1; then
+            {
+              echo '### C11 packaged Worker suite failed'
+              echo 'Step: verify sealed artifact and run all packaged regressions.'
+              echo 'Expected: exact source, fixture and image checks and every original packaged case pass.'
+              echo 'Actual: nonzero exit; precise case and cause follow from the sealed envelope or packaged proof.'
+              grep -Eo 'C11_[A-Z0-9_]+' "$log" | tail -8 || true
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
   hosted-case:
     needs: build-image
     name: C11 replay (${{ matrix.case }})
@@ -277,7 +320,7 @@ jobs:
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case]
+    needs: [build-image, hosted-case, packaged-worker-tests]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -287,8 +330,24 @@ jobs:
         id: verified
         env:
           CASE_RESULT: ${{ needs.hosted-case.result }}
+          PACKAGED_RESULT: ${{ needs.packaged-worker-tests.result }}
+          PACKAGED_SHA: ${{ needs.packaged-worker-tests.outputs.verified_merge_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
         run: |
-          test "$CASE_RESULT" = success
-          printf '%s\n' "$BUILT_SHA" | grep -Ex '[a-f0-9]{40}'
+          if ! (
+            test "$CASE_RESULT" = success &&
+            test "$PACKAGED_RESULT" = success &&
+            test "$BUILT_SHA" = "$PACKAGED_SHA" &&
+            printf '%s\n' "$BUILT_SHA" | grep -Ex '[a-f0-9]{40}'
+          ); then
+            {
+              echo '### C11 required ARM64 aggregate failed'
+              echo 'Step: combine exact packaged checks and Worker replay matrix.'
+              echo 'Expected: both children successful for the same sealed merge.'
+              printf 'Actual: matrix=%s packaged=%s, built=%s packaged-tested=%s\n' \
+                "$CASE_RESULT" "$PACKAGED_RESULT" "$BUILT_SHA" "$PACKAGED_SHA"
+              echo 'First failing stage: inspect failed child; if both passed, exact source identity differs or is absent.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"

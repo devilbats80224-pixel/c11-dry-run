@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
+case "$2" in build|build-only|packaged-tests|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
@@ -9,7 +9,7 @@ fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
 warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -m 700 "$out"
-if [ "$2" = build ]; then
+if [ "$2" = build ] || [ "$2" = build-only ]; then
     python3 -I -B "$d/test_adaptive_source_reconciliation.py"
     python3 -I -B "$d/../release_regressions/test_c11_continuous_trace.py"
     python3 -I -B "$d/../release_regressions/test_c11_profit_acceptance.py"
@@ -36,7 +36,7 @@ for helper in fixture_async_quarter_owner.py paper_lifecycle_receipts.py paper_l
     cp "$d/$helper" "$out/warm/$helper"
     chmod 0444 "$out/warm/$helper"
 done
-if [ "$2" = build ]; then
+prepare_public_fixture() {
     # Public closed-minute input only; pin before any isolated processing.
     # No exchange access is permitted from the candidate container itself.
     # First hosted transport proof for the historical inputs, never order outcomes.
@@ -77,6 +77,8 @@ if [ "$2" = build ]; then
             "https://data.binance.vision/data/futures/um/daily/klines/LISTAUSDT/1m/$file"
     done
     python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
+}
+if [ "$2" = build ] || [ "$2" = build-only ]; then
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
     python3 -I -B "$d/stage.py" "$d/source" "$out/prepare-input" "$base" "$out/warm/baked_catalog" "$out/fixture/jct"
@@ -114,6 +116,11 @@ else
 fi
 printf '%s\n' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$'
 test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$image arm64"
+# The original build mode still executes both stages for standalone callers.
+# CI publishes the sealed artifact early and requires a sibling full suite.
+if [ "$2" = build-only ]; then
+    exit 0
+fi
 runtime_pin=$(cat "$artifact/runtime.sha")
 echo "C11_EXACT_REPLAY_IMAGE $image $runtime_pin"
 # Closed market fixtures must remain reproducible after their archival review
@@ -148,7 +155,8 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
     exit 2
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
-if [ "$2" = build ]; then
+if [ "$2" = build ] || [ "$2" = packaged-tests ]; then
+    prepare_public_fixture
     oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-opening-public-tape.json.gz" \
         0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9 "$out/october-opening.json.gz"
