@@ -1,4 +1,4 @@
-"""Nonserializable local handoff after the incumbent one-shot, no new signer."""
+"""Nonserializable local handoff after a verified native one-shot, no new signer."""
 from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
@@ -73,11 +73,16 @@ def _factory_claim(site,state):
 def unpublish(ctx,receipt):
     receipt.revoke();_AUTH.reset(ctx)
 
-def trusted_site(state,one_shot):
-    from one_shot import OneShot
-    from outer_seed_lock import ExistingOuterWriter,private_identity,ROOT,LEDGER,LOCK
-    if type(one_shot) is not OneShot:
+def _native_proof_kind(one_shot):
+    from one_shot import OneShot,StandingOneShot
+    proof_type=type(one_shot)
+    if proof_type not in (OneShot,StandingOneShot):
         raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
+    return proof_type is StandingOneShot
+
+def trusted_site(state,one_shot):
+    _native_proof_kind(one_shot)
+    from outer_seed_lock import ExistingOuterWriter,private_identity,ROOT,LEDGER,LOCK
     outer=one_shot.scope.outer
     if type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked or outer.fd!=state.fd:
         raise Hold('HISTORY_ORIGINAL_OWNED_LOCK_REQUIRED')
@@ -92,8 +97,7 @@ def trusted_site(state,one_shot):
     return Site(entrypoint,manifest,private_identity(LEDGER),private_identity(ROOT/'causal-candles.sqlite'),private_identity(LOCK))
 
 def consume_then_publish(one_shot,state,cleanup,history_startup):
-    from one_shot import OneShot
-    if type(one_shot) is not OneShot:raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
+    standing=_native_proof_kind(one_shot)
     _env_guard(os.environ)
     before=trusted_site(state,one_shot)
     if before.manifest!=history_startup.expected_manifest:
@@ -105,7 +109,12 @@ def consume_then_publish(one_shot,state,cleanup,history_startup):
     t=_publish(receipt,after,state,os.environ)
     cleanup.callback(unpublish,t,receipt)
     # Object binds to verified state; no admission hash/permit passes to child.
-    history_startup.bind_private_source(after,state,lambda:trusted_site(state,one_shot))
+    def actual_site():
+        if standing:
+            one_shot._check_current()
+            one_shot._check_binding()
+        return trusted_site(state,one_shot)
+    history_startup.bind_private_source(after,state,actual_site)
     return receipt
 
 def require_claimed_live_receipt(r):

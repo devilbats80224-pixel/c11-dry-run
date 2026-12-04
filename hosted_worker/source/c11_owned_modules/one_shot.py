@@ -15,10 +15,16 @@ class OneShot:
     self.clock=wall_ms
     self.owner=get_ident()
 
- def consume(self,state):
-    now=self.clock()
-    if get_ident()!=self.owner or not validate_baked(self.doc,self.pin,self.manifest,self.catalog,now):
+ def _check_current(self):
+    if get_ident()!=self.owner or not validate_baked(self.doc,self.pin,self.manifest,self.catalog,self.clock()):
        raise Hold('C11_AUTHORIZATION_NOT_CURRENT_OR_UNVERIFIED')
+
+ def _check_binding(self):
+    pass  # Existing baked authorization pins its own scope in validate_baked.
+
+ def consume(self,state):
+    self._check_current()
+    now=self.clock()
     outer=self.scope.outer
     if (type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked or
            outer.fd!=state.fd or self.manifest!=outer.manifest or self.catalog!=outer.pin):
@@ -28,6 +34,7 @@ class OneShot:
     lock=private_identity(LOCK)
     if lock!=outer.lock_id or not os.path.samestat(os.fstat(outer.fd),LOCK.lstat()):
        raise Hold('C11_OUTER_WRITER_ID')
+    self._check_binding()
     doc=json.loads(self.doc)
     # Role metadata only; no secret, wallet, or actual order. Unique for approval, not process.
     marker='c11-compatible-six.review-'+doc['nonce']+'.consumed'
@@ -36,8 +43,8 @@ class OneShot:
     directory=os.open(ROOT,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY|os.O_CLOEXEC)
     try:
        state.check_locked()
-       if not validate_baked(self.doc,self.pin,self.manifest,self.catalog,self.clock()):
-          raise Hold('C11_AUTHORIZATION_NOT_CURRENT_OR_UNVERIFIED')
+       self._check_current()
+       self._check_binding()
        if private_identity(LEDGER)!=ledger or private_identity(LOCK)!=lock:
           raise Hold('C11_CANONICAL_IDENTITY_CHANGED_BEFORE_CONSUME')
        try:fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=directory)
@@ -56,3 +63,40 @@ class OneShot:
        finally:os.close(fd)
        return sha256(record).hexdigest()
     finally:os.close(directory)
+
+
+def native_ledger_binding():
+    """Opaque binding to both canonical file identities, not account contents."""
+    identities = [private_identity(p) for p in (LEDGER, LOCK)]
+    return sha256(json.dumps(identities, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+class StandingOneShot(OneShot):
+    """Adapter for an already-independently enrolled standing-policy channel.
+
+    Not selected by the public release CLI. Never construct it from env, release package
+    trust pins, a generic policy file, or a nonauthenticated operator request.
+    """
+
+    def __init__(self, scope, gate, manifest, catalog, wall_ms, scope_digest):
+        from standing_release_gate import StandingReleaseGate
+        if type(gate) is not StandingReleaseGate:
+            raise Hold('C11_STANDING_GATE_REQUIRED')
+        self._gate = gate
+        self._scope_digest = scope_digest
+        self.scope = scope
+        self.manifest, self.catalog = manifest, catalog
+        self.clock, self.owner = wall_ms, get_ident()
+        self.doc = gate.ticket_bytes
+        self.pin = sha256(self.doc).hexdigest()
+
+    def _check_current(self):
+        if get_ident() != self.owner:
+            raise Hold('C11_STANDING_RELEASE_NOT_CURRENT')
+        self._gate.assert_current()
+
+    def _check_binding(self):
+        d = json.loads(self.doc)
+        if (d['candidate_runtime'], d['catalog_digest'], d['scope_digest'], d['ledger_digest']) != (
+                self.manifest, self.catalog, self._scope_digest, native_ledger_binding()):
+            raise Hold('C11_STANDING_CANONICAL_BINDING_MISMATCH')

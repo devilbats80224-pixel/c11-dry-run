@@ -414,7 +414,47 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --user 1000:2000 \
+        --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
+        --mount "type=bind,src=$d/test_standing_native_consume.py,dst=/ci/test_standing_native_consume.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_launch_wire.py,dst=/ci/test_standing_launch_wire.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_default_entry.py,dst=/ci/test_standing_default_entry.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/ci/test_standing_release_receipt.py,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+sys.path.insert(0, "/opt/c11_owned_modules")
+runpy.run_path("/ci/test_standing_native_consume.py",run_name="__main__")
+runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")
+runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out/standing-native-consume.log" 2>&1; then
+        failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/standing-native-consume.log" | tail -n 1 || true)"
+        printf '%s\n' '### C11 standing release native consumption' \
+          '- Case: two isolated test releases, native startup receipt, factory claim and inherited recheck pipe; intervening closed/open positions, repeat, identity mismatch and revoked policy.' \
+          '- Expected: one marker per verified release, no history factory claim after revocation.' \
+          "- Actual / first confirmed phase: ${failure:-native test in setup or import; see standing-native-consume.log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$out/standing-native-consume.log"
+        return 1
+    fi
+    cat "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_MAC_MAPPED_FILE_IS_DATA_NOT_TRUST_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_LAUNCH_WIRE_AUTHENTIC_RECHECK_PASS' "$out/standing-native-consume.log"
+    if ! python3 -B "$d/../release_regressions/test_docker_policy_attach.py" "$image" >"$out/docker-policy-attach.log" 2>&1; then
+        reason="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/docker-policy-attach.log" | tail -1 || true)"
+        printf '%s\n' '### C11 Mac-to-container policy transport' \
+          '- Failed step: exact packaged Docker attach test.' \
+          '- Expected: four distinct native-startup-shaped probes and exact replies over Docker attach.' \
+          "- Actual / first confirmed stage: ${reason:-see attach fixture log}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$out/docker-policy-attach.log"
+        return 1
+    fi
+    cat "$out/docker-policy-attach.log"
+    grep -Fx 'C11_DOCKER_ATTACHED_POLICY_PIPE_PASS' "$out/docker-policy-attach.log"
+    for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
@@ -424,6 +464,9 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly" \
                 --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
                 --mount "type=bind,src=$d/nov01_gwei_warm_peer.py,dst=/ake-input-tools/nov01_gwei_warm_peer.py,readonly"
+            ;;
+          test_standing_release_gate.py)
+            set -- --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/test_standing_release_receipt.py,readonly"
             ;;
           test_nov01_native_ingress.py|test_nov01_native_peer.py|test_nov01_q_native_sweep.py|test_nov01_rsr_native_primary.py|test_nov01_powr_native_primary.py|test_nov01_la_native_primary.py)
             set -- --mount "type=bind,src=$d/nov01_native_ingress.py,dst=/nov01-input-tools/nov01_native_ingress.py,readonly" \

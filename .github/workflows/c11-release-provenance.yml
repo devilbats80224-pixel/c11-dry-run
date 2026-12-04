@@ -1,0 +1,30 @@
+name: C11 protected-main artifact provenance
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: c11-main-provenance
+  cancel-in-progress: true
+jobs:
+  verified-artifact:
+    if: github.repository == 'devilbats80224-pixel/c11-dry-run' && github.ref == 'refs/heads/main' && github.ref_protected
+    uses: devilbats80224-pixel/c11-dry-run/.github/workflows/c11-release-provenance-signer.yml@762a4a7ccfe9136f268c9128f10c40f5eefb0a59
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+  verified-mac-staging:
+    if: github.repository == 'devilbats80224-pixel/c11-dry-run' && github.ref == 'refs/heads/main' && github.ref_protected
+    uses: devilbats80224-pixel/c11-dry-run/.github/workflows/c11-mac-provenance-signer.yml@cdc27ab6ea8ae49b912c53ebe0a8bb5e9b98f625
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
