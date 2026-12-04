@@ -234,6 +234,8 @@ jobs:
             exit 1
           fi
       - run: python3 -I -B release_regressions/test_packaged_worker_workflow.py
+      - run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_case_lanes.py'
+      - run: python3 -I -B hosted_worker/c11_case_lanes.py --verify
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
       - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
@@ -328,10 +330,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 38
     strategy:
-      max-parallel: 16
+      max-parallel: 10
       fail-fast: false
       matrix:
-        group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -407,13 +409,13 @@ jobs:
 
   hosted-case:
     needs: build-image
-    name: C11 replay (${{ matrix.case }})
+    name: C11 replay lane (${{ matrix.lane }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        case: [package-entry, warm, warm-missing-analysis, warm-renewed-custody, warm-renewed-custody-held, warm-primary-renewal-race, warm-unicode, warm-ready-basis, warm-terminal-gap, warm-divergent-fallback, warm-mixed-history-pressure, early-roster-return, auto-stale, reviewed-partial, reviewed-opg, cached-blank, cached-stale, pinned-remote-blank, pinned-remote-stale, pinned-remote-no-listing, prepared-blank, prepared-stale, prepared-return, unseeded-on-demand, archive-source-outage, background-blank, mixed-blank, mixed-unusable, mixed-retained-blank, mixed-advanced, mixed-retained-thin-classifier, mixed-advanced-direct-conflict, mixed-adaptive-partial]
+        lane: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Check out candidate merge
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -423,16 +425,26 @@ jobs:
         with:
           name: c11-arm64-replay-image
           path: ${{ runner.temp }}/c11-artifact
-      - name: Replay the same verified C11 artifact
+      - name: Run each assigned case on the same verified C11 artifact
         env:
           C11_CI_NOVEMBER_DEDICATED: 'yes'
-          REPLAY_CASE: ${{ matrix.case }}
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
-      - name: Prove restart handling for a durable simulated fill before acknowledgement
-        if: ${{ matrix.case == 'warm' }}
-        env:
-          C11_CI_DURABLE_FILL_RESTART: 'yes'
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -eu
+          cases=$(python3 -I -B hosted_worker/c11_case_lanes.py "$LANE")
+          for case in $cases; do
+            code=0
+            if [ "$case" = warm-durable-fill-restart ]; then
+              C11_CI_DURABLE_FILL_RESTART=yes sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-$case" warm "$RUNNER_TEMP/c11-artifact" || code=$?
+            else
+              sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-$case" "$case" "$RUNNER_TEMP/c11-artifact" || code=$?
+            fi
+            if [ "$code" != 0 ]; then
+              printf '### C11 replay lane failed\n- Step: exact packaged replay\n- Case: %s\n- Expected: original evidence checks succeed\n- Actual: exited %s; first typed diagnostic is in this step log\n' "$case" "$code" >> "$GITHUB_STEP_SUMMARY"
+              exit "$code"
+            fi
+            echo "C11_CASE_COMPLETED $case"
+          done
   hosted-worker:
     name: ARM64 full C11 Worker replay
     needs: [build-image, hosted-case, packaged-worker-tests, november-golden]

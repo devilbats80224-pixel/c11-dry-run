@@ -30,7 +30,7 @@ PERIOD = {
     'authority': 'historical modeled-roster replay; not a wallet or production order',
 }
 ROW_FILES = ('primary.jsonl', 'modeled.jsonl')
-CANDIDATE_PARTITIONS = 16
+CANDIDATE_PARTITIONS = 10
 HEX = re.compile(r'^[a-f0-9]{64}$')
 
 
