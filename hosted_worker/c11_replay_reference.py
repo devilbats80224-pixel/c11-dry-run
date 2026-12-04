@@ -15,6 +15,10 @@ from nov_sixteen_day_source_reader import manifest
 
 ORIGIN_RUN = 47427110711
 ORIGIN_HEAD = 'f1d3bc8b91bcaf60d154a62068c15499e4bf30c6'
+# These pins come from independently verified completed run 47427110711 and
+# saved bytes at commit 35ca99a, not from the candidate or adjacent manifest.
+BASELINE_MANIFEST_SHA = 'efe3ff7b9be21fdc07f5b6fc11d9ead5e9bda73dac4966d20f00227ec3ddd78f'
+BASELINE_TRACE_SHA = 'c79bc73ffd39ac3c84e1a9d6629624e4a413512bce0fb0d4b21ca02463155a51'
 PACKAGE_RUN = 47406362246
 PACKAGE_ID = 15880505823
 PACKAGE_ZIP = '8b731774fb6995a1c715cac160e8e6a93fc46536f859ee86f5a647e4b56de59c'
@@ -83,7 +87,9 @@ def diff(old, new, sample=15):
 
 
 def verify_reference(origin, snapshot, plan, *, source_sha, oi_sha, expected_strategy):
-    if (origin.get('schema')!='C11_NOVEMBER_GOLDEN_V1' or origin.get('period')!=PERIOD
+    if (sha256(packed(origin)+b'\n').hexdigest()!=BASELINE_MANIFEST_SHA
+            or origin.get('snapshot_sha256')!=BASELINE_TRACE_SHA
+            or origin.get('schema')!='C11_NOVEMBER_GOLDEN_V1' or origin.get('period')!=PERIOD
             or origin.get('independent_run')!=ORIGIN_RUN or origin.get('independent_head')!=ORIGIN_HEAD
             or origin.get('source_fixture_sha256')!=source_sha or origin.get('oi_fixture_sha256')!=oi_sha
             or origin.get('package_zip_sha256')!=expected_strategy
