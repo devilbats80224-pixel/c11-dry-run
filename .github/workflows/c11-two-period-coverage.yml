@@ -1,0 +1,35 @@
+name: Two-period replay coverage contract
+on:
+  push:
+    branches: [fix/c11-two-period-ci-coverage]
+  pull_request:
+    paths:
+      - .github/workflows/c11-two-period-coverage.yml
+      - release_regressions/two_period_replay_coverage.py
+      - release_regressions/test_two_period_replay_coverage.py
+permissions:
+  contents: read
+jobs:
+  coverage-contract:
+    name: Reject partial and reused replay evidence without independent proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate both periods and the evidence identity
+        run: |
+          log="$RUNNER_TEMP/c11-window-tests.log"
+          if ! python3 -B -m unittest discover -s release_regressions -p 'test_two_period_replay_coverage.py' -v >"$log" 2>&1; then
+            {
+              echo '### C11 replay coverage contract failed'
+              echo 'Step: exercise period and identity guard with isolated inputs.'
+              echo 'Expected: reject partial October, swapped images, unproved reuse, or wrong input without allowing a partial green.'
+              echo 'Actual and first confirmed error:'
+              tail -30 "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
