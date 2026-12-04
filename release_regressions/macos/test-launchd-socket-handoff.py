@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 
 LAUNCH = '/bin/launchctl'
@@ -25,8 +26,16 @@ if api.launch_activate_socket(b'PaperPolicy', ctypes.byref(pointer), ctypes.byre
     raise SystemExit(2)
 with socket.socket(fileno=pointer[0]) as listener:
     listener.settimeout(6)
-    with listener.accept()[0] as connection:
-        connection.sendall(b'C11_SAME_LISTENER_TWO_CLIENTS')
+    while True:
+        with listener.accept()[0] as connection:
+            # An early transport probe may have queued and closed on an OS that
+            # published its socket eagerly. It is not a ready service request.
+            if connection.recv(1) == b'?':
+                try:
+                    connection.sendall(b'C11_SAME_LISTENER_TWO_CLIENTS')
+                except (BrokenPipeError, ConnectionResetError):
+                    continue
+                break
 """
 
 
@@ -53,7 +62,55 @@ def read_response(path, *, seconds=17):
                 if exc.errno not in (errno.ENOENT, errno.ECONNREFUSED) or time.monotonic() >= deadline:
                     raise
                 time.sleep(.05)
+        peer.sendall(b'?')
         return peer.recv(256)
+
+
+def require_no_service_reply(path):
+    # launchd versions differ on when a pathname appears or a connect queues.
+    # Test the actual application reply, not the pathname or transport readiness.
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(.3)
+        try:
+            peer.connect(str(path))
+            peer.sendall(b'?')
+            if peer.recv(256):
+                raise RuntimeError('unenrolled fixture sent an application reply')
+        except (TimeoutError, FileNotFoundError, ConnectionRefusedError,
+                ConnectionResetError, BrokenPipeError):
+            pass
+
+
+def check_eager_transport_on_host(root):
+    # The hosted runner created the pathname early; explicitly cover a real
+    # bound socket that has no verified application reply and a false positive.
+    path = root / 'eager.sock'
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        require_no_service_reply(path)
+        with listener.accept()[0] as queued:
+            if queued.recv(1) != b'?':
+                raise RuntimeError('eager transport did not actually receive probe')
+
+        def respond_early():
+            listener.settimeout(1)
+            with listener.accept()[0] as peer:
+                if peer.recv(1) == b'?':
+                    peer.sendall(RESPONSE)
+
+        thread = Thread(target=respond_early)
+        thread.start()
+        try:
+            try:
+                require_no_service_reply(path)
+            except RuntimeError as exc:
+                if str(exc) != 'unenrolled fixture sent an application reply':
+                    raise
+            else:
+                raise RuntimeError('early application response was incorrectly accepted')
+        finally:
+            thread.join(timeout=2)
 
 
 def exercise(registration_only):
@@ -62,6 +119,7 @@ def exercise(registration_only):
         domain = f'user/{os.getuid()}'
     with tempfile.TemporaryDirectory(prefix='c11-sock-', dir='/private/tmp') as raw:
         root = Path(raw)
+        check_eager_transport_on_host(root)
         label = f'org.pokadot.c11.sandbox.{root.name.rsplit("-", 1)[1]}'
         target = f'{domain}/{label}'
         installer = root / 'fixture.plist'
@@ -89,8 +147,7 @@ def exercise(registration_only):
                 if time.monotonic() >= deadline:
                     raise RuntimeError('idle fixture did not refuse prior to requesting the socket')
                 time.sleep(.05)
-            if endpoint.is_socket():
-                raise RuntimeError('socket was exposed while fixture readiness was absent')
+            require_no_service_reply(endpoint)
             if not registration_only:
                 ready.touch(exist_ok=False)
                 # On modern launchd the path may not be published until first activation.

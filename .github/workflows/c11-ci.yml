@@ -57,7 +57,7 @@ jobs:
               echo '### macOS socket handoff failed'
               echo 'Step: exercise isolated native launchd registration and readiness.'
               echo 'Case: early refusal, then two independent clients using the same registration.'
-              echo 'Expected: the early request cannot publish the socket; after readiness both clients receive the exact fixture reply.'
+              echo 'Expected: no application reply before readiness regardless of socket pathname; after readiness both clients receive the exact fixture reply.'
               echo 'Actual and first detected cause:'
               cat "$log"
             } >> "$GITHUB_STEP_SUMMARY"
