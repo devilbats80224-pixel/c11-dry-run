@@ -13,6 +13,7 @@ REPO='devilbats80224-pixel/c11-dry-run'
 SHA=re.compile(r'[a-f0-9]{40}')
 SHA256=re.compile(r'sha256:[a-f0-9]{64}')
 PROVENANCE_TYPE='https://github.com/'+REPO+'/release-artifact/v1'
+PROVENANCE_SIGNER_WORKFLOW='c11-release-provenance-signer.yml'
 PROVENANCE_CHECKS=('macOS native release signature verifier',
                    'Portable checks (no full Worker replay)',
                    'ARM64 full C11 Worker replay')
@@ -194,7 +195,7 @@ def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli):
     import os
     import stat
 
-    expected_workflow = REPO+'/.github/workflows/c11-release-provenance.yml'
+    expected_workflow = REPO+'/.github/workflows/'+PROVENANCE_SIGNER_WORKFLOW
     require(type(checked) is dict and checked.get('state')=='CHECKS_VERIFIED_NOT_AUTHORIZED',
             'C11_HOST_CI_EVIDENCE_REQUIRED')
     merged=checked.get('merged')

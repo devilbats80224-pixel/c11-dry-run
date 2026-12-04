@@ -78,6 +78,24 @@ class TestHostProof(unittest.TestCase):
                          dict(entry,digest='latest'),dict(entry,size_in_bytes=2**31)):
             with self.assertRaises(ReadinessError):check(list_=dict(total_count=1,artifacts=[artifact]))
 
+    def test_mac_pin_does_not_follow_each_new_main_commit(self):
+        from pathlib import Path
+        import re
+        from host_release_readiness import PROVENANCE_SIGNER_WORKFLOW
+        root=Path(__file__).resolve().parents[1]
+        flow=root/'.github/workflows'
+        caller=(flow/'c11-release-provenance.yml').read_text()
+        signer=(flow/PROVENANCE_SIGNER_WORKFLOW).read_text()
+        self.assertRegex(caller,r'uses: devilbats80224-pixel/c11-dry-run/\.github/workflows/'+
+                         re.escape(PROVENANCE_SIGNER_WORKFLOW)+r'@[0-9a-f]{40}\n')
+        self.assertNotIn('uses: actions/attest@',caller)
+        self.assertIn('workflow_call:',signer)
+        self.assertNotIn('inputs:',signer)
+        self.assertIn('github.ref_protected',signer)
+        self.assertRegex(signer,r'(?m)^ +ref: [0-9a-f]{40}$')
+        self.assertIn('prepare_github_release_provenance.py',signer)
+        self.assertIn('subject-digest: ${{ needs.subject.outputs.digest }}',signer)
+
     def test_checked_pr_and_same_packaged_tree(self):
         self.assertEqual(verify(PR,RUN,NAMES,HEAD,MAIN,TEST_MERGE,TEST_MERGE,TREE,TREE),
                          {

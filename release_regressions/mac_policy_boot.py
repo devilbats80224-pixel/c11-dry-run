@@ -9,10 +9,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 from launcher_policy_relay import (
     _assert_darwin_no_extended_acl, _make_native_signature_checker,
-    _read_protected_bytes, frame, serve_mac_protected_staged_release_once,
+    _read_protected_bytes, _read_protected_staged_release, connect_mac_policy, frame,
+    serve_mac_protected_staged_release_once,
 )
 
 _BASE = ('private', 'var', 'db', 'paper-release')
@@ -58,6 +60,9 @@ def checked_signer(sign, verify_signature, public_pin):
 _CAPABILITY_FAILURES = {
     'C11_MAC_PAPER_SIGNER_UNAVAILABLE', 'C11_MAC_PAPER_SIGNER_MISMATCH',
     'C11_MAC_PAPER_VERIFIER_UNAVAILABLE', 'C11_MAC_PAPER_VERIFIER_MISMATCH',
+    'C11_MAC_PAPER_STAGED_RELEASE_REQUIRED', 'C11_MAC_PAPER_CLIENT_UID_DENIED',
+    'C11_MAC_POLICY_ENDPOINT_UNAVAILABLE', 'C11_MAC_POLICY_CONNECTION_RELEASE_DENIED',
+    'C11_MAC_POLICY_CONNECTION_WITNESS_DENIED',
 }
 
 
@@ -77,6 +82,39 @@ def safe_bootstrap_failure(exc):
     if type(exc) is PermissionError and str(exc) in _CAPABILITY_FAILURES:
         return str(exc)
     return _DENIED
+
+
+def probe_installed_service():
+    """Require an actual installed daemon proof before any Docker operation."""
+    if sys.platform != 'darwin':
+        raise PermissionError(_DENIED)
+    root = os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+    acl = _assert_darwin_no_extended_acl
+    try:
+        d=read_enrollment(root,_ENROLLMENT,0,acl)
+        if os.geteuid()!=d['client_uid']:
+            raise PermissionError('C11_MAC_PAPER_CLIENT_UID_DENIED')
+        verify_enrolled_capabilities(d, lambda parts,limit:
+            _read_protected_bytes(root,parts,0,acl,limit=limit))
+        try:
+            receipt,signature,expected=_read_protected_staged_release(root,_BASE+('staged.json',),0,acl)
+        except (OSError,ValueError) as exc:
+            raise PermissionError('C11_MAC_PAPER_STAGED_RELEASE_REQUIRED') from exc
+    finally:
+        os.close(root)
+    from standing_release_receipt import verify_with_signature,verify_current_release_with_signature
+    native=_make_native_signature_checker('/'+'/'.join(_VERIFIER))
+
+    def ticket(*args):
+        return verify_with_signature(*args,verify_signature=native)
+
+    def witness(*args):
+        return verify_current_release_with_signature(*args,verify_signature=native)
+
+    decision,_=connect_mac_policy(receipt,signature,expected=expected,
+        release_key=bytes.fromhex(d['release_pin']), policy_key=bytes.fromhex(d['policy_pin']),
+        verify_ticket=ticket,verify_witness=witness,clock=lambda:time.time_ns()//1_000_000)
+    return decision
 
 
 def run_service():

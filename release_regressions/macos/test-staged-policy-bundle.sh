@@ -33,6 +33,7 @@ test -f "$app/Contents/Resources/paper-policy.pyz"
 # Syntax and actual entry verified without accepting any enrollment or ticket.
 "$app/Contents/MacOS/paper-release-policy" --inspect | grep -qx 'C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED'
 if "$app/Contents/MacOS/paper-release-policy" --fixture-ticket; then exit 1; fi
+if "$app/Contents/MacOS/paper-release-policy" --probe-connection; then exit 1; fi
 printf '\n' >> "$app/Contents/Resources/paper-policy.pyz"
 if "$app/Contents/MacOS/paper-release-policy" --inspect; then exit 1; fi
 echo 'C11_MAC_POLICY_BUNDLE_REFUSES_ALTERED_PAYLOAD'

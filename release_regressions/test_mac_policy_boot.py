@@ -63,3 +63,36 @@ class TestMacPolicyBootstrap(unittest.TestCase):
         blobs[boot._SIGNER] = b'wrong signer'
         with self.assertRaisesRegex(PermissionError, 'C11_MAC_PAPER_SIGNER_MISMATCH'):
             boot.verify_enrolled_capabilities(cfg, read)
+
+    def test_production_probe_uses_only_enrolled_client_and_staged_proof(self):
+        from unittest.mock import patch
+        import sys
+        import mac_policy_boot as boot
+        source=Path(__file__).resolve().parents[1]/'hosted_worker/source'
+        for name in ('c11_owned_modules','c11_worker'):
+            sys.path.insert(0,str(source/name))
+            self.addCleanup(sys.path.pop,0)
+
+        expected={'policy_revision':2}
+        t,s=b'ticket fixture',b'fixture signature'
+        with (patch.object(boot.sys,'platform','darwin'),
+              patch.object(boot.os,'geteuid',return_value=501),
+              patch.object(boot,'read_enrollment',return_value=self.cfg) as enroll,
+              patch.object(boot,'verify_enrolled_capabilities') as caps,
+              patch.object(boot,'_read_protected_staged_release',return_value=(t,s,expected)) as stage,
+              patch.object(boot,'connect_mac_policy',return_value=('C11_MAC_POLICY_CONNECTED_NOT_STARTED','b'*64)) as connect):
+            self.assertEqual(boot.probe_installed_service(),'C11_MAC_POLICY_CONNECTED_NOT_STARTED')
+            self.assertEqual(enroll.call_args.args[1:3],(boot._ENROLLMENT,0))
+            self.assertEqual(stage.call_args.args[1:3],(boot._BASE+('staged.json',),0))
+            self.assertEqual(connect.call_args.args,(t,s))
+            self.assertEqual(connect.call_args.kwargs['policy_key'],bytes.fromhex(self.cfg['policy_pin']))
+            self.assertEqual(connect.call_args.kwargs['release_key'],bytes.fromhex(self.cfg['release_pin']))
+            caps.assert_called_once()
+            connect.reset_mock()
+            with patch.object(boot.os,'geteuid',return_value=502):
+                with self.assertRaisesRegex(PermissionError,'C11_MAC_PAPER_CLIENT_UID_DENIED'):
+                    boot.probe_installed_service()
+            stage.side_effect=FileNotFoundError
+            with self.assertRaisesRegex(PermissionError,'C11_MAC_PAPER_STAGED_RELEASE_REQUIRED'):
+                boot.probe_installed_service()
+            connect.assert_not_called()

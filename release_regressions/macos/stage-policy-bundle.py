@@ -38,12 +38,15 @@ def main(app):
     archive = res/'paper-policy.pyz'
     entry = '''import sys
 assert sys.flags.isolated and sys.flags.no_site
-from mac_policy_boot import run_service, safe_bootstrap_failure
+from mac_policy_boot import probe_installed_service, run_service, safe_bootstrap_failure
 if sys.argv[1:] == ["--inspect"]:
     print("C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED")
 else:
     try:
-        run_service()
+        if sys.argv[1:] == ["--probe-connection"]:
+            print(probe_installed_service())
+        else:
+            run_service()
     except Exception as exc:
         sys.stderr.write(safe_bootstrap_failure(exc) + "\\n")
         sys.exit(2)
