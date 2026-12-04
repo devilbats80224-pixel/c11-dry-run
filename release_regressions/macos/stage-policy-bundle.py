@@ -37,14 +37,14 @@ def main(app):
     archive = res/'paper-policy.pyz'
     entry = '''import sys
 assert sys.flags.isolated and sys.flags.no_site
-from mac_policy_boot import run_service
+from mac_policy_boot import run_service, safe_bootstrap_failure
 if sys.argv[1:] == ["--inspect"]:
     print("C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED")
 else:
     try:
         run_service()
-    except Exception:
-        sys.stderr.write("C11_MAC_POLICY_BOOTSTRAP_REFUSED\\n")
+    except Exception as exc:
+        sys.stderr.write(safe_bootstrap_failure(exc) + "\\n")
         sys.exit(2)
 '''
     with zipfile.ZipFile(archive, 'x') as z:

@@ -38,3 +38,28 @@ class TestMacPolicyBootstrap(unittest.TestCase):
                     read_enrollment(fd,('enrollment.json',),os.getuid(),lambda _: None)
             finally:
                 os.close(fd)
+
+
+    def test_enrolled_signer_and_verifier_must_both_match_before_service_boot(self):
+        from hashlib import sha256
+        import mac_policy_boot as boot
+
+        signer = b'isolated signer bytes'
+        verifier = b'isolated verifier bytes'
+        cfg = dict(self.cfg, signer_sha256=sha256(signer).hexdigest(),
+                   verifier_sha256=sha256(verifier).hexdigest())
+        blobs = {boot._SIGNER: signer, boot._VERIFIER: verifier}
+        def read(parts, limit):
+            return blobs[parts]
+
+        self.assertIsNone(boot.verify_enrolled_capabilities(cfg, read))
+        del blobs[boot._VERIFIER]
+        with self.assertRaisesRegex(PermissionError, 'C11_MAC_PAPER_VERIFIER_UNAVAILABLE'):
+            boot.verify_enrolled_capabilities(cfg, read)
+        blobs[boot._VERIFIER] = b'wrong verifier'
+        with self.assertRaisesRegex(PermissionError, 'C11_MAC_PAPER_VERIFIER_MISMATCH'):
+            boot.verify_enrolled_capabilities(cfg, read)
+        blobs[boot._VERIFIER] = verifier
+        blobs[boot._SIGNER] = b'wrong signer'
+        with self.assertRaisesRegex(PermissionError, 'C11_MAC_PAPER_SIGNER_MISMATCH'):
+            boot.verify_enrolled_capabilities(cfg, read)

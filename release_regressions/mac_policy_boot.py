@@ -55,16 +55,40 @@ def checked_signer(sign, verify_signature, public_pin):
     return issue
 
 
+_CAPABILITY_FAILURES = {
+    'C11_MAC_PAPER_SIGNER_UNAVAILABLE', 'C11_MAC_PAPER_SIGNER_MISMATCH',
+    'C11_MAC_PAPER_VERIFIER_UNAVAILABLE', 'C11_MAC_PAPER_VERIFIER_MISMATCH',
+}
+
+
+def verify_enrolled_capabilities(enrollment, read):
+    """Refuse an incomplete installation before accepting any attachment."""
+    for name, path in (('signer', _SIGNER), ('verifier', _VERIFIER)):
+        label = 'C11_MAC_PAPER_' + name.upper()
+        try:
+            body = read(path, 4*1024*1024)
+        except (OSError, KeyError, ValueError) as exc:
+            raise PermissionError(label+'_UNAVAILABLE') from exc
+        if type(body) is not bytes or not body or sha256(body).hexdigest()!=enrollment[name+'_sha256']:
+            raise PermissionError(label+'_MISMATCH')
+
+
+def safe_bootstrap_failure(exc):
+    if type(exc) is PermissionError and str(exc) in _CAPABILITY_FAILURES:
+        return str(exc)
+    return _DENIED
+
+
 def run_service():
     if sys.platform != 'darwin' or os.geteuid() != 0 or len(sys.argv) != 1:
         raise PermissionError(_DENIED)
     root = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         d = read_enrollment(root, _ENROLLMENT, 0, _assert_darwin_no_extended_acl)
-        signer = _read_protected_bytes(root, _SIGNER, 0, _assert_darwin_no_extended_acl,
-                                       limit=4*1024*1024)
-        if sha256(signer).hexdigest() != d['signer_sha256']:
-            raise PermissionError(_DENIED)
+        def read(parts, limit):
+            return _read_protected_bytes(root, parts, 0, _assert_darwin_no_extended_acl,
+                                         limit=limit)
+        verify_enrolled_capabilities(d, read)
     finally:
         os.close(root)
 
@@ -88,6 +112,6 @@ def run_service():
 if __name__ == '__main__':
     try:
         run_service()
-    except (ValueError, PermissionError, OSError, subprocess.SubprocessError):
-        sys.stderr.write(_DENIED + '\n')
+    except (ValueError, PermissionError, OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(safe_bootstrap_failure(exc) + '\n')
         sys.exit(2)
