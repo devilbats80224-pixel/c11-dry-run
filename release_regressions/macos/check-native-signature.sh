@@ -19,3 +19,5 @@ printf '%s\n' C11_MAC_PINNED_SIGNATURE_VERIFIED_WITHOUT_INSTALL
 swiftc "$here/sign-test-receipt.swift" -o "$tmp/fixture-sign"
 python3 -I -B "$here/test-native-receipt.py" "$tmp/verify" "$tmp/fixture-sign"
 (CDPATH='' cd -- "$here/.." && python3 -B -m unittest test_mac_policy_boot)
+
+sh "$here/test-staged-policy-bundle.sh"
