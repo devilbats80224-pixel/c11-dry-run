@@ -1,7 +1,7 @@
 """Exercise the explicit system registration contract only with isolated capabilities."""
 import unittest
 from launcher_policy_relay import expected_mac_policy_service_spec
-from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, prepare_enrollment_packet, qualify_registration, register_checked
+from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, prepare_enrollment_packet, qualify_dormant_registration, qualify_registration, register_checked
 
 
 class MacAdminRegistrationTests(unittest.TestCase):
@@ -58,6 +58,18 @@ class MacAdminRegistrationTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             prepare_enrollment_packet(**dict(args,review_scope=dict(owner,state='revoked')),
                                       verify_approval=lambda _:True)
+
+    def test_operator_can_register_reviewed_dormant_service_without_release(self):
+        spec = expected_mac_policy_service_spec()
+        spec.pop('BundleProgram')
+        spec['Program'] = PROGRAM
+        self.assertTrue(qualify_dormant_registration(spec, reviewed=True, existing_state=()))
+        self.assertFalse(qualify_dormant_registration(spec, reviewed=False, existing_state=()))
+        self.assertFalse(qualify_dormant_registration(dict(spec,RunAtLoad=True),
+                                                      reviewed=True,existing_state=()))
+        for path in ('standing.json','enrollment.json','staged.json'):
+            with self.subTest(path=path):
+                self.assertFalse(qualify_dormant_registration(spec, reviewed=True, existing_state=(path,)))
 
     def test_inactive_or_wrong_scope_cannot_qualify_even_with_valid_artifact(self):
         spec = expected_mac_policy_service_spec()

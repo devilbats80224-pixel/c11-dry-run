@@ -59,12 +59,22 @@ def prepare_enrollment_packet(*, package_files, review_scope, client_uid,
     return {'admin-review.json':manifest, 'standing.json':standing, 'enrollment.json':enrollment}
 
 
-def qualify_registration(spec, policy, expected, *, signature_verified):
+def _matches_fixed_job(spec):
     exact = expected_mac_policy_service_spec()
     exact.pop('BundleProgram')
     exact['Program'] = PROGRAM
-    if (signature_verified is not True or type(spec) is not dict or spec != exact
-            or spec['RunAtLoad'] is not False or type(policy) is not dict
+    return type(spec) is dict and spec == exact and spec['RunAtLoad'] is False
+
+
+def qualify_dormant_registration(spec, *, reviewed, existing_state):
+    # Registration only reserves the socket. No policy or release staged means
+    # the service cannot sign a response or attach to the Worker.
+    return reviewed is True and existing_state == () and _matches_fixed_job(spec)
+
+
+def qualify_registration(spec, policy, expected, *, signature_verified):
+    if (signature_verified is not True or not _matches_fixed_job(spec)
+            or type(policy) is not dict
             or policy.get('schema') != 'PAPER_LAUNCH_POLICY_V1'
             or policy.get('state') != 'active' or type(expected) is not dict):
         return False
@@ -109,6 +119,17 @@ def qualify_installed():
                 return False
             if label == 'plist':
                 spec = plistlib.loads(body)
+        present = []
+        for name in ('standing.json', 'enrollment.json', 'staged.json'):
+            try:
+                os.lstat('/' + '/'.join(_BASE + (name,)))
+            except FileNotFoundError:
+                continue
+            present.append(name)
+        if qualify_dormant_registration(spec, reviewed=True, existing_state=tuple(present)):
+            return True
+        # A partial enrollment is never treated as idle; all active roles and
+        # the exact signature must validate for the pre-existing active path.
         enrollment = read_enrollment(fd, _ENROLLMENT, 0, acl)
         verify_enrolled_capabilities(enrollment, read)
         policy = _read_protected_policy(fd, _BASE+('standing.json',), 0, acl)
