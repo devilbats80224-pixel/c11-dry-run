@@ -20,15 +20,24 @@ def job(name):
 class TestPackagedWorkerGraph(unittest.TestCase):
     def test_seal_then_sibling_checked_reads(self):
         build = job('build-image')
-        suite = job('packaged-worker-tests')
+        suite = job('packaged-worker-shards')
         matrix = job('hosted-case')
         self.assertIn(' build-only "$RUNNER_TEMP/c11-artifact"', build)
         self.assertIn('source.sha', build)
         for consumer in (suite, matrix):
             self.assertRegex(consumer, r'(?m)^    needs: build-image$')
             self.assertIn('name: c11-arm64-replay-image', consumer)
-        self.assertIn(' packaged-tests "$RUNNER_TEMP/c11-artifact"', suite)
+        self.assertIn(' "packaged-$SUITE_GROUP" "$RUNNER_TEMP/c11-artifact"', suite)
+        self.assertIn('suite_group: [october, november, lifecycle, regression]', suite)
+        collector = job('packaged-worker-tests')
+        self.assertIn('needs: [build-image, packaged-worker-shards]', collector)
+        self.assertIn('test "$SHARD_RESULT" = success', collector)
         self.assertIn('replay_artifact_envelope.py', SHELL)
+        for group in ('october', 'november', 'lifecycle', 'regression'):
+            self.assertEqual(sum(line.startswith('if [ "$2" = build ]') and
+                            ('[ "$2" = packaged-' + group + ' ]') in line
+                            for line in SHELL.splitlines()), 1)
+        self.assertIn('C11_PACKAGED_GROUP_PASS', SHELL)
         self.assertIn('test "$(docker image inspect', SHELL)
 
     def test_required_result_blocks_skipped_failed_or_wrong_head(self):

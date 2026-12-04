@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|build-only|packaged-tests|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
+mode=$2
+case "$2" in build|build-only|packaged-tests|packaged-october|packaged-november|packaged-lifecycle|packaged-regression|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
@@ -155,9 +156,8 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
     exit 2
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
-if [ "$2" = build ] || [ "$2" = packaged-tests ]; then
-    prepare_public_fixture
-    oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+if [ "$2" = build ] || [ "$2" = packaged-tests ] || [ "$2" = packaged-october ]; then
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-opening-public-tape.json.gz" \
         0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9 "$out/october-opening.json.gz"
     gzip -dc "$out/october-opening.json.gz" >"$out/october-opening.json"
@@ -293,6 +293,8 @@ t["main"]("/oct-retained.json.gz","/oct-carry.json.gz")
         exit 2
     fi
     cat "$out/oct-retained.log"
+fi
+if [ "$2" = build ] || [ "$2" = packaged-tests ] || [ "$2" = packaged-november ]; then
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/november-opening-public-tape.json.gz" \
         f721dcb691ebf22d80dcd80e661bdcf97054af1c7e7f0de555a462301b4f4031 "$out/nov-opening.json.gz"
     gzip -dc "$out/nov-opening.json.gz" >"$out/nov-opening.json"
@@ -392,6 +394,9 @@ t["exercise"](t["inputs"](Path("/nov-aiot.json.gz"), Path("/listing/AIOTUSDT-1m-
         exit 2
     fi
     cat "$out/nov-aiot.log"
+fi
+if [ "$2" = build ] || [ "$2" = packaged-tests ] || [ "$2" = packaged-lifecycle ]; then
+    prepare_public_fixture
     if ! sh "$d/check_packaged_release_facts.sh" "$image" "$out/release-facts-proof"; then
         printf '%s\n' 'C11_ACTIVATION_ASSET_REGRESSION_FAILED: expected complete release accepted and missing/tampered releases refused; actual probe result is above.'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -462,6 +467,9 @@ runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out
     fi
     cat "$out/docker-policy-attach.log"
     grep -Fx 'C11_DOCKER_ATTACHED_POLICY_PIPE_PASS' "$out/docker-policy-attach.log"
+fi
+if [ "$2" = build ] || [ "$2" = packaged-tests ] || [ "$2" = packaged-regression ]; then
+    if [ "$2" = packaged-regression ]; then prepare_public_fixture; fi
     for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
@@ -777,6 +785,12 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
     done
     exit 0
 fi
+case "$mode" in
+    packaged-october|packaged-november|packaged-lifecycle|packaged-regression)
+        printf 'C11_PACKAGED_GROUP_PASS %s %s %s\n' "${mode#packaged-}" "$effective_merge" "$image"
+        exit 0
+        ;;
+esac
 package_entry() {
     mkdir -m 700 "$out/launch-paper"
     sandbox="$(cd "$out/launch-paper" && pwd -P)"

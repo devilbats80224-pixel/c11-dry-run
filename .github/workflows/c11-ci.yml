@@ -254,13 +254,15 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  packaged-worker-tests:
-    name: C11 packaged ARM64 Worker regression suite
+  packaged-worker-shards:
+    name: C11 packaged Worker / ${{ matrix.suite_group }}
     needs: build-image
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    outputs:
-      verified_merge_sha: ${{ steps.packaged.outputs.merge_sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite_group: [october, november, lifecycle, regression]
     steps:
       - name: Check out candidate merge
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -270,10 +272,11 @@ jobs:
         with:
           name: c11-arm64-replay-image
           path: ${{ runner.temp }}/c11-artifact
-      - name: Run all packaged Worker regressions on the sealed candidate
-        id: packaged
+      - name: Run this packaged Worker group on the sealed candidate
         env:
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+          BUILT_IMAGE: ${{ needs.build-image.outputs.image_iid }}
+          SUITE_GROUP: ${{ matrix.suite_group }}
         run: |
           exact="$(git rev-parse HEAD)"
           log="$RUNNER_TEMP/c11-packaged.log"
@@ -282,11 +285,11 @@ jobs:
             printf 'Expected: %s; actual: %s\n' "$exact" "$BUILT_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          if ! sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" packaged-tests "$RUNNER_TEMP/c11-artifact" >"$log" 2>&1; then
+          if ! sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "packaged-$SUITE_GROUP" "$RUNNER_TEMP/c11-artifact" >"$log" 2>&1; then
             {
               echo '### C11 packaged Worker suite failed'
               echo 'Step: verify sealed artifact and run all packaged regressions.'
-              echo 'Expected: exact source, fixture and image checks and every original packaged case pass.'
+              printf 'Expected: group %s passes against the exact sealed source, fixtures and image.\n' "$SUITE_GROUP"
               echo 'Actual: nonzero exit; precise case and cause follow from the sealed envelope or packaged proof.'
               grep -Eo 'C11_[A-Z0-9_]+' "$log" | tail -8 || true
             } >> "$GITHUB_STEP_SUMMARY"
@@ -294,7 +297,41 @@ jobs:
             exit 1
           fi
           cat "$log"
-          echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
+          if ! grep -Fx "C11_PACKAGED_GROUP_PASS $SUITE_GROUP $exact $BUILT_IMAGE" "$log"; then
+            printf '%s\n' '### C11 packaged group receipt missing' \
+              'Step: match the group verdict to this merge and image.' \
+              "Expected: exact successful receipt for $SUITE_GROUP." \
+              'Actual: expected receipt absent; no result is carried forward.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+  packaged-worker-tests:
+    name: C11 packaged ARM64 Worker regression suite
+    needs: [build-image, packaged-worker-shards]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      verified_merge_sha: ${{ steps.packaged.outputs.merge_sha }}
+    steps:
+      - name: Require fresh receipts from all four packaged groups
+        id: packaged
+        env:
+          SHARD_RESULT: ${{ needs.packaged-worker-shards.result }}
+          BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+          BUILT_IMAGE: ${{ needs.build-image.outputs.image_iid }}
+        run: |
+          if ! (test "$SHARD_RESULT" = success &&
+                printf '%s\n' "$BUILT_SHA" | grep -Eq '^[a-f0-9]{40}$' &&
+                printf '%s\n' "$BUILT_IMAGE" | grep -Eq '^sha256:[a-f0-9]{64}$'); then
+            {
+              echo '### C11 packaged group aggregation failed'
+              echo 'Step: collect exact receipts from October, November, lifecycle and regression.'
+              echo 'Expected: all four original groups pass against the same source and image.'
+              printf 'Actual: group result=%s; see the first failed group or missing build.\n' "$SHARD_RESULT"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
   november-inputs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
