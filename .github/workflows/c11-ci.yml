@@ -49,6 +49,22 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+      - name: Verify one launchd registration serves successive clients after readiness
+        run: |
+          log="$RUNNER_TEMP/c11-launchd-socket.log"
+          if ! python3 -I -B release_regressions/macos/test-launchd-socket-handoff.py >"$log" 2>&1; then
+            {
+              echo '### macOS socket handoff failed'
+              echo 'Step: exercise isolated native launchd registration and readiness.'
+              echo 'Case: early refusal, then two independent clients using the same registration.'
+              echo 'Expected: the early request cannot publish the socket; after readiness both clients receive the exact fixture reply.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Publish the tested unsigned Mac launcher for signing review
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
