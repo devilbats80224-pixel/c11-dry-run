@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: c11-benchmark-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   prepare:
@@ -89,7 +92,7 @@ jobs:
                 --mount "type=bind,src=$RUNNER_TEMP/prepared,dst=/prepared,readonly" \
                 --mount "type=bind,src=$output,dst=/out" \
                 --mount "type=bind,src=$output/$1-state,dst=/local-state" \
-                --entrypoint python "$image" -I -B -c 'import sys; sys.path.insert(0,"/tools"); from nov_partition_benchmark import main; main()' \
+                --entrypoint python "$image" -B -c 'import sys; sys.path.insert(0,"/tools"); from nov_partition_benchmark import main; main()' \
                 "$1" /prepared "$arm" "$GROUP"
             }
             lane primary > "$output/primary.log" 2>&1 & first=$!
@@ -101,7 +104,7 @@ jobs:
               {
                 printf '### Replay benchmark failed\nStep: replay pinned image.\nCase: %s group %s.\nExpected: primary and modeled complete.\nActual: exit codes %s/%s.\n' "$arm" "$GROUP" "$pri" "$mod"
                 grep -hE 'Error:|^Error |^ERROR' "$output/primary.log" "$output/modeled.log" | head -4 || true
-              } >> "$GITHUB_STEP_SUMMARY"
+              } | tee -a "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
             awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN {printf "%.3f\n",e-s}' > "$output/seconds.txt"

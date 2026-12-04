@@ -98,7 +98,7 @@ def compare(plan_dir, input_dir):
                         k=(row['bar_E'],row['symbol'],row['route'])
                         if k not in expected or k in rows or k[1] not in symbols:
                             raise ValueError(f'UNEXPECTED_OR_DUPLICATE_TRACE_KEY {mode} {part} {k}')
-                        rows[k]=row
+                        rows[k]=json.dumps(row,ensure_ascii=False,sort_keys=True,separators=(',',':'))
         if rows.keys()!=expected:
             raise ValueError(f'TRACE_COVERAGE_MISMATCH {mode} missing={len(expected-rows.keys())}')
         return rows,seconds
@@ -133,7 +133,7 @@ def main():
             raise ValueError('GROUP_SCOPE')
         plan=json.loads((root/'plan.json').read_text())
         symbols=frozenset(plan['balanced'][a.part]) if a.parameter=='balanced' else None
-        # Keep -I and the same explicit packaged import roots as required CI.
+        # Use the same explicit packaged import roots and user-site dependencies as required CI.
         sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports',
                       '/opt/c11_worker/strategy']
         if a.mode=='primary':
