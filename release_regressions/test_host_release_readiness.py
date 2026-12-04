@@ -265,6 +265,24 @@ class TestMacStandingProvider(unittest.TestCase):
             respond('b'*64, digest)
         self.assertEqual(len(signed), 1)
 
+    def test_policy_responder_does_not_deliver_witness_if_revoked_while_signing(self):
+        from launcher_policy_relay import bind_verified_policy_responder, frame
+        policy = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active', policy_revision=5,
+                      ledger_digest='b'*64, scope_digest='c'*64)
+        binding = {k: policy[k] for k in ('policy_revision', 'ledger_digest', 'scope_digest')}
+        binding['policy_digest'] = sha256(frame(policy)).hexdigest()
+        receipt = frame({'issued_ms':100, 'expires_ms':250})
+
+        def sign(_status):
+            policy['state'] = 'revoked'
+            return b's' * 64
+
+        respond = bind_verified_policy_responder(receipt, b'1'*64, expected=binding,
+            release_key=b'k'*32, read_policy=lambda: policy.copy(),
+            verify_ticket=lambda *args: True, sign_policy=sign, now_ms=lambda: 110)
+        with self.assertRaisesRegex(PermissionError, 'BINDING_DENIED'):
+            respond('a'*64, sha256(receipt).hexdigest())
+
     def test_staged_release_reads_protected_ticket_without_accepting_trust_pin(self):
         import os
         import tempfile

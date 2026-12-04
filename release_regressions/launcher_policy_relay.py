@@ -431,8 +431,13 @@ def bind_verified_policy_responder(receipt, signature, *, expected, release_key,
                             policy_digest=binding['policy_digest'], receipt_sha256=digest,
                             challenge=challenge, observed_ms=observed, expires_ms=expires))
         signature_bytes = sign_policy(status)
+        # Signing may block on the independent provider. Do not deliver a status
+        # for a policy that changed while that call was in progress.
+        current_policy = read_policy()
         if (type(signature_bytes) is not bytes or not 8 <= len(signature_bytes) <= 72
-                or now_ms() >= expires):
+                or type(current_policy) is not dict or current_policy.get('state') != 'active'
+                or sha256(frame(current_policy)).hexdigest() != binding['policy_digest']
+                or not observed <= now_ms() < expires):
             raise PermissionError(denied)
         return status, signature_bytes
 

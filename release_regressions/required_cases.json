@@ -2,6 +2,7 @@
   "portable": {
     "protected_staged_release_cannot_choose_policy_authority": "HostReleaseReadinessChecks.test_staged_release_reads_protected_ticket_without_accepting_trust_pin",
     "host_policy_responder_rechecks_release_and_revocation": "HostReleaseReadinessChecks.test_policy_responder_checks_exact_receipt_and_refuses_after_revocation",
+    "mac_policy_revoked_during_signer_call": "HostReleaseReadinessChecks.test_policy_responder_does_not_deliver_witness_if_revoked_while_signing",
     "host_activated_listener_rejects_unreviewed_receipt": "HostReleaseReadinessChecks.test_listener_dispatches_one_locally_verified_authority_request",
     "mac_helper_bundle_matches_publisher_and_unchanged_payload": "HostReleaseReadinessChecks.test_mac_bundle_preflight_rejects_symlink_and_mutation",
     "verified_host_release_remains_unarmed": "HostReleaseReadinessChecks.test_checked_pr_and_same_packaged_tree",
