@@ -22,7 +22,9 @@ jobs:
           persist-credentials: false
       - name: Verify pinned Ed25519 and P-256 without installing a service
         run: |
-          if ! sh release_regressions/macos/check-native-signature.sh; then
+          out="$RUNNER_TEMP/c11-mac-policy-staging"
+          mkdir "$out"
+          if ! sh release_regressions/macos/check-native-signature.sh --archive "$out/c11-macos-policy-staging.tar.gz"; then
             {
               echo '### macOS signature verifier failed'
               echo 'Step: compile and run the native verifier.'
@@ -32,6 +34,16 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          git rev-parse HEAD > "$out/source.sha"
+          printf '%s\n' 'UNSIGNED_STAGING_ONLY_NOT_ENROLLED_DO_NOT_INSTALL' > "$out/STAGING_ONLY"
+          (cd "$out" && shasum -a 256 c11-macos-policy-staging.tar.gz source.sha STAGING_ONLY > SHA256SUMS)
+      - name: Publish the tested unsigned Mac launcher for signing review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-macos-policy-staging-unsigned
+          path: ${{ runner.temp }}/c11-mac-policy-staging
+          if-no-files-found: error
   portable-checks:
     name: Portable checks (no full Worker replay)
     needs: [hosted-worker, macos-native-signature]

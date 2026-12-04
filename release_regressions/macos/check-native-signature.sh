@@ -25,4 +25,4 @@ swiftc "$here/sign-current-policy.swift" -o "$tmp/sign-current-policy"
 if printf '%s' '{}' | "$tmp/sign-current-policy"; then exit 1; fi
 printf '%s\n' C11_MAC_POLICY_SIGNER_REFUSES_UNENROLLED_INVOCATION
 
-sh "$here/test-staged-policy-bundle.sh"
+sh "$here/test-staged-policy-bundle.sh" "$@"

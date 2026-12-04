@@ -1,10 +1,22 @@
 #!/bin/sh
 set -eu
+case $# in
+    0) archive='' ;;
+    2) test "$1" = --archive; archive=$2; test ! -e "$archive"; test ! -L "$archive" ;;
+    *) exit 2 ;;
+esac
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/c11-policy-stage.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 app="$tmp/PaperRelease.app"
 /usr/bin/python3 -I -B "$here/stage-policy-bundle.py" "$app"
+if [ -n "$archive" ]; then
+    # Exercise the actual exported bytes through an independent extraction.
+    /usr/bin/tar -czf "$tmp/staged.tar.gz" -C "$tmp" PaperRelease.app
+    mkdir "$tmp/unpacked"
+    /usr/bin/tar -xzf "$tmp/staged.tar.gz" -C "$tmp/unpacked"
+    app="$tmp/unpacked/PaperRelease.app"
+fi
 test -x "$app/Contents/MacOS/paper-release-policy"
 register="$app/Contents/MacOS/register-paper-service"
 if ! test -x "$register"; then
@@ -37,3 +49,8 @@ if "$app/Contents/MacOS/paper-release-policy" --probe-connection; then exit 1; f
 printf '\n' >> "$app/Contents/Resources/paper-policy.pyz"
 if "$app/Contents/MacOS/paper-release-policy" --inspect; then exit 1; fi
 echo 'C11_MAC_POLICY_BUNDLE_REFUSES_ALTERED_PAYLOAD'
+if [ -n "$archive" ]; then
+    # The tampered extraction is disposable; never export it as the candidate.
+    (set -C; cat "$tmp/staged.tar.gz" > "$archive")
+    echo 'C11_TESTED_MAC_STAGING_ARTIFACT_UNSIGNED_NOT_ENROLLED'
+fi
