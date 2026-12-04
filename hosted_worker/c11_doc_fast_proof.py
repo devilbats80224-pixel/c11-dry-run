@@ -116,15 +116,37 @@ def review_remote_base(base):
                 tested_source=tested,baseline_tree=merged_tree,required=sorted(names))
 
 
-def doc_path(base,head):
+def doc_path(base,head,*,git=lambda *args:run("git",*args)):
     need(type(base) is str and SHA.fullmatch(base) and type(head) is str and SHA.fullmatch(head),
          'WANT_IMMUTABLE_GIT_OBJECTS')
-    need(run('git','merge-base',base,head).decode().strip()==base,'CANDIDATE_BASE_NOT_ANCESTOR')
-    rows=[x for x in run('git','diff','--name-status','-z','--no-renames',base,head,'--').split(b'\0') if x]
+    need(git('merge-base',base,head).decode().strip()==base,'CANDIDATE_BASE_NOT_ANCESTOR')
+    rows=[x for x in git('diff','--name-status','-z','--no-renames',base,head,'--').split(b'\0') if x]
     need(len(rows)==2 and rows[0]==b'A' and DOC.fullmatch(rows[1]),'ONLY_ONE_NEW_VERSION_NOTE')
-    raw=run('git','ls-tree','-z',head,'--',rows[1].decode('ascii'))
+    raw=git('ls-tree','-z',head,'--',rows[1].decode('ascii'))
     need(raw.startswith(b'100644 blob '),'NOTE_MUST_BE_PLAIN_FILE')
     return rows[1].decode('ascii')
+
+
+def classify_protected_tip(source,tip,*,git=lambda *args:run("git",*args)):
+    """Shadow-only: can intervening notes preserve the prior release identity?
+
+    The caller must verify protected branch identity and immutable release
+    provenance separately. This routine cannot select or start a release.
+    """
+    need(all(type(v) is str and SHA.fullmatch(v) for v in (source,tip)),
+         'WANT_IMMUTABLE_GIT_OBJECTS')
+    prior=tip
+    notes=0
+    while prior!=source:
+        need(notes<32,'NOTE_LINEAGE_LIMIT')
+        parents=git('rev-list','--parents','-n','1',prior).decode('ascii').split()
+        need(2<=len(parents)<=3 and parents[0]==prior,'NOTE_LINEAGE_NOT_FIRST_PARENT')
+        # Reject every changed hop, not merely a net diff. This also prevents
+        # a temporarily changed runtime followed by a revert from being reused.
+        doc_path(parents[1],prior,git=git)
+        prior=parents[1]
+        notes+=1
+    return dict(source=source,tip=tip,notes=notes,activation_authorized=False)
 
 
 def prove(base,head):

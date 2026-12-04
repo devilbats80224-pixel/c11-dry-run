@@ -11,6 +11,7 @@ on:
       - hosted_worker/test_c11_ci_decision_inventory.py
       - hosted_worker/c11_doc_fast_proof.py
       - hosted_worker/test_c11_doc_fast_proof.py
+      - hosted_worker/test_c11_release_scope_shadow.py
       - hosted_worker/run-c11-doc-fast-shadow.sh
 permissions:
   contents: read
@@ -41,6 +42,22 @@ jobs:
         run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_ci_decision_inventory.py' -v
       - name: Refuse wrong protected baseline or different tested tree
         run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_doc_fast_proof.py' -v
+      - name: Prove repeated note-only changes cannot change release identity
+        run: |
+          log="$RUNNER_TEMP/c11-note-lineage.log"
+          if ! python3 -B -m unittest discover -s hosted_worker -p 'test_c11_release_scope_shadow.py' -v >"$log" 2>&1; then
+            {
+              echo '### C11 note lineage failed'
+              echo 'Step: compare every first-parent tree change.'
+              echo 'Cases: two notes, note edit, changed runtime.'
+              echo 'Expected: same release for additive notes only.'
+              echo 'Actual and first confirmed failing case:'
+              tail -30 "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
   live-doc-proof:
     if: github.event_name == 'push' && github.repository == 'devilbats80224-pixel/c11-dry-run'
     runs-on: ubuntu-24.04
