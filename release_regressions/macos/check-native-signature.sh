@@ -25,4 +25,8 @@ swiftc "$here/sign-current-policy.swift" -o "$tmp/sign-current-policy"
 if printf '%s' '{}' | "$tmp/sign-current-policy"; then exit 1; fi
 printf '%s\n' C11_MAC_POLICY_SIGNER_REFUSES_UNENROLLED_INVOCATION
 
+swiftc "$here/sign-independent-release.swift" -o "$tmp/sign-independent-release"
+python3 -I -B "$here/test-independent-release-signer.py" "$tmp/sign-independent-release"
+C11_NATIVE_RELEASE_REVIEW_TEST_BINARY="$tmp/sign-independent-release" python3 -I -B "$here/../test_independent_release_review.py"
+
 sh "$here/test-staged-policy-bundle.sh" "$@"
