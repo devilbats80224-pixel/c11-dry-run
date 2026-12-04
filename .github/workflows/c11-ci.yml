@@ -205,6 +205,7 @@ jobs:
     if: github.event_name == 'pull_request'
     outputs:
       merge_sha: ${{ steps.exact_commit.outputs.merge_sha }}
+      image_iid: ${{ steps.exact_commit.outputs.image_iid }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -232,15 +233,19 @@ jobs:
             cat "$log"
             exit 1
           fi
+      - run: python3 -I -B release_regressions/test_packaged_worker_workflow.py
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
-      - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build "$RUNNER_TEMP/c11-artifact"
+      - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
       - name: Bind proof to the same built merge
         id: exact_commit
         run: |
           exact="$(git rev-parse HEAD)"
           test "$exact" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"
           echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
+          iid="$(cat "$RUNNER_TEMP/c11-artifact/image.iid")"
+          printf '%s\n' "$iid" | grep -Ex 'sha256:[a-f0-9]{64}'
+          echo "image_iid=$iid" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: c11-arm64-replay-image
@@ -248,6 +253,158 @@ jobs:
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+
+  packaged-worker-tests:
+    name: C11 packaged ARM64 Worker regression suite
+    needs: build-image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    outputs:
+      verified_merge_sha: ${{ steps.packaged.outputs.merge_sha }}
+    steps:
+      - name: Check out candidate merge
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-arm64-replay-image
+          path: ${{ runner.temp }}/c11-artifact
+      - name: Run all packaged Worker regressions on the sealed candidate
+        id: packaged
+        env:
+          BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+        run: |
+          exact="$(git rev-parse HEAD)"
+          log="$RUNNER_TEMP/c11-packaged.log"
+          if [ "$BUILT_SHA" != "$exact" ]; then
+            echo '### C11 packaged suite: downloaded build and checked-out merge differ' >> "$GITHUB_STEP_SUMMARY"
+            printf 'Expected: %s; actual: %s\n' "$exact" "$BUILT_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" packaged-tests "$RUNNER_TEMP/c11-artifact" >"$log" 2>&1; then
+            {
+              echo '### C11 packaged Worker suite failed'
+              echo 'Step: verify sealed artifact and run all packaged regressions.'
+              echo 'Expected: exact source, fixture and image checks and every original packaged case pass.'
+              echo 'Actual: nonzero exit; precise case and cause follow from the sealed envelope or packaged proof.'
+              grep -Eo 'C11_[A-Z0-9_]+' "$log" | tail -8 || true
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
+  november-inputs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise diff and stale-reference rejection
+        run: python3 -I -B hosted_worker/test_c11_replay_reference.py
+      - name: Verify and prepare fixed public November data once
+        run: |
+          set -eu
+          base=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+          mkdir -p "$RUNNER_TEMP/archives" "$RUNNER_TEMP/prepared"
+          python3 -I -B hosted_worker/fetch_release_fixture.py "$base/c11-nov-16-source-shards-v1.tar" eaf1da04a47e5c5bacaedd3139edf92d6596c5e343e20510ad3ced6709058156 "$RUNNER_TEMP/archives/source.tar"
+          python3 -I -B hosted_worker/fetch_release_fixture.py "$base/c11-nov-16-original-oi-inputs-v1.tar" ff32571e1e02867e1ebe5d0dec6f5b424621146d1b9154e6b156932dbf1eb42e "$RUNNER_TEMP/archives/oi.tar"
+          python3 -I -B -c 'import sys; sys.path.insert(0,"hosted_worker"); import runpy; runpy.run_module("c11_replay_reference",run_name="__main__")' prepare "$RUNNER_TEMP/archives" "$RUNNER_TEMP/prepared"
+          (cd "$RUNNER_TEMP/prepared" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/INPUT_SHA256SUMS")
+          cp "$RUNNER_TEMP/INPUT_SHA256SUMS" "$RUNNER_TEMP/prepared/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-november-checked-inputs
+          path: ${{ runner.temp }}/prepared
+          if-no-files-found: error
+          retention-days: 2
+
+  november-shards:
+    name: Fresh replay for group ${{ matrix.group }}
+    needs: [build-image, november-inputs]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 38
+    strategy:
+      max-parallel: 16
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-november-checked-inputs
+          path: ${{ runner.temp }}/prepared
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-arm64-replay-image
+          path: ${{ runner.temp }}/c11-artifact
+      - name: Replay exact new candidate
+        env:
+          GROUP: ${{ matrix.group }}
+          BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+        run: sh hosted_worker/run-nov-current-shard.sh "$RUNNER_TEMP/c11-artifact" "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/november" "$GROUP" "$BUILT_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nov-candidate-${{ matrix.group }}
+          path: ${{ runner.temp }}/november/traces
+          if-no-files-found: error
+          retention-days: 2
+
+  november-golden:
+    name: Diff every row against independently frozen reference
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified_merge_sha: ${{ steps.final.outputs.merge_sha }}
+    needs: [build-image, november-shards]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-november-checked-inputs
+          path: ${{ runner.temp }}/prepared
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: nov-candidate-*
+          path: ${{ runner.temp }}/pairs
+      - name: Compare exact keyed outputs and timing
+        id: final
+        env:
+          BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+          BUILT_IMAGE: ${{ needs.build-image.outputs.image_iid }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$BUILT_SHA"
+          (cd "$RUNNER_TEMP/prepared" && sha256sum -c INPUT_SHA256SUMS)
+          run_started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" --jq .run_started_at)
+          started=$(date -d "$run_started" +%s)
+          if ! python3 -I -B -c 'import sys; sys.path.insert(0,"hosted_worker"); import runpy; runpy.run_module("c11_replay_reference",run_name="__main__")' compare hosted_worker/public_replay_reference "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/pairs" "$started" --exact-sha "$BUILT_SHA" --exact-image "$BUILT_IMAGE" > "$RUNNER_TEMP/benchmark.log" 2>&1; then
+            {
+              echo '### Replay benchmark parity failed'
+              echo 'Step: compare full output rows.'
+              echo 'Case: all groups, 16 days, trusted golden vs new.'
+              echo 'Expected: each candidate and route has exactly one identical row.'
+              echo 'Actual / first cause:'
+              tail -6 "$RUNNER_TEMP/benchmark.log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/benchmark.log" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/benchmark.log"
+          echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
+
   hosted-case:
     needs: build-image
     name: C11 replay (${{ matrix.case }})
@@ -268,6 +425,7 @@ jobs:
           path: ${{ runner.temp }}/c11-artifact
       - name: Replay the same verified C11 artifact
         env:
+          C11_CI_NOVEMBER_DEDICATED: 'yes'
           REPLAY_CASE: ${{ matrix.case }}
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
       - name: Prove restart handling for a durable simulated fill before acknowledgement
@@ -277,7 +435,7 @@ jobs:
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case]
+    needs: [build-image, hosted-case, packaged-worker-tests, november-golden]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -287,8 +445,29 @@ jobs:
         id: verified
         env:
           CASE_RESULT: ${{ needs.hosted-case.result }}
+          NOVEMBER_RESULT: ${{ needs.november-golden.result }}
+          NOVEMBER_SHA: ${{ needs.november-golden.outputs.verified_merge_sha }}
+          PACKAGED_RESULT: ${{ needs.packaged-worker-tests.result }}
+          PACKAGED_SHA: ${{ needs.packaged-worker-tests.outputs.verified_merge_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
         run: |
-          test "$CASE_RESULT" = success
-          printf '%s\n' "$BUILT_SHA" | grep -Ex '[a-f0-9]{40}'
+          if ! (
+            test "$CASE_RESULT" = success &&
+            test "$PACKAGED_RESULT" = success &&
+            test "$NOVEMBER_RESULT" = success &&
+            test "$BUILT_SHA" = "$NOVEMBER_SHA" &&
+            test "$BUILT_SHA" = "$PACKAGED_SHA" &&
+            printf '%s\n' "$BUILT_SHA" | grep -Ex '[a-f0-9]{40}'
+          ); then
+            {
+              echo '### C11 required ARM64 aggregate failed'
+              echo 'Step: combine exact packaged checks and Worker replay matrix.'
+              echo 'Expected: all children successful for the same sealed merge.'
+              printf 'November result=%s replay-tested=%s\n' "$NOVEMBER_RESULT" "$NOVEMBER_SHA"
+              printf 'Actual: matrix=%s packaged=%s, built=%s packaged-tested=%s\n' \
+                "$CASE_RESULT" "$PACKAGED_RESULT" "$BUILT_SHA" "$PACKAGED_SHA"
+              echo 'First failing stage: inspect failed child; if both passed, exact source identity differs or is absent.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
