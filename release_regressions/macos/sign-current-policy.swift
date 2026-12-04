@@ -22,14 +22,14 @@ func hex(_ b: Data) -> String { b.map { String(format: "%02x", $0) }.joined() }
 func valid(_ raw: Data, now: Int64) -> Bool {
     let fields = Set(["schema", "state", "policy_revision", "policy_digest", "receipt_sha256",
                       "challenge", "observed_ms", "expires_ms"])
-    guard (1...4096).contains(raw.count), raw.last == 10,
+    guard (1...4096).contains(raw.count), raw.last == 125,
           let d = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
           Set(d.keys) == fields, d["schema"] as? String == "C11_PAPER_CURRENT_POLICY_V1",
           d["state"] as? String == "active", let rev = decimal(d["policy_revision"]), rev > 0,
           let a = decimal(d["observed_ms"]), let b = decimal(d["expires_ms"]),
           0 <= a, a <= now, now < b, b - a <= 30_000,
           let encoded = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]),
-          encoded + Data([10]) == raw else { return false }
+          encoded == raw else { return false }
     return ["policy_digest","receipt_sha256","challenge"].allSatisfy { name in
         guard let s = d[name] as? String, s.utf8.count == 64 else { return false }
         return s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -82,8 +82,8 @@ func selfTest() throws {
                     "policy_digest":String(repeating:"a",count:64),
                     "receipt_sha256":String(repeating:"b",count:64),
                     "challenge":String(repeating:"c",count:64)] as [String:Any]
-    let data = try JSONSerialization.data(withJSONObject: bindings, options: [.sortedKeys]) + Data([10])
-    guard valid(data,now:110), !valid(data,now:200), !valid(data.dropLast(),now:110),
+    let data = try JSONSerialization.data(withJSONObject: bindings, options: [.sortedKeys])
+    guard valid(data,now:110), !valid(data,now:200), !valid(data + Data([10]),now:110),
           let key = SecKeyCreateRandomKey([kSecAttrKeyType:kSecAttrKeyTypeECSECPrimeRandom,
               kSecAttrKeySizeInBits:256,kSecAttrIsPermanent:false] as CFDictionary,nil),
           let pub = SecKeyCopyPublicKey(key),

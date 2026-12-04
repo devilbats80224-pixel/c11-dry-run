@@ -93,6 +93,12 @@ def verify_with_signature(data, signature, trusted_public_key, expected, now_ms,
 
 def verify_current_release(data, signature, release_key, expected, challenge,
                            status_data, status_signature, policy_key, now_ms):
+    return verify_current_release_with_signature(data, signature, release_key, expected, challenge,
+        status_data, status_signature, policy_key, now_ms, verify_signature=_verify_signature)
+
+
+def verify_current_release_with_signature(data, signature, release_key, expected, challenge,
+        status_data, status_signature, policy_key, now_ms, *, verify_signature):
     """Check separate fresh policy status for this exact release and challenge.
 
     Invoke at preflight and again with a new unpredictable challenge under the
@@ -102,7 +108,8 @@ def verify_current_release(data, signature, release_key, expected, challenge,
     """
     if (not _supported_pin(policy_key) or policy_key==release_key
             or type(challenge) is not str or not HASH.fullmatch(challenge)
-            or not verify(data,signature,release_key,expected,now_ms)):
+            or not verify_with_signature(data,signature,release_key,expected,now_ms,
+                                         verify_signature=verify_signature)):
         return False
     try:
         status=load(status_data,4096)
@@ -123,6 +130,6 @@ def verify_current_release(data, signature, release_key, expected, challenge,
             return False
         if observed<load(data,8192)['issued_ms']:
             return False
-        return _verify_signature(policy_key,status_signature,status_data) is True
+        return verify_signature(policy_key,status_signature,status_data) is True
     except (ValueError,TypeError,KeyError,UnicodeError,OSError):
         return False

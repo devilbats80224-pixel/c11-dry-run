@@ -498,6 +498,42 @@ class TestMacStandingProvider(unittest.TestCase):
                 issue('4'*64,approved[0])
         self.assertEqual(len(issued),2)
 
+    def test_mac_connection_requires_real_witness_before_any_docker_attach(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        import launcher_policy_relay as relay
+        data=b'sealed release from independent staging'
+        digest=sha256(data).hexdigest()
+        ticket_signature=b'ticket signature'
+        release_key=b'a'*32
+        policy_key=b'b'*32
+        expected=dict(policy_revision=2)
+        checked=[]
+        def check_release(candidate,signature,pin,bindings,now):
+            return (candidate,signature,pin,bindings,now)==(data,ticket_signature,release_key,expected,42)
+        def verify_witness(candidate,signature,pin,bindings,challenge,status,proof,policy,now):
+            checked.append(challenge)
+            return (candidate,signature,pin,bindings,status,proof,policy,now)==(
+                    data,ticket_signature,release_key,expected,b'attested status',b'valid signature',policy_key,42)
+        with patch.object(relay,'mac_system_policy_provider',return_value=(b'attested status',b'valid signature')) as mac:
+            result=relay.connect_mac_policy(data,ticket_signature,expected=expected,release_key=release_key,
+                policy_key=policy_key,verify_ticket=check_release,verify_witness=verify_witness,clock=lambda:42)
+            self.assertEqual(result,('C11_MAC_POLICY_CONNECTED_NOT_STARTED',digest))
+            self.assertEqual(mac.call_args.args,(checked[0],digest))
+            mac.reset_mock()
+            with self.assertRaises(PermissionError):
+                relay.connect_mac_policy(data,b'wrong signature',expected=expected,release_key=release_key,
+                    policy_key=policy_key,verify_ticket=check_release,verify_witness=verify_witness,clock=lambda:42)
+            mac.assert_not_called()
+            mac.return_value=(b'attested status',b'wrong signature')
+            with self.assertRaises(PermissionError):
+                relay.connect_mac_policy(data,ticket_signature,expected=expected,release_key=release_key,
+                    policy_key=policy_key,verify_ticket=check_release,verify_witness=verify_witness,clock=lambda:42)
+            mac.side_effect=FileNotFoundError()
+            with self.assertRaisesRegex(PermissionError,'C11_MAC_POLICY_ENDPOINT_UNAVAILABLE'):
+                relay.connect_mac_policy(data,ticket_signature,expected=expected,release_key=release_key,
+                    policy_key=policy_key,verify_ticket=check_release,verify_witness=verify_witness,clock=lambda:42)
+
     def test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary(self):
         import plistlib
         from launcher_policy_relay import check_mac_helper_package, expected_mac_policy_service_spec

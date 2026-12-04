@@ -142,6 +142,34 @@ def mac_system_policy_provider(challenge, digest):
         return _query_system_provider(s,challenge,digest,_darwin_peer_ids)
 
 
+def connect_mac_policy(receipt, signature, *, expected, release_key, policy_key,
+                       verify_ticket, verify_witness, clock):
+    """Contact the actual installed endpoint for exactly one fresh proof.
+
+    This is a connection check only. The verified ticket and independent
+    pinned keys and verifiers must come from the protected host. No subprocess
+    starts a worker, no credential is created, and no status is cached.
+    """
+    from hashlib import sha256
+    from secrets import token_hex
+
+    if (type(receipt) is not bytes or not 1 <= len(receipt) <= 8192
+            or type(signature) is not bytes or not 8<=len(signature)<=72
+            or type(expected) is not dict
+            or verify_ticket(receipt,signature,release_key,dict(expected),clock()) is not True):
+        raise PermissionError('C11_MAC_POLICY_CONNECTION_RELEASE_DENIED')
+    digest = sha256(receipt).hexdigest()
+    challenge = token_hex(32)
+    try:
+        status,proof = mac_system_policy_provider(challenge,digest)
+    except (OSError,ValueError) as exc:
+        raise PermissionError('C11_MAC_POLICY_ENDPOINT_UNAVAILABLE') from exc
+    if verify_witness(receipt,signature,release_key,dict(expected),challenge,status,proof,
+                      policy_key,clock()) is not True:
+        raise PermissionError('C11_MAC_POLICY_CONNECTION_WITNESS_DENIED')
+    return 'C11_MAC_POLICY_CONNECTED_NOT_STARTED',digest
+
+
 class MacStandingAttachSession:
     """Bind one inspected candidate's attach pipes to the real Mac service.
 
@@ -575,7 +603,7 @@ def bind_verified_policy_responder(receipt, signature, *, expected, release_key,
         status = frame(dict(schema='C11_PAPER_CURRENT_POLICY_V1', state='active',
                             policy_revision=binding['policy_revision'],
                             policy_digest=binding['policy_digest'], receipt_sha256=digest,
-                            challenge=challenge, observed_ms=observed, expires_ms=expires))
+                            challenge=challenge, observed_ms=observed, expires_ms=expires))[:-1]  # Inner witness is canonical bytes; only the outer socket frame has LF.
         signature_bytes = sign_policy(status)
         # Signing may block on the independent provider. Do not deliver a status
         # for a policy that changed while that call was in progress.

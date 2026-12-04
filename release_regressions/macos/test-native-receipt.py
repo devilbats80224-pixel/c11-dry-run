@@ -105,13 +105,13 @@ for digit in ('1', '2'):
     responder = bind_verified_policy_responder(ticket, sign(ticket), expected=expected,
         release_key=pin, read_policy=lambda: owner_policy.copy(), verify_ticket=verify,
         sign_policy=verify_policy, now_ms=lambda: 12)
-    releases.append((digest, responder))
+    releases.append((digest, responder, ticket, sign(ticket), expected))
 
 def request(digest, challenge, stage, expect_success):
     server, client = socket.socketpair()
     with server, client, ThreadPoolExecutor(max_workers=1) as pool:
         client.settimeout(2)
-        accepted, issue = stage
+        accepted, issue, ticket, ticket_sig, expected = stage
         fut = pool.submit(serve_policy_connection, server, allowed_uid=os.getuid(),
                           verified_receipt=lambda requested: requested == accepted, issue=issue)
         client.sendall(frame({'schema':'C11_POLICY_PROBE_V1','receipt_sha256':digest,'challenge':challenge}))
@@ -126,7 +126,11 @@ def request(digest, challenge, stage, expect_success):
         fut.result(timeout=2)
         assert response['schema'] == 'C11_POLICY_REPLY_V1'
         status = bytes.fromhex(response['status'])
+        from standing_release_receipt import verify_current_release_with_signature
         assert check_signature(policy_key, bytes.fromhex(response['signature']), status)
+        assert verify_current_release_with_signature(ticket, ticket_sig, pin, expected,
+            challenge, status, bytes.fromhex(response['signature']), policy_key,
+            12, verify_signature=check_signature), 'C11_MAC_POLICY_SIGNED_WITNESS_REJECTED_BY_WORKER'
         payload = json.loads(status)
         assert payload['receipt_sha256'] == digest and payload['challenge'] == challenge
 
