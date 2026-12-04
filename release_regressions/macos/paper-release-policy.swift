@@ -17,7 +17,7 @@ func fail() -> Never {
         let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let payload = app.appendingPathComponent("Contents/Resources/paper-policy.pyz")
         if !inspection {
-            guard app.path == "/Applications/PaperRelease.app" else { fail() }
+            guard app.path == "/Library/Application Support/Pokadot/PaperRelease.app" else { fail() }
             var check = payload
             while check.path != "/" {
                 var info = stat()

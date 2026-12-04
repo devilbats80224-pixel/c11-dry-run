@@ -16,7 +16,8 @@ from launcher_policy_relay import expected_mac_policy_service_spec  # noqa: E402
 def main(app):
     if app.name != 'PaperRelease.app' or app.exists() or app.is_symlink():
         raise ValueError('C11_MAC_STAGE_REQUIRES_NEW_PATH')
-    if app.absolute() == Path('/Applications/PaperRelease.app'):
+    if app.absolute() in (Path('/Library/Application Support/Pokadot/PaperRelease.app'),
+                          Path('/Applications/PaperRelease.app')):
         raise PermissionError('C11_MAC_STAGE_NEVER_INSTALLS')
     mac = app/'Contents/MacOS'
     mac.mkdir(parents=True)
@@ -57,6 +58,7 @@ else:
         for source, output, more in (
             ('verify-pinned-signature.swift', 'verify-pinned-signature', []),
             ('sign-current-policy.swift', 'sign-current-policy', []),
+            ('register-paper-service.swift', 'register-paper-service', ['-parse-as-library']),
             ('paper-release-policy.swift', 'paper-release-policy', [str(pins)]),
         ):
             subprocess.run(['/usr/bin/swiftc', str(here/source), *more, '-o', str(mac/output)], check=True)

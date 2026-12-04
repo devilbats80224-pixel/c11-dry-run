@@ -6,6 +6,18 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 app="$tmp/PaperRelease.app"
 /usr/bin/python3 -I -B "$here/stage-policy-bundle.py" "$app"
 test -x "$app/Contents/MacOS/paper-release-policy"
+register="$app/Contents/MacOS/register-paper-service"
+if ! test -x "$register"; then
+    echo 'C11_MAC_REGISTRATION_ENTRY_MISSING: candidate lacks the one-time ServiceManagement entry' >&2
+    exit 1
+fi
+# Neither invocation against the unsigned staging app can reach ServiceManagement.
+for op in --status --register; do
+    if "$register" "$op" >"$tmp/status" 2>"$tmp/error"; then exit 1; fi
+    grep -qx C11_MAC_PAPER_REGISTRATION_UNTRUSTED_PACKAGE "$tmp/error"
+    test ! -s "$tmp/status"
+done
+
 test -x "$app/Contents/MacOS/verify-pinned-signature"
 signer="$app/Contents/MacOS/sign-current-policy"
 if ! test -x "$signer"; then
