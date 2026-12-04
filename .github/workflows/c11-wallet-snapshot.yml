@@ -1,0 +1,35 @@
+name: C11 saved wallet comparison
+on:
+  pull_request:
+  push:
+    branches: [perf/c11-wallet-snapshot-summary]
+permissions:
+  contents: read
+jobs:
+  saved-wallet-diff:
+    name: Compare saved wallets without replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify saved output and first difference
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/c11-wallet-snapshot-tests.log"
+          if ! python3 -I -B release_regressions/test_c11_profit_acceptance.py -v >"$log" 2>&1; then
+            {
+              echo '### Saved wallet comparison failed'
+              echo 'Step: verify saved-wallet snapshots and execution diffs.'
+              echo 'Cases: matching ledgers, changed fees despite equal net P&L, missing or duplicate decisions, and incomplete ledger proof.'
+              echo 'Expected: known differences are located, unproven coverage stays unknown, and valid matching ledgers match.'
+              echo 'Actual and first detected cause (synthetic fixtures only):'
+              cat "$log"
+              echo 'Last successful stage: checkout. Earliest failing stage: saved-wallet comparison.'
+            } >>"$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"

@@ -27,11 +27,43 @@ class Acceptance(unittest.TestCase):
                            ledger_readback_complete=True, events=events,
                            ledger_totals=strings(totals(events)), terminal_positions={})
 
-    def compare(self, actual):
-        return compare_window('NOV',self.ref,self.done,actual)
+    def compare(self, actual, **kwargs):
+        return compare_window('NOV',self.ref,self.done,actual,**kwargs)
 
     def test_full_matching_clocked_economics(self):
         self.assertEqual(self.compare(self.native)['status'],'MATCHED_ARCHIVED_MODEL_LEDGER')
+
+    def test_fast_snapshot_marks_unknown_without_candidate_trace(self):
+        row=self.compare(self.native)['snapshots']['candidate']
+        self.assertEqual(row['entries'],1)
+        self.assertEqual(row['closed_positions'],1)
+        self.assertEqual(row['realized_profit'],'4.7975')
+        self.assertIsNone(row['candidate_count'])
+        self.assertIsNone(row['strategy_rejected'])
+        self.assertIsNone(row['pending_orders'])
+
+    def test_snapshot_distinguishes_rejection_from_not_evaluated(self):
+        rows=[dict(symbol='TESTUSDT',bar_E=self.a,outcome='ACCEPTED',reason='ORIGINAL_ENTRY'),
+              dict(symbol='AUSDT',bar_E=self.a,outcome='STRATEGY_REJECTED',reason='RPD_DENIED'),
+              dict(symbol='BUSDT',bar_E=self.a,outcome='NOT_EVALUATED',reason='DATA_MISSING'),
+              dict(symbol='CUSDT',bar_E=self.a,outcome='NO_SIGNAL',reason='NO_PRIMARY')]
+        expected={(x['symbol'],x['bar_E']) for x in rows}
+        r=self.compare(dict(self.native,candidate_decisions=rows),expected_decision_keys=expected)
+        x=r['snapshots']['candidate']
+        self.assertEqual(x['candidate_count'],4)
+        self.assertEqual(x['evaluated'],3)
+        self.assertEqual(x['not_evaluated_reasons'],{'DATA_MISSING':1})
+        self.assertEqual(x['strategy_reject_reasons'],{'RPD_DENIED':1})
+        for invalid in (rows[:-1], rows+rows[:1]):
+            dupe=self.compare(dict(self.native,candidate_decisions=invalid),expected_decision_keys=expected)
+            self.assertIsNone(dupe['snapshots']['candidate']['candidate_count'])
+            self.assertEqual(dupe['snapshots']['candidate']['decision_evidence'],'INVALID')
+        dupe=self.compare(dict(self.native,candidate_decisions=rows+[
+            dict(symbol='EXTRA',bar_E=self.a,outcome='NO_SIGNAL',reason='NO_PRIMARY')]),
+            expected_decision_keys=expected)
+        self.assertIsNone(dupe['snapshots']['candidate']['candidate_count'])
+        self.assertEqual(dupe['snapshots']['candidate']['decision_evidence'],'INVALID')
+        self.assertIsNone(self.compare(None)['snapshots']['candidate'])
 
     def test_partial_or_wrong_scope_never_prints_candidate_profit(self):
         for changes in [dict(window=[self.a,self.a+MINUTE]), dict(daily_resets=15),
