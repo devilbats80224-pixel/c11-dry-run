@@ -102,7 +102,7 @@ def stage(root,entry,day,db,*,include=lambda _s:True):
     return timeline
 
 
-def stream(root,consumer,*,partition_index=0,partition_count=1):
+def stream(root,consumer,*,partition_index=0,partition_count=1,partition_symbols=None):
     """In-order close+minute delivery; distinguish a late attached symbol's seed.
 
     consumer.minute(symbol, bar, *, preroll) carries raw decimal strings.
@@ -112,6 +112,11 @@ def stream(root,consumer,*,partition_index=0,partition_count=1):
     shard's clock; they are marked preroll and never live market callbacks.
     """
     include=partition_filter(partition_index,partition_count)
+    if partition_symbols is not None:
+        need(isinstance(partition_symbols,frozenset) and partition_symbols
+             and partition_count>1 and all(type(s) is str and s for s in partition_symbols),
+             'BENCH_PARTITION_SYMBOLS')
+        include=partition_symbols.__contains__
     m=manifest(root)
     last={}; n=seams=seen=key_count=nw15_due=0
     selected_digest=sha256()

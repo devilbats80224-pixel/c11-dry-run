@@ -1,0 +1,149 @@
+name: C11 replay speed benchmark
+on:
+  push:
+    branches: [perf/c11-replay-balanced-benchmark]
+    paths: [.github/workflows/c11-replay-speed-benchmark.yml, 'hosted_worker/nov_*.py']
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify and prepare fixed public November data once
+        run: |
+          set -eu
+          base=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
+          mkdir -p "$RUNNER_TEMP/archives" "$RUNNER_TEMP/prepared"
+          python3 -I -B hosted_worker/fetch_release_fixture.py "$base/c11-nov-16-source-shards-v1.tar" eaf1da04a47e5c5bacaedd3139edf92d6596c5e343e20510ad3ced6709058156 "$RUNNER_TEMP/archives/source.tar"
+          python3 -I -B hosted_worker/fetch_release_fixture.py "$base/c11-nov-16-original-oi-inputs-v1.tar" ff32571e1e02867e1ebe5d0dec6f5b424621146d1b9154e6b156932dbf1eb42e "$RUNNER_TEMP/archives/oi.tar"
+          python3 -I -B -c 'import sys; sys.path.insert(0,"hosted_worker"); from nov_partition_benchmark import main; main()' prepare "$RUNNER_TEMP/archives" "$RUNNER_TEMP/prepared"
+          (cd "$RUNNER_TEMP/prepared" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/INPUT_SHA256SUMS")
+          cp "$RUNNER_TEMP/INPUT_SHA256SUMS" "$RUNNER_TEMP/prepared/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nov-prepared-benchmark-input
+          path: ${{ runner.temp }}/prepared
+          if-no-files-found: error
+          retention-days: 2
+
+  replay:
+    name: Timing pair for group ${{ matrix.group }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 38
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nov-prepared-benchmark-input
+          path: ${{ runner.temp }}/prepared
+      - name: Load one frozen all-green CI replay image for both arms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          artifact=repos/devilbats80224-pixel/c11-dry-run/actions/artifacts/15880505823
+          test "$(gh api "$artifact" --jq '.expired')" = false
+          gh api "$artifact/zip" > "$RUNNER_TEMP/replay.zip"
+          printf '%s  %s\n' 8b731774fb6995a1c715cac160e8e6a93fc46536f859ee86f5a647e4b56de59c "$RUNNER_TEMP/replay.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/image"
+          unzip -q "$RUNNER_TEMP/replay.zip" -d "$RUNNER_TEMP/image"
+          cd "$RUNNER_TEMP/image"
+          sha256sum -c SHA256SUMS
+          grep -Eq '^sha256:[a-f0-9]{64}$' image.iid
+          docker load -i image.tar.gz
+          image=$(cat image.iid)
+          test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$image arm64"
+      - name: Time old and balanced grouping on the same runner
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -eu
+          (cd "$RUNNER_TEMP/prepared" && sha256sum -c INPUT_SHA256SUMS)
+          image=$(cat "$RUNNER_TEMP/image/image.iid")
+          mkdir -p "$RUNNER_TEMP/timed"/{old,balanced}
+          arms="old balanced"
+          if [ "$((GROUP % 2))" = 1 ]; then arms="balanced old"; fi
+          for arm in $arms; do
+            output="$RUNNER_TEMP/timed/$arm"
+            mkdir -m 0777 "$output"/{primary-state,modeled-state}
+            chmod 0777 "$output"
+            start=$(date +%s.%N)
+            lane() {
+              docker run --rm --pull never --network none --read-only --cap-drop ALL \
+                --security-opt=no-new-privileges --env TMPDIR=/local-state \
+                --mount "type=bind,src=$GITHUB_WORKSPACE/hosted_worker,dst=/tools,readonly" \
+                --mount "type=bind,src=$RUNNER_TEMP/prepared,dst=/prepared,readonly" \
+                --mount "type=bind,src=$output,dst=/out" \
+                --mount "type=bind,src=$output/$1-state,dst=/local-state" \
+                --entrypoint python "$image" -I -B -c 'import sys; sys.path.insert(0,"/tools"); from nov_partition_benchmark import main; main()' \
+                "$1" /prepared "$arm" "$GROUP"
+            }
+            lane primary > "$output/primary.log" 2>&1 & first=$!
+            lane modeled > "$output/modeled.log" 2>&1 & second=$!
+            pri=0; mod=0
+            wait "$first" || pri=$?
+            wait "$second" || mod=$?
+            if [ "$pri/$mod" != 0/0 ]; then
+              {
+                printf '### Replay benchmark failed\nStep: replay pinned image.\nCase: %s group %s.\nExpected: primary and modeled complete.\nActual: exit codes %s/%s.\n' "$arm" "$GROUP" "$pri" "$mod"
+                grep -hE 'Error:|^Error |^ERROR' "$output/primary.log" "$output/modeled.log" | head -4 || true
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN {printf "%.3f\n",e-s}' > "$output/seconds.txt"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nov-pair-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/timed/**/*.jsonl
+            ${{ runner.temp }}/timed/**/seconds.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  compare:
+    name: Verify every row and report slowest group timing
+    needs: replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nov-prepared-benchmark-input
+          path: ${{ runner.temp }}/prepared
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: nov-pair-*
+          path: ${{ runner.temp }}/pairs
+      - name: Compare exact keyed outputs and timing
+        run: |
+          if ! python3 -I -B -c 'import sys; sys.path.insert(0,"hosted_worker"); from nov_partition_benchmark import main; main()' compare "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/pairs" > "$RUNNER_TEMP/benchmark.log" 2>&1; then
+            {
+              echo '### Replay benchmark parity failed'
+              echo 'Step: compare full output rows.'
+              echo 'Case: all groups, 16 days, original vs balanced.'
+              echo 'Expected: each candidate and route has exactly one identical row.'
+              echo 'Actual / first cause:'
+              tail -6 "$RUNNER_TEMP/benchmark.log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/benchmark.log" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/benchmark.log"
