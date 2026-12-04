@@ -176,6 +176,15 @@ def activate_standing(gate, *, inherited_history_quarantine):
        return 2
 
 
+def _emit_reviewed_run_phase(label, status):
+    # This marker means the native worker is about to enter its run loop.
+    # It is not a strategy verdict or first-close health result.
+    if label == 'NATIVE_WORKER_RUN':
+       status('NATIVE_RUN_ENTERED')
+    elif label == 'READONLY_LINEAGE_REVERIFIED':
+       status(label)
+
+
 def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
@@ -211,7 +220,7 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
         'NATIVE_CONFIG','NATIVE_WORKER_CONSTRUCTOR','NATIVE_WORKER_RUN'))
     def phase(label):
        nonlocal last_phase
-       if label=='READONLY_LINEAGE_REVERIFIED':status(label)
+       _emit_reviewed_run_phase(label,status)
        if label in allowed_phases:last_phase=label
     try:
        def record(_pair,_status):return None

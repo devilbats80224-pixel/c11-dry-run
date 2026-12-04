@@ -45,6 +45,19 @@ import sys
 import tempfile
 sys.path.insert(0,'/opt/c11_owned_modules')
 from standing_launch_wire import PolicyWire
+from release_stage import _emit_reviewed_run_phase
+
+# The message consumed by the future launcher is from the installed
+# startup module, not an early pre-lock status or a fabricated host reply.
+events = []
+for phase in ('REVIEWED_LOCKED_START', 'PAPER_WRITER_CHECK',
+              'ONE_SHOT_CONSUME', 'NATIVE_WORKER_CONSTRUCTOR'):
+    _emit_reviewed_run_phase(phase, events.append)
+assert events == [], 'C11_ATTACH_EARLY_STARTUP_WAS_NOT_READY'
+_emit_reviewed_run_phase('NATIVE_WORKER_RUN', events.append)
+assert events == ['NATIVE_RUN_ENTERED'], 'C11_ATTACH_NATIVE_START_MARKER_MISSING'
+_emit_reviewed_run_phase('STATE_FILES_CHECK', events.append)
+assert events == ['NATIVE_RUN_ENTERED'], 'C11_ATTACH_DIAGNOSTIC_NOT_ALLOWLISTED'
 wire=PolicyWire(0,1,timeout_s=5)
 for index in (1,2,3,4):
     c=str(index)*64
