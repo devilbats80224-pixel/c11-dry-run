@@ -355,6 +355,60 @@ def darwin_verify_helper_code_identity(path, *, expected_identifier, expected_te
     return True
 
 
+def _preflight_mac_helper_bundle(app_path, *, expected_sha256, verify_bundle):
+    """Read and attest a staged application without enrolling it."""
+    import stat
+
+    denied = 'C11_HOST_POLICY_PACKAGE_IDENTITY_DENIED'
+    if (type(app_path) is not str or not app_path.endswith('.app')
+            or not os.path.isabs(app_path) or app_path != os.path.realpath(app_path)):
+        raise PermissionError(denied)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+
+    def read(parts, limit, executable=False):
+        fd = os.open(app_path, flags | os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with os.fdopen(os.open(parts[-1], flags, dir_fd=fd), 'rb') as opened:
+                a = os.fstat(opened.fileno())
+                if (not stat.S_ISREG(a.st_mode) or a.st_nlink != 1
+                        or not 1 <= a.st_size <= limit
+                        or (executable and not a.st_mode & 0o111)):
+                    raise PermissionError(denied)
+                raw = opened.read(limit + 1)
+                b = os.fstat(opened.fileno())
+                key = lambda v: (v.st_dev, v.st_ino, v.st_mode, v.st_nlink,
+                                 v.st_size, v.st_mtime_ns, v.st_ctime_ns)
+                if len(raw) != a.st_size or key(a) != key(b):
+                    raise PermissionError(denied)
+                return raw, key(a)
+        finally:
+            os.close(fd)
+
+    def snapshot():
+        return (
+            read(('Contents', 'Library', 'LaunchDaemons', 'org.pokadot.paper-release.plist'), 4096),
+            read(('Contents', 'MacOS', 'paper-release-policy'), 32 * 1024 * 1024, True),
+        )
+
+    before = snapshot()
+    verified = verify_bundle(app_path)
+    if before != snapshot():
+        raise PermissionError(denied)
+    return check_mac_helper_package(before[0][0], before[1][0],
+        expected_sha256=expected_sha256, verified_code_identity=verified)
+
+
+def preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_identifier, expected_team):
+    """Check actual staged bundle bytes and pinned publisher; never install or activate."""
+    return _preflight_mac_helper_bundle(app_path, expected_sha256=expected_sha256,
+        verify_bundle=lambda path: darwin_verify_helper_code_identity(path,
+            expected_identifier=expected_identifier, expected_team=expected_team))
+
+
 def prepare_standing_bootstrap(ticket, signature, *, expected, read_policy, verify_ticket,
                                history_quarantine, release_key, policy_key):
     """Render fixed mount bytes from independent trusted capabilities, no filesystem writes.

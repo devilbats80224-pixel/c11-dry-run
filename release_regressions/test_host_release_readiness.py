@@ -281,6 +281,38 @@ class TestMacStandingProvider(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, 'POLICY_PACKAGE_IDENTITY_DENIED'):
             check(identity=False)
 
+    def test_mac_bundle_preflight_rejects_symlink_and_mutation(self):
+        import os
+        import plistlib
+        import tempfile
+        from pathlib import Path
+        from launcher_policy_relay import _preflight_mac_helper_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp).resolve() / 'PaperRelease.app'
+            helper = app / 'Contents/MacOS/paper-release-policy'
+            spec = app / 'Contents/Library/LaunchDaemons/org.pokadot.paper-release.plist'
+            helper.parent.mkdir(parents=True)
+            spec.parent.mkdir(parents=True)
+            helper.write_bytes(b'fixture executable')
+            helper.chmod(0o755)
+            spec.write_bytes(plistlib.dumps(dict(Label='org.pokadot.paper-release',
+                BundleProgram='Contents/MacOS/paper-release-policy', RunAtLoad=False)))
+            digest = sha256(helper.read_bytes()).hexdigest()
+            def check(identity):
+                return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,
+                    verify_bundle=identity)
+            self.assertEqual(check(lambda path: path == str(app)), 'PACKAGE_VERIFIED_NOT_ENROLLED')
+            def mutate(_):
+                helper.write_bytes(b'other executable')
+                return True
+            with self.assertRaises(PermissionError):
+                check(mutate)
+            helper.unlink()
+            helper.symlink_to('/bin/sh')
+            with self.assertRaises((OSError, PermissionError)):
+                check(lambda _: True)
+
     def test_darwin_code_requirement_has_independent_publisher_and_no_overrides(self):
         from launcher_policy_relay import _mac_helper_requirement
         self.assertEqual(_mac_helper_requirement('org.pokadot.paper-release','9X3456789Q'),
