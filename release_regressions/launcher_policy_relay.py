@@ -358,6 +358,63 @@ def fresh_paper_policy_issuer(read_policy, lookup_verified_release, issue_witnes
     return issue
 
 
+def bind_verified_policy_responder(receipt, signature, *, expected, release_key,
+                                   read_policy, verify_ticket, sign_policy, now_ms):
+    """Turn one independently validated staged release into a narrowly scoped responder."""
+    from hashlib import sha256
+
+    denied = 'C11_HOST_POLICY_BINDING_DENIED'
+    if (type(receipt) is not bytes or not 1 <= len(receipt) <= 8192
+            or type(signature) is not bytes or not 8 <= len(signature) <= 72
+            or type(expected) is not dict):
+        raise PermissionError(denied)
+    pinned = dict(expected)
+    receipt_digest = sha256(receipt).hexdigest()
+
+    def lookup(digest):
+        if digest != receipt_digest or verify_ticket(receipt, signature, release_key,
+                                                      dict(pinned), now_ms()) is not True:
+            return None
+        return dict(pinned)
+
+    def witness(challenge, digest, binding):
+        observed = now_ms()
+        doc = json.loads(receipt)
+        expires = min(doc['expires_ms'], observed + 30_000)
+        if not doc['issued_ms'] <= observed < expires:
+            raise PermissionError(denied)
+        status = frame(dict(schema='C11_PAPER_CURRENT_POLICY_V1', state='active',
+                            policy_revision=binding['policy_revision'],
+                            policy_digest=binding['policy_digest'], receipt_sha256=digest,
+                            challenge=challenge, observed_ms=observed, expires_ms=expires))
+        signature_bytes = sign_policy(status)
+        if (type(signature_bytes) is not bytes or not 8 <= len(signature_bytes) <= 72
+                or now_ms() >= expires):
+            raise PermissionError(denied)
+        return status, signature_bytes
+
+    return fresh_paper_policy_issuer(read_policy, lookup, witness)
+
+
+def serve_enrolled_mac_paper_release_once(receipt, signature, *, expected, release_key,
+                                          allowed_uid, verify_ticket, sign_policy):
+    """Join launchd, the protected active policy and the independently enrolled signer.
+
+    A trusted service bootstrap must provide the already-verified release binding,
+    pin and policy signer; none come from the client's socket message.
+    """
+    import time
+    from hashlib import sha256
+
+    respond = bind_verified_policy_responder(receipt, signature, expected=expected,
+        release_key=release_key, read_policy=read_mac_admin_paper_policy,
+        verify_ticket=verify_ticket, sign_policy=sign_policy,
+        now_ms=lambda: time.time_ns() // 1_000_000)
+    digest = sha256(receipt).hexdigest()
+    serve_mac_launchd_policy_once(allowed_uid=allowed_uid,
+        verified_receipt=lambda request_digest: request_digest == digest, issue=respond)
+
+
 def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, verified_code_identity):
     """Preflight proposed bundle bytes; never register, start, or grant policy.
 

@@ -231,6 +231,40 @@ class TestMacStandingProvider(unittest.TestCase):
                 with self.assertRaisesRegex(PermissionError, 'LISTENER_MISMATCH'):
                     serve_policy_listener_once(listener, **dict(args, expected_address=address+'2'))
 
+    def test_policy_responder_checks_exact_receipt_and_refuses_after_revocation(self):
+        from launcher_policy_relay import bind_verified_policy_responder, frame
+        policy = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active', policy_revision=5,
+                      ledger_digest='b'*64, scope_digest='c'*64)
+        binding = {k: policy[k] for k in ('policy_revision', 'ledger_digest', 'scope_digest')}
+        binding['policy_digest'] = sha256(frame(policy)).hexdigest()
+        receipt = frame({'issued_ms':100, 'expires_ms':250})
+        digest = sha256(receipt).hexdigest()
+        now = 110
+        signed = []
+        def sign(data):
+            signed.append(json.loads(data))
+            return b's' * 64
+        def verify(raw, sig, pin, expected, when):
+            return (raw == receipt and sig == b'1'*64 and pin == b'k'*32
+                    and expected == binding and 100 <= when < 250)
+        respond = bind_verified_policy_responder(receipt, b'1'*64, expected=binding,
+            release_key=b'k'*32, read_policy=lambda: policy.copy(), verify_ticket=verify,
+            sign_policy=sign, now_ms=lambda: now)
+        with self.assertRaisesRegex(PermissionError, 'BINDING_DENIED'):
+            respond('a'*64, 'd'*64)
+        status, signature = respond('a'*64, digest)
+        self.assertEqual(signature,b's'*64)
+        self.assertEqual(json.loads(status)['receipt_sha256'], digest)
+        self.assertEqual(json.loads(status)['expires_ms'], 250)
+        policy['state'] = 'revoked'
+        with self.assertRaisesRegex(PermissionError, 'BINDING_DENIED'):
+            respond('b'*64, digest)
+        policy['state'] = 'active'
+        now = 250
+        with self.assertRaisesRegex(PermissionError, 'BINDING_DENIED'):
+            respond('b'*64, digest)
+        self.assertEqual(len(signed), 1)
+
     def test_standing_policy_source_rejects_mutable_or_substituted_files(self):
         from launcher_policy_relay import _read_protected_policy, frame
         import os
