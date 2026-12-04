@@ -37,3 +37,31 @@ def verify_public_enrollment(*, packet, current_admin_review, approve_record, ac
         worker_public_trust_sha256=sha256(public).hexdigest())
     require(type(approve_record) is dict and approve_record==expect, denied)
     return 'READY_TO_INSTALL_PUBLIC_TRUST_NOT_AUTHORIZED_TO_LAUNCH'
+
+
+def verify_fixed_bundle(read, packet, *, independently_approved, actual_scope, current_role_pins):
+    """Validate the protected fixed bundle before committing enrollment; never write."""
+    import plistlib
+
+    from mac_admin_registration import PROGRAM, PAYLOAD, PLIST, _matches_fixed_job
+    from mac_policy_boot import _BASE, _SIGNER, _VERIFIER
+
+    denied = 'C11_MAC_ENROLLMENT_FIXED_BUNDLE_NOT_READY'
+    try:
+        current_review = read(_BASE+('admin-review.json',), 1024)
+        expected = json.loads(current_review)
+        if frame(expected) != current_review:
+            raise PermissionError(denied)
+        for role, path, limit in (('program', PROGRAM, 4*1024*1024),
+                                  ('payload', PAYLOAD, 262144), ('plist', PLIST, 8192)):
+            raw = read(tuple(path[1:].split('/')), limit)
+            if sha256(raw).hexdigest() != expected[role+'_sha256']:
+                raise PermissionError(denied)
+            if role == 'plist' and not _matches_fixed_job(plistlib.loads(raw)):
+                raise PermissionError(denied)
+        return verify_public_enrollment(packet=packet,current_admin_review=current_review,
+            approve_record=independently_approved,actual_scope=actual_scope,
+            signer=read(_SIGNER,4*1024*1024),verifier=read(_VERIFIER,4*1024*1024),
+            current_role_pins=current_role_pins)
+    except (OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException):
+        raise PermissionError(denied) from None

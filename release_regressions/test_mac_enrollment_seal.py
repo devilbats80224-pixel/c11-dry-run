@@ -37,5 +37,43 @@ class Seal(unittest.TestCase):
                 check(**changes)
 
 
+    def test_fixed_installed_roles_are_checked_before_registration(self):
+        import plistlib
+        from mac_admin_registration import PAYLOAD, _matches_fixed_job
+        from mac_enrollment_seal import verify_fixed_bundle
+        from mac_policy_boot import _SIGNER, _VERIFIER
+        from launcher_policy_relay import expected_mac_policy_service_spec
+
+        spec=expected_mac_policy_service_spec()
+        spec.pop('BundleProgram')
+        spec['Program']=PROGRAM
+        self.assertTrue(_matches_fixed_job(spec))
+        pkg={PROGRAM:b'app',PLIST:plistlib.dumps(spec),PAYLOAD:b'payload'}
+        scope=dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',policy_revision=1,
+                   ledger_digest='d'*64,scope_digest='e'*64)
+        review=[]
+        packet=prepare_enrollment_packet(package_files=pkg,review_scope=scope,
+                   client_uid=501,policy_pin=P256_PUBLIC_FIXTURE,release_pin='a'*64,
+                   signer=b's',verifier=b'v',verify_approval=lambda req: not review.append(req))
+        parts=lambda path: tuple(path[1:].split('/'))
+        files={parts(p):b for p,b in pkg.items()}
+        files[('private','var','db','paper-release','admin-review.json')]=packet['admin-review.json']
+        files[_SIGNER]=b's'
+        files[_VERIFIER]=b'v'
+        check=lambda: verify_fixed_bundle(lambda path,lim: files[path], packet,
+                                       independently_approved=review[0], actual_scope=scope,
+                                       current_role_pins=('a'*64,P256_PUBLIC_FIXTURE))
+        self.assertEqual(check(),'READY_TO_INSTALL_PUBLIC_TRUST_NOT_AUTHORIZED_TO_LAUNCH')
+        for path in (parts(PROGRAM),parts(PLIST),parts(PAYLOAD),_SIGNER,_VERIFIER):
+            with self.subTest(path=path):
+                old=files.pop(path)
+                with self.assertRaises(PermissionError):
+                    check()
+                files[path]=b'foreign'
+                with self.assertRaises(PermissionError):
+                    check()
+                files[path]=old
+
+
 if __name__=='__main__':
     unittest.main()
