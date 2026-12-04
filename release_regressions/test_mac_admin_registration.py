@@ -1,7 +1,7 @@
 """Exercise the explicit system registration contract only with isolated capabilities."""
 import unittest
 from launcher_policy_relay import expected_mac_policy_service_spec
-from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, qualify_registration, register_checked
+from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, prepare_enrollment_packet, qualify_registration, register_checked
 
 
 class MacAdminRegistrationTests(unittest.TestCase):
@@ -31,6 +31,33 @@ class MacAdminRegistrationTests(unittest.TestCase):
         self.assertTrue(is_exact_registered_job(f"  path = {PLIST}\n  program = {PROGRAM}"))
         self.assertFalse(is_exact_registered_job(f"  path = {PLIST}\n  program = /bin/sh"))
         self.assertFalse(is_exact_registered_job(f"  path = /tmp/test.plist\n  program = {PROGRAM}"))
+
+    def test_protected_enrollment_packet_rejects_unapproved_or_mismatched_inputs(self):
+        from hashlib import sha256
+        from launcher_policy_relay import frame
+        from test_mac_policy_boot import P256_PUBLIC_FIXTURE
+        files={PROGRAM:b'program', PLIST:b'plist', PROGRAM.replace('MacOS/paper-release-policy',
+                                                                    'Resources/paper-policy.pyz'):b'payload'}
+        owner=dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',policy_revision=7,
+                   ledger_digest='d'*64,scope_digest='e'*64)
+        args=dict(package_files=files, review_scope=owner, client_uid=501,
+                  policy_pin=P256_PUBLIC_FIXTURE, release_pin='a'*64,
+                  signer=b'native signer', verifier=b'native verifier')
+        with self.assertRaisesRegex(PermissionError,'TRUST_NOT_READY'):
+            prepare_enrollment_packet(**args, verify_approval=lambda _:False)
+        observed=[]
+        def verify(receipt):
+            observed.append(receipt)
+            return receipt['scope_sha256']==sha256(frame(owner)).hexdigest()
+        result=prepare_enrollment_packet(**args, verify_approval=verify)
+        self.assertSetEqual(set(result), {'admin-review.json','standing.json','enrollment.json'})
+        self.assertEqual(result['standing.json'],frame(owner))
+        self.assertNotIn(b'native signer',result['enrollment.json'])
+        self.assertEqual(observed[0]['operation'],'register_fixed_paper_service')
+        self.assertNotIn('candidate_image',observed[0])
+        with self.assertRaises(PermissionError):
+            prepare_enrollment_packet(**dict(args,review_scope=dict(owner,state='revoked')),
+                                      verify_approval=lambda _:True)
 
     def test_inactive_or_wrong_scope_cannot_qualify_even_with_valid_artifact(self):
         spec = expected_mac_policy_service_spec()

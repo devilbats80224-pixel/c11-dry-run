@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,43 @@ APP = '/Library/Application Support/Pokadot/PaperRelease.app'
 PROGRAM = APP + '/Contents/MacOS/paper-release-policy'
 PLIST = '/Library/LaunchDaemons/' + LABEL + '.plist'
 _DENIED = 'C11_MAC_ADMIN_TRUST_NOT_READY'
+
+
+def prepare_enrollment_packet(*, package_files, review_scope, client_uid,
+                              policy_pin, release_pin, signer, verifier, verify_approval):
+    """Make protected-file inputs only after independent consent; no file writes or key generation."""
+    from mac_policy_boot import parse_enrollment
+
+    policy = dict(review_scope)
+    if (policy.keys() != {'schema', 'state', 'policy_revision', 'scope_digest', 'ledger_digest'}
+            or policy['schema'] != 'PAPER_LAUNCH_POLICY_V1' or policy['state'] != 'active'
+            or type(policy['policy_revision']) is not int or policy['policy_revision'] <= 0
+            or any(type(policy[k]) is not str or not re.fullmatch(r'[0-9a-f]{64}', policy[k])
+                   for k in ('scope_digest', 'ledger_digest'))):
+        raise PermissionError(_DENIED)
+    paths = {'program_sha256': PROGRAM, 'plist_sha256': PLIST,
+             'payload_sha256': APP+'/Contents/Resources/paper-policy.pyz'}
+    if (type(package_files) is not dict or package_files.keys() != set(paths.values())
+            or any(type(x) is not bytes or not 0 < len(x) <= 4*1024*1024
+                   for x in (*package_files.values(), signer, verifier))):
+        raise PermissionError(_DENIED)
+    review = dict(schema='C11_MAC_ADMIN_INSTALLED_REVIEW_V1')
+    review.update({name:sha256(package_files[path]).hexdigest() for name,path in paths.items()})
+    enrollment = frame(dict(schema='C11_MAC_PAPER_ENROLLMENT_V1', client_uid=client_uid,
+                            policy_pin=policy_pin, release_pin=release_pin,
+                            signer_sha256=sha256(signer).hexdigest(),
+                            verifier_sha256=sha256(verifier).hexdigest()))
+    parse_enrollment(enrollment)
+    manifest, standing = frame(review), frame(policy)
+    request = dict(operation='register_fixed_paper_service', purpose='paper_simulation_only',
+                   scope_sha256=sha256(standing).hexdigest(),
+                   fixed_service_review_sha256=sha256(manifest).hexdigest(),
+                   enrollment_sha256=sha256(enrollment).hexdigest())
+    if verify_approval(request) is not True:
+        raise PermissionError(_DENIED)
+    # No candidate SHA, implementation revision, or time-limited release
+    # receipt in the lasting scope. No raw signing key in any output.
+    return {'admin-review.json':manifest, 'standing.json':standing, 'enrollment.json':enrollment}
 
 
 def qualify_registration(spec, policy, expected, *, signature_verified):
