@@ -1,6 +1,8 @@
 """Release approval is bound to the exact tested artifact, never a caller's pass flag."""
 from hashlib import sha256
 import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 import unittest
@@ -52,6 +54,30 @@ class Review(unittest.TestCase):
                         dict(verify_artifact=lambda _: True)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.make(**changes)
+
+    def test_same_registered_roles_cover_two_exact_releases(self):
+        from independent_release_review import protected_issue_packet
+        from unittest.mock import Mock
+        pin='046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+        pkey='047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1'
+        act=Mock(return_value=True)
+        old=self.make()
+        new=self.make(ci=dict(CI,head='c'*40),candidate_runtime='e'*64)
+        make=lambda x,n: protected_issue_packet(x,release_pin=pin,policy_pin=pkey,base_ms=12,
+                        checked_ms=100,clock_ms=200,ttl_ms=60_000,nonce=n,record_authorizes=act)
+        a,b=[json.loads(make(x,nonce*64)) for x,nonce in [(old,'1'),(new,'2')]]
+        self.assertEqual((a['release_pin'],b['release_pin']),(pin,pin))
+        self.assertNotEqual(a['ticket_hex'],b['ticket_hex'])
+        self.assertEqual(act.call_count,2)
+        if binary := os.getenv('C11_NATIVE_RELEASE_REVIEW_TEST_BINARY'):
+            for packet in (a,b):
+                raw=json.dumps(packet,sort_keys=True,separators=(',',':')).encode()
+                result=subprocess.run([binary,'--validate-test-envelope'],input=raw,check=True,capture_output=True)
+                self.assertEqual(result.stdout,b'C11_NATIVE_INDEPENDENT_RELEASE_ENVELOPE_PASS_NOT_SIGNED\n')
+        self.assertEqual(json.loads(bytes.fromhex(b['ticket_hex']))['candidate_runtime'],'e'*64)
+        act.return_value=False
+        with self.assertRaisesRegex(ValueError,'INDEPENDENT_ISSUANCE_POLICY_REQUIRED'):
+            make(new,'3'*64)
 
 if __name__=='__main__':
     unittest.main()
