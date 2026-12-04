@@ -3,6 +3,7 @@ from hashlib import sha256
 from io import BytesIO
 import gzip
 import json
+import os
 import plistlib
 from pathlib import Path
 import re
@@ -157,6 +158,58 @@ def stage_admin_handoff(raw, expected_digest, expected_tested_source, private_pa
     return stage
 
 
+def apply_reviewed_layout(sandbox_root, staging_root, plan):
+    '''Exercise copy/install semantics in a private shadow host. Not a system installer.'''
+    # The real tool must obtain independent privileged approval; this path cannot
+    # operate on / or the actual system directories, even when CI is root.
+    sandbox_root = Path(sandbox_root).resolve(strict=True)
+    tmp = Path(tempfile.gettempdir()).resolve()
+    _require(sandbox_root.is_relative_to(tmp) and sandbox_root != tmp, 'REHEARSAL_HOST')
+    _require(sandbox_root.parent.stat().st_uid == os.geteuid()
+             and sandbox_root.parent.stat().st_mode & 0o077 == 0, 'REHEARSAL_HOST')
+    app = Path('Library/Application Support/Pokadot')
+    state = Path('private/var/db/paper-release')
+    daemon = Path('Library/LaunchDaemons/org.pokadot.paper-release.plist')
+    expected_files = {app / name: (plan['files'][name], 0o755 if name in BINARIES else 0o644)
+                      for name in FILES}
+    for name in ('sign-current-policy', 'verify-pinned-signature'):
+        reference = f'PaperRelease.app/Contents/MacOS/{name}'
+        expected_files[state / 'bin' / name] = (plan['files'][reference], 0o755)
+    expected_files[daemon] = (sha256(plistlib.dumps(plan['launchd'])).hexdigest(), 0o644)
+
+    # Read and verify all payload bytes before creating any destination files.
+    verified = {}
+    for name, (digest, mode) in expected_files.items():
+        source = staging_root / name
+        _require(source.resolve(strict=True) == staging_root.resolve(strict=True) / name
+                 and source.is_file() and source.stat().st_size <= MAX_BYTES, 'SOURCE_CHANGED')
+        body = source.read_bytes()
+        _require(sha256(body).hexdigest() == digest, 'SOURCE_CHANGED')
+        verified[name] = (body, mode)
+    detached = _admin_install_plan(
+        {name: verified[app / name][0] for name in FILES},
+        plan['archive_digest'], plan['tested_source'])
+    _require(detached == plan, 'REVIEW_PLAN_CHANGED')
+
+    # Prior installer archives advertised overwriting these parents' metadata.
+    # Read the shared parents, but only ever create the three owned targets.
+    for parent in (app.parent, state.parent, daemon.parent):
+        p = sandbox_root / parent
+        _require(p.is_dir() and p.resolve() == p, 'SHARED_PARENT')
+    _require(all(not os.path.lexists(sandbox_root / name) for name in (app, state, daemon)),
+             'TARGET_EXISTS')
+    (sandbox_root / app).mkdir()
+    (sandbox_root / state).mkdir()
+    for name, (body, mode) in verified.items():
+        path = sandbox_root / name
+        if name != daemon:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as stream:
+            stream.write(body)
+        path.chmod(mode)
+    return tuple(sorted(str(n) for n in verified))
+
+
 if __name__ == '__main__':
     try:
         if len(sys.argv) == 3 and sys.argv[1] == '--test-ci-install-plan':
@@ -179,6 +232,11 @@ if __name__ == '__main__':
                 for name, digest in plan['files'].items():
                     candidate = layout / 'Library/Application Support/Pokadot' / name
                     _require(sha256(candidate.read_bytes()).hexdigest() == digest, 'ADMIN_PLAN_FILE')
+                sandbox = Path(parent) / 'shadow-host'
+                for name in ('Library/Application Support', 'Library/LaunchDaemons', 'private/var/db'):
+                    (sandbox / name).mkdir(parents=True)
+                copied = apply_reviewed_layout(sandbox, layout, plan)
+                _require(len(copied) == len(FILES) + 3, 'ADMIN_PLAN_LAYOUT')
             print('C11_MAC_EXACT_PACKAGE_ADMIN_PLAN_VERIFIED_NOT_AUTHORIZED')
             sys.exit(0)
         _require(len(sys.argv) == 4, 'USAGE')

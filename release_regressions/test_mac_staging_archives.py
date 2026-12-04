@@ -10,7 +10,7 @@ import unittest
 import zipfile
 
 from mac_staging_archives import BINARIES, DIRECTORIES, FILES, MARKER, PAYLOAD_FILES, TAR
-from mac_staging_archives import validate_staging_zip, prepare_admin_install_plan, stage_admin_handoff
+from mac_staging_archives import validate_staging_zip, prepare_admin_install_plan, stage_admin_handoff, apply_reviewed_layout
 from launcher_policy_relay import expected_mac_policy_service_spec
 
 
@@ -97,6 +97,41 @@ class StagingArchiveTests(unittest.TestCase):
             for name in ('enrollment.json', 'standing.json', 'staged.json'):
                 self.assertFalse((state/name).exists())
             self.assertTrue((path/'NOT_INSTALLED').is_file())
+
+    def test_install_scope_rehearsal_preserves_shared_parents_and_fails_on_existing_paths(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            src=root/'staging'
+            host=root/'host'
+            src.mkdir()
+            host.mkdir()
+            parents=[host/'Library/Application Support',host/'Library/LaunchDaemons',host/'private/var/db']
+            for folder in parents:
+                folder.mkdir(parents=True)
+                (folder/'existing').write_text('preserved')
+            meta=[(f.stat().st_ino, f.stat().st_mode, f.stat().st_uid, f.stat().st_gid) for f in parents]
+            raw=fixture()
+            path=stage_admin_handoff(raw,digest(raw),SOURCE,src)
+            plan=prepare_admin_install_plan(raw,digest(raw),SOURCE)
+            created=apply_reviewed_layout(host,path/'root',plan)
+            self.assertEqual(len(created),10)
+            self.assertEqual(meta,[(f.stat().st_ino, f.stat().st_mode, f.stat().st_uid, f.stat().st_gid) for f in parents])
+            self.assertTrue(all((f/'existing').read_text()=='preserved' for f in parents))
+            with self.assertRaisesRegex(ValueError, 'TARGET_EXISTS'):
+                apply_reviewed_layout(host,path/'root',plan)
+
+    def test_install_scope_rehearsal_checks_all_input_before_creating_anything(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            for name in ('Library/Application Support','Library/LaunchDaemons','private/var/db'):
+                (root/'host'/name).mkdir(parents=True)
+            raw=fixture()
+            path=stage_admin_handoff(raw,digest(raw),SOURCE,root)
+            (path/'root/private/var/db/paper-release/bin/sign-current-policy').write_bytes(b'changed')
+            plan=prepare_admin_install_plan(raw,digest(raw),SOURCE)
+            with self.assertRaisesRegex(ValueError, 'SOURCE_CHANGED'):
+                apply_reviewed_layout(root/'host',path/'root',plan)
+            self.assertFalse((root/'host/Library/Application Support/Pokadot').exists())
 
     def test_refuse_wrong_package_without_executing_it(self):
         for raw, reason in (
