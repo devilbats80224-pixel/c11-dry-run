@@ -260,8 +260,8 @@ def _assert_darwin_no_extended_acl(fd):
         raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
 
 
-def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
-    """Read narrowly typed fresh state through verified directory descriptors."""
+def _read_protected_bytes(base_fd, parts, uid, check_acl, *, limit):
+    """Read one bounded snapshot through verified directory descriptors."""
     import stat
 
     def check(fd, kind):
@@ -285,11 +285,11 @@ def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
         fd = os.open(parts[-1], flags, dir_fd=directory)
         try:
             before = check(fd, stat.S_ISREG)
-            if before.st_nlink != 1 or not 1 <= before.st_size <= 1024:
+            if before.st_nlink != 1 or not 1 <= before.st_size <= limit:
                 raise PermissionError('C11_HOST_POLICY_STORAGE_UNTRUSTED')
             raw = bytearray()
-            while len(raw) <= 1024:
-                packet = os.read(fd, 1025 - len(raw))
+            while len(raw) <= limit:
+                packet = os.read(fd, limit + 1 - len(raw))
                 if not packet:
                     break
                 raw.extend(packet)
@@ -302,6 +302,11 @@ def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
             os.close(fd)
     finally:
         os.close(directory)
+    return bytes(raw)
+
+
+def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
+    raw = _read_protected_bytes(base_fd, parts, uid, check_acl, limit=1024)
     try:
         doc = json.loads(raw)
         if (type(doc) is not dict or frame(doc) != raw
@@ -314,6 +319,44 @@ def _read_protected_policy(base_fd, parts, uid, check_acl=lambda _: None):
     except (ValueError, TypeError, UnicodeError) as exc:
         raise ValueError('C11_HOST_POLICY_STORAGE_INVALID') from exc
     return doc
+
+
+def _read_protected_staged_release(base_fd, parts, uid, check_acl=lambda _: None):
+    """Load a proposed release, not a key, signer, authorization, or launch command."""
+    raw = _read_protected_bytes(base_fd, parts, uid, check_acl, limit=18_000)
+    try:
+        d = json.loads(raw)
+        if (type(d) is not dict or frame(d) != raw
+                or set(d) != {'schema', 'ticket', 'signature', 'expected'}
+                or d['schema'] != 'C11_MAC_STAGED_RELEASE_V1'
+                or type(d['expected']) is not dict or not d['expected']):
+            raise ValueError
+        ticket, sig = d['ticket'], d['signature']
+        if (type(ticket) is not str or type(sig) is not str
+                or not 2 <= len(ticket) <= 16_384 or not 16 <= len(sig) <= 144
+                or not re.fullmatch(r'(?:[0-9a-f]{2})+', ticket)
+                or not re.fullmatch(r'(?:[0-9a-f]{2})+', sig)):
+            raise ValueError
+        return bytes.fromhex(ticket), bytes.fromhex(sig), d['expected']
+    except (TypeError, ValueError, UnicodeError, RecursionError) as e:
+        raise ValueError('C11_HOST_POLICY_STAGED_RELEASE_INVALID') from e
+
+
+def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, verify_ticket, sign_policy):
+    """Start only the authorization socket handler using independently supplied enrollment."""
+    import sys
+    if sys.platform != 'darwin' or os.geteuid() != 0:
+        raise PermissionError('C11_HOST_POLICY_SYSTEM_SERVICE_REQUIRED')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        receipt, signature, expected = _read_protected_staged_release(
+            fd, ('private', 'var', 'db', 'paper-release', 'staged.json'),
+            0, _assert_darwin_no_extended_acl)
+    finally:
+        os.close(fd)
+    serve_enrolled_mac_paper_release_once(receipt, signature, expected=expected,
+        release_key=release_key, allowed_uid=allowed_uid,
+        verify_ticket=verify_ticket, sign_policy=sign_policy)
 
 
 def read_mac_admin_paper_policy():

@@ -265,6 +265,34 @@ class TestMacStandingProvider(unittest.TestCase):
             respond('b'*64, digest)
         self.assertEqual(len(signed), 1)
 
+    def test_staged_release_reads_protected_ticket_without_accepting_trust_pin(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from launcher_policy_relay import _read_protected_staged_release, frame
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                f = root / 'release.json'
+                packet = dict(schema='C11_MAC_STAGED_RELEASE_V1', ticket=b'fixture'.hex(),
+                              signature=(b'1' * 64).hex(), expected={'policy_revision': 3})
+                f.write_bytes(frame(packet))
+                f.chmod(0o644)
+                def read():
+                    return _read_protected_staged_release(fd, ('release.json',), os.getuid())
+                self.assertEqual(read(), (b'fixture', b'1'*64, {'policy_revision':3}))
+                f.write_bytes(frame(dict(packet, release_key='a'*64)))
+                with self.assertRaisesRegex(ValueError, 'STAGED_RELEASE_INVALID'):
+                    read()
+                f.write_bytes(frame(packet))
+                f.chmod(0o666)
+                with self.assertRaisesRegex(PermissionError, 'STORAGE_UNTRUSTED'):
+                    read()
+            finally:
+                os.close(fd)
+
     def test_standing_policy_source_rejects_mutable_or_substituted_files(self):
         from launcher_policy_relay import _read_protected_policy, frame
         import os
