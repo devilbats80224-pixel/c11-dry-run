@@ -11,6 +11,7 @@ on:
       - hosted_worker/test_c11_ci_decision_inventory.py
       - hosted_worker/c11_doc_fast_proof.py
       - hosted_worker/test_c11_doc_fast_proof.py
+      - hosted_worker/run-c11-doc-fast-shadow.sh
 permissions:
   contents: read
 jobs:
@@ -40,3 +41,20 @@ jobs:
         run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_ci_decision_inventory.py' -v
       - name: Refuse wrong protected baseline or different tested tree
         run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_doc_fast_proof.py' -v
+  live-doc-proof:
+    if: github.event_name == 'push' && github.repository == 'devilbats80224-pixel/c11-dry-run'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the actual protected-main receipt with this CI runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh hosted_worker/run-c11-doc-fast-shadow.sh
