@@ -342,11 +342,9 @@ def _read_protected_staged_release(base_fd, parts, uid, check_acl=lambda _: None
         raise ValueError('C11_HOST_POLICY_STAGED_RELEASE_INVALID') from e
 
 
-def _make_native_ticket_verifier(executable):
-    """Bind the shared receipt rules to the installed CryptoKit adapter."""
+def _make_native_signature_checker(executable):
+    """Return the installed CryptoKit raw signature checker."""
     import subprocess
-    from standing_release_receipt import verify_with_signature
-
     def valid(pin, signature, message):
         if type(signature) is not bytes or not 8 <= len(signature) <= 72:
             return False
@@ -360,9 +358,17 @@ def _make_native_ticket_verifier(executable):
         return (result.returncode == 0
                 and result.stdout == b'C11_MAC_SIGNATURE_VALID_NOT_AUTHORIZATION\n')
 
+    return valid
+
+
+def _make_native_ticket_verifier(executable):
+    """Bind the shared receipt rules to the installed CryptoKit adapter."""
+    from standing_release_receipt import verify_with_signature
+    check = _make_native_signature_checker(executable)
+
     def verify(data, signature, pin, expected, now_ms):
         return verify_with_signature(data, signature, pin, expected, now_ms,
-                                     verify_signature=valid)
+                                     verify_signature=check)
 
     return verify
 
