@@ -50,7 +50,21 @@ class MacAdminRegistrationTests(unittest.TestCase):
             observed.append(receipt)
             return receipt['scope_sha256']==sha256(frame(owner)).hexdigest()
         result=prepare_enrollment_packet(**args, verify_approval=verify)
-        self.assertSetEqual(set(result), {'admin-review.json','standing.json','enrollment.json'})
+        self.assertSetEqual(set(result), {'admin-review.json', 'standing.json', 'enrollment.json',
+                                         'standing_public_trust.json'})
+        from pin_postmerge_parent import bind_standing_stage
+        public = result['standing_public_trust.json']
+        public_digest = observed[0]['worker_public_trust_sha256']
+        self.assertEqual(sha256(public).hexdigest(), public_digest)
+        self.assertEqual(public, frame(dict(schema='C11_STANDING_ENTRY_TRUST_V1',
+             ledger_digest=owner['ledger_digest'], scope_digest=owner['scope_digest'],
+             release_public_key=args['release_pin'], policy_public_key=args['policy_pin']))[:-1])
+        stock_stage = f"AUTH_SHA=None\nRUNTIME_SHA={'b'*64!r}\nCATALOG_SHA={'c'*64!r}\n"
+        self.assertIn(f"STANDING_TRUST_SHA={public_digest!r}", bind_standing_stage(
+            stock_stage, public, enrolled_digest=public_digest))
+        swapped = public.replace(owner['ledger_digest'].encode(), b'f'*64)
+        with self.assertRaisesRegex(ValueError, 'C11_STANDING_STAGE_UNVERIFIED'):
+            bind_standing_stage(stock_stage, swapped, enrolled_digest=public_digest)
         self.assertEqual(result['standing.json'],frame(owner))
         self.assertNotIn(b'native signer',result['enrollment.json'])
         self.assertEqual(observed[0]['operation'],'register_fixed_paper_service')

@@ -67,15 +67,23 @@ def prepare_enrollment_packet(*, package_files, review_scope, client_uid,
                             verifier_sha256=sha256(verifier).hexdigest()))
     parse_enrollment(enrollment)
     manifest, standing = frame(review), frame(policy)
+    # The protected enrollment and the Worker build consume different canonical
+    # records, but must not collect (or allow independently retyping) different keys.
+    # Export only public trust, not a release receipt, signature, or private key.
+    worker_trust = frame(dict(schema='C11_STANDING_ENTRY_TRUST_V1', release_public_key=release_pin,
+                              policy_public_key=policy_pin, scope_digest=policy['scope_digest'],
+                              ledger_digest=policy['ledger_digest']))[:-1]  # Worker canonical JSON has no line terminator.
     request = dict(operation='register_fixed_paper_service', purpose='paper_simulation_only',
                    scope_sha256=sha256(standing).hexdigest(),
                    fixed_service_review_sha256=sha256(manifest).hexdigest(),
-                   enrollment_sha256=sha256(enrollment).hexdigest())
+                   enrollment_sha256=sha256(enrollment).hexdigest(),
+                   worker_public_trust_sha256=sha256(worker_trust).hexdigest())
     if verify_approval(request) is not True:
         raise PermissionError(_DENIED)
     # No candidate SHA, implementation revision, or time-limited release
     # receipt in the lasting scope. No raw signing key in any output.
-    return {'admin-review.json':manifest, 'standing.json':standing, 'enrollment.json':enrollment}
+    return {'admin-review.json':manifest, 'standing.json':standing, 'enrollment.json':enrollment,
+            'standing_public_trust.json':worker_trust}
 
 
 def _matches_fixed_job(spec):
