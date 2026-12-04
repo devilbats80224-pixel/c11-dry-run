@@ -18,8 +18,27 @@ from launcher_policy_relay import (
 LABEL = 'org.pokadot.paper-release'
 APP = '/Library/Application Support/Pokadot/PaperRelease.app'
 PROGRAM = APP + '/Contents/MacOS/paper-release-policy'
+PAYLOAD = APP + '/Contents/Resources/paper-policy.pyz'
 PLIST = '/Library/LaunchDaemons/' + LABEL + '.plist'
 _DENIED = 'C11_MAC_ADMIN_TRUST_NOT_READY'
+
+
+def prepare_idle_admin_review(package_files, *, verify_approval):
+    """Build only the fixed daemon review, without a key, account, or release receipt."""
+    paths = {'program_sha256':PROGRAM, 'plist_sha256':PLIST, 'payload_sha256':PAYLOAD}
+    if (type(package_files) is not dict or package_files.keys() != set(paths.values())
+            or any(type(x) is not bytes or not 0 < len(x) <= 4*1024*1024
+                   for x in package_files.values())):
+        raise PermissionError(_DENIED)
+    review = dict(schema='C11_MAC_ADMIN_INSTALLED_REVIEW_V1')
+    review.update({name:sha256(package_files[path]).hexdigest() for name,path in paths.items()})
+    manifest = frame(review)
+    request = dict(operation='install_fixed_paper_service_idle',
+                   fixed_service_review_sha256=sha256(manifest).hexdigest(),
+                   authorizes_dry_run=False)
+    if verify_approval(request) is not True:
+        raise PermissionError(_DENIED)
+    return manifest
 
 
 def prepare_enrollment_packet(*, package_files, review_scope, client_uid,
@@ -113,7 +132,7 @@ def qualify_installed():
             return False
         for label, path, limit in (
                 ('program', PROGRAM, 4*1024*1024), ('plist', PLIST, 8192),
-                ('payload', APP + '/Contents/Resources/paper-policy.pyz', 262144)):
+                ('payload', PAYLOAD, 262144)):
             body = read(tuple(path[1:].split('/')), limit)
             if sha256(body).hexdigest() != pins[label + '_sha256']:
                 return False

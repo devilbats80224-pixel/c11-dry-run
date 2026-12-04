@@ -1,7 +1,7 @@
 """Exercise the explicit system registration contract only with isolated capabilities."""
 import unittest
 from launcher_policy_relay import expected_mac_policy_service_spec
-from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, prepare_enrollment_packet, qualify_dormant_registration, qualify_registration, register_checked
+from mac_admin_registration import PLIST, PROGRAM, is_exact_registered_job, prepare_enrollment_packet, prepare_idle_admin_review, qualify_dormant_registration, qualify_registration, register_checked
 
 
 class MacAdminRegistrationTests(unittest.TestCase):
@@ -58,6 +58,25 @@ class MacAdminRegistrationTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             prepare_enrollment_packet(**dict(args,review_scope=dict(owner,state='revoked')),
                                       verify_approval=lambda _:True)
+
+    def test_idle_install_review_does_not_need_a_key_or_release(self):
+        from hashlib import sha256
+        from launcher_policy_relay import frame
+        from mac_admin_registration import PAYLOAD
+        files={PROGRAM:b'program', PLIST:b'fixed plist', PAYLOAD:b'payload'}
+        reviewed = []
+        def independent_review(record):
+            reviewed.append(record)
+            return True
+        record=prepare_idle_admin_review(files,verify_approval=independent_review)
+        self.assertEqual(record, frame(dict(schema='C11_MAC_ADMIN_INSTALLED_REVIEW_V1',
+             program_sha256=sha256(files[PROGRAM]).hexdigest(),
+             plist_sha256=sha256(files[PLIST]).hexdigest(),
+             payload_sha256=sha256(files[PAYLOAD]).hexdigest())))
+        self.assertEqual(reviewed[0]['operation'],'install_fixed_paper_service_idle')
+        self.assertEqual(reviewed[0]['authorizes_dry_run'],False)
+        with self.assertRaisesRegex(PermissionError,'TRUST_NOT_READY'):
+            prepare_idle_admin_review(files,verify_approval=lambda _:False)
 
     def test_operator_can_register_reviewed_dormant_service_without_release(self):
         spec = expected_mac_policy_service_spec()
