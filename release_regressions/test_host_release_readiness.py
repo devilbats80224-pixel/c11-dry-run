@@ -17,6 +17,67 @@ JOBS=[{'name':x,'status':'completed','conclusion':'success'} for x in NAMES]
 RUN={'headSha':HEAD,'event':'pull_request','status':'completed','conclusion':'success','jobs':JOBS}
 
 class TestHostProof(unittest.TestCase):
+    def test_keyless_provenance_never_substitutes_for_paper_approval(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import subprocess
+        from host_release_readiness import verify_github_provenance
+
+        with TemporaryDirectory() as tmp:
+            artifact=Path(tmp).resolve()/'sealed.zip'
+            artifact.write_bytes(b'already fetched exact GitHub artifact')
+            checked=dict(state='CHECKS_VERIFIED_NOT_AUTHORIZED', merged=MAIN,
+                         github_artifact_digest='sha256:'+sha256(artifact.read_bytes()).hexdigest())
+            tool='/opt/homebrew/bin/gh'
+            signer='7'*40
+            with patch('host_release_readiness.command', return_value='verified') as run:
+                self.assertEqual(verify_github_provenance(checked,artifact,signer,gh_cli=tool),
+                                'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED')
+                args=run.call_args.args
+                self.assertEqual(args[0],tool)
+                for flag,arg in (('--source-digest',MAIN),('--source-ref','refs/heads/main'),
+                                 ('--signer-digest',signer)):
+                    self.assertEqual(args[args.index(flag)+1],arg)
+                self.assertIn('--deny-self-hosted-runners',args)
+            with patch('host_release_readiness.command', side_effect=subprocess.CalledProcessError(1,'gh')):
+                with self.assertRaisesRegex(ReadinessError,'ATTESTATION_NOT_VERIFIED'):
+                    verify_github_provenance(checked,artifact,signer,gh_cli=tool)
+            with patch('host_release_readiness.command') as run:
+                with self.assertRaises(ReadinessError):
+                    verify_github_provenance(checked,artifact,'main',gh_cli=tool)
+                with self.assertRaises(ReadinessError):
+                    verify_github_provenance(dict(checked,state='success'),artifact,signer,gh_cli=tool)
+                with self.assertRaises(ReadinessError):
+                    verify_github_provenance(checked,artifact,signer,gh_cli='gh')
+                run.assert_not_called()
+            with patch('host_release_readiness.command', side_effect=lambda *_: artifact.write_bytes(b'swap')):
+                with self.assertRaisesRegex(ReadinessError,'ATTESTATION_ARTIFACT_CHANGED'):
+                    verify_github_provenance(checked,artifact,signer,gh_cli=tool)
+
+    def test_keyless_publisher_will_not_attest_pr_or_stale_artifact(self):
+        from host_release_readiness import provenance_subject, PROVENANCE_CHECKS
+        current=dict(merged=MAIN,pr=196,run=2)
+        jobs=[dict(name=name,status='completed',conclusion='success') for name in PROVENANCE_CHECKS]
+        run=dict(RUN,jobs=jobs)
+        entry=dict(id=5,name='c11-arm64-replay-image',digest='sha256:'+'7'*64,
+                   size_in_bytes=404,expired=False,workflow_run={'id':2})
+        args=(MAIN,current,PR,run)
+        def check(*candidate, list_=None):
+            return provenance_subject(*(candidate or args),
+                list_ if list_ is not None else dict(total_count=1,artifacts=[entry]))
+        self.assertEqual(check(),entry)
+        for case in (
+            ('a'*40,current,PR,run),
+            (MAIN,current,dict(PR,state='OPEN'),run),
+            (MAIN,current,PR,dict(run,headSha='f'*40)),
+            (MAIN,current,PR,dict(run,jobs=jobs[:-1])),
+        ):
+            with self.assertRaises(ReadinessError):check(*case)
+        for artifact in (dict(entry,expired=True),dict(entry,workflow_run={'id':3}),
+                         dict(entry,digest='latest'),dict(entry,size_in_bytes=2**31)):
+            with self.assertRaises(ReadinessError):check(list_=dict(total_count=1,artifacts=[artifact]))
+
     def test_checked_pr_and_same_packaged_tree(self):
         self.assertEqual(verify(PR,RUN,NAMES,HEAD,MAIN,TEST_MERGE,TEST_MERGE,TREE,TREE),
                          {

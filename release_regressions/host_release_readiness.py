@@ -12,6 +12,11 @@ import zipfile
 REPO='devilbats80224-pixel/c11-dry-run'
 SHA=re.compile(r'[a-f0-9]{40}')
 SHA256=re.compile(r'sha256:[a-f0-9]{64}')
+PROVENANCE_TYPE='https://github.com/'+REPO+'/release-artifact/v1'
+PROVENANCE_CHECKS=('macOS native release signature verifier',
+                   'Portable checks (no full Worker replay)',
+                   'ARM64 full C11 Worker replay')
+
 
 
 class ReadinessError(ValueError):
@@ -179,6 +184,51 @@ def select_release(merged, prs, runs):
     return pr['number'],latest['id']
 
 
+def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli):
+    """Extra exact-byte provenance through GitHub; not paper execution authority.
+
+    The stable signer workflow revision and GH tool path must belong to the
+    independent host installation. Do not get either from the candidate.
+    This verifies no claims about a ledger, CI success, or user consent.
+    """
+    import os
+    import stat
+
+    expected_workflow = REPO+'/.github/workflows/c11-release-provenance.yml'
+    require(type(checked) is dict and checked.get('state')=='CHECKS_VERIFIED_NOT_AUTHORIZED',
+            'C11_HOST_CI_EVIDENCE_REQUIRED')
+    merged=checked.get('merged')
+    digest=checked.get('github_artifact_digest')
+    require(all(type(k) is str and SHA.fullmatch(k) for k in (merged,signer_revision))
+            and type(digest) is str and SHA256.fullmatch(digest),
+            'C11_HOST_ATTESTATION_PINS_REQUIRED')
+    require(type(gh_cli) is str and Path(gh_cli).is_absolute() and str(Path(gh_cli))==gh_cli,
+            'C11_HOST_ATTESTATION_GH_PATH_REQUIRED')
+    require(artifact.is_absolute() and artifact==artifact.resolve(strict=True),
+            'C11_HOST_ATTESTATION_ARTIFACT_PATH')
+    def fingerprint():
+        def sig(s):
+            return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
+        with os.fdopen(os.open(artifact,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            b=os.fstat(f.fileno())
+            require(stat.S_ISREG(b.st_mode) and b.st_nlink==1,
+                    'C11_HOST_ATTESTATION_ARTIFACT_PATH')
+            require('sha256:'+file_digest(f,'sha256').hexdigest()==digest
+                    and sig(b)==sig(os.fstat(f.fileno())),
+                    'C11_HOST_ATTESTATION_ARTIFACT_CHANGED')
+        return sig(b)
+    identity=fingerprint()
+    try:
+        command(gh_cli,'attestation','verify',str(artifact),'--repo',REPO,
+                '--signer-workflow',expected_workflow,'--signer-digest',signer_revision,
+                '--source-ref','refs/heads/main','--source-digest',merged,
+                '--deny-self-hosted-runners','--predicate-type',PROVENANCE_TYPE)
+    except (OSError,subprocess.SubprocessError) as exc:
+        raise ReadinessError('C11_HOST_ATTESTATION_NOT_VERIFIED') from exc
+    require(fingerprint()==identity,'C11_HOST_ATTESTATION_ARTIFACT_CHANGED')
+    return 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED'
+
+
 def discover_release():
     branch=f'repos/{REPO}/branches/main'
     info=gh('api',branch)
@@ -191,6 +241,67 @@ def discover_release():
     pr,run=select_release(merged,prs,runs)
     require(gh('api',branch)['commit']['sha']==merged,'C11_HOST_MAIN_CHANGED_RETRY_DISCOVERY')
     return dict(pr=pr,run=run,merged=merged)
+
+
+def provenance_subject(event_commit, selection, pr, run, collection):
+    """Select immutable, successfully replayed bytes for a main-only attestation."""
+    require(type(event_commit) is str and SHA.fullmatch(event_commit)
+            and selection.get('merged')==event_commit
+            and pr.get('baseRefName')=='main' and pr.get('state')=='MERGED'
+            and pr.get('mergeCommit')=={'oid':event_commit},
+            'C11_PROVENANCE_NOT_CURRENT_MERGED_MAIN')
+    require(type(pr.get('headRefOid')) is str and SHA.fullmatch(pr['headRefOid'])
+            and run.get('headSha')==pr['headRefOid'] and run.get('event')=='pull_request'
+            and run.get('status')=='completed' and run.get('conclusion')=='success',
+            'C11_PROVENANCE_NOT_EXACT_GREEN')
+    for name in PROVENANCE_CHECKS:
+        matches=[j for j in run['jobs'] if j.get('name')==name]
+        require(len(matches)==1 and matches[0].get('status')=='completed'
+                and matches[0].get('conclusion')=='success',
+                'C11_PROVENANCE_MISSING_REQUIRED_CHECK')
+    entries=collection['artifacts']
+    require(len(entries)==collection['total_count']<=100, 'C11_PROVENANCE_ARTIFACT_LIST_INCOMPLETE')
+    matches=[a for a in entries if a.get('name')=='c11-arm64-replay-image']
+    require(len(matches)==1,'C11_PROVENANCE_ARTIFACT_AMBIGUOUS')
+    a=matches[0]
+    require(a.get('expired') is False and type(a.get('id')) is int and a['id']>0
+            and type(a.get('size_in_bytes')) is int and 1<=a['size_in_bytes']<=1_073_741_824
+            and type(a.get('digest')) is str and SHA256.fullmatch(a['digest'])
+            and a.get('workflow_run',{}).get('id')==selection['run'],
+            'C11_PROVENANCE_ARTIFACT_REJECTED')
+    return a
+
+
+def publishable_provenance(event_commit, output):
+    """Download trusted GitHub release bytes into a new output, never execute them."""
+    current=discover_release()
+    require(event_commit==current['merged'],'C11_PROVENANCE_NOT_CURRENT_MERGED_MAIN')
+    pr=gh('pr','view',str(current['pr']),'-R',REPO,'--json','state,baseRefName,headRefOid,mergeCommit')
+    run=gh('run','view',str(current['run']),'-R',REPO,'--json','event,headSha,status,conclusion,jobs')
+    collection=gh('api',f'repos/{REPO}/actions/runs/{current["run"]}/artifacts?per_page=100')
+    a=provenance_subject(event_commit,current,pr,run,collection)
+    with output.open('xb') as f:
+        subprocess.run(['gh','api',f'repos/{REPO}/actions/artifacts/{a["id"]}/zip'],
+                       stdout=f,stderr=subprocess.DEVNULL,timeout=150,check=True)
+    with output.open('rb') as f:
+        require('sha256:'+file_digest(f,'sha256').hexdigest()==a['digest'],
+                'C11_PROVENANCE_ARCHIVE_BYTES_MISMATCH')
+        f.seek(0)
+        with zipfile.ZipFile(f) as z:
+            require(z.namelist().count('source.sha')==1 and z.getinfo('source.sha').file_size==41,
+                    'C11_PROVENANCE_SOURCE_MISSING')
+            source=z.read('source.sha').decode('ascii').rstrip('\n')
+            require(type(source) is str and SHA.fullmatch(source),'C11_PROVENANCE_SOURCE_MISSING')
+            image=package_manifest_id(z,package_image_id(z))
+    run_git=gh('api',f'repos/{REPO}/git/commits/{source}')
+    live_git=gh('api',f'repos/{REPO}/git/commits/{event_commit}')
+    parents=run_git['parents']
+    require(run_git.get('sha')==source and live_git.get('sha')==event_commit
+            and len(parents)==2 and parents[1].get('sha')==pr['headRefOid']
+            and run_git['tree']['sha']==live_git['tree']['sha'],
+            'C11_PROVENANCE_WRONG_TESTED_TREE')
+    require(discover_release()==current,'C11_PROVENANCE_RELEASE_CHANGED')
+    return dict(artifact=a['digest'],image=image,run=current['run'])
 
 
 def inspect(pr_number, run_id, downloaded, repo, local_image=None):
@@ -242,6 +353,7 @@ if __name__=='__main__':
     p.add_argument('repository',nargs='?')
     p.add_argument('--discover-only',action='store_true',help='Find exact protected-main PR and CI without fetching an image')
     p.add_argument('--local-image', help='Compare an already-loaded image by immutable ID, read-only')
+    p.add_argument('--attestation-signer-revision', help='Verify the same archive against a separately enrolled workflow revision')
     a=p.parse_args()
     try:
         if a.discover_only:
@@ -251,6 +363,10 @@ if __name__=='__main__':
         else:
             if any(v is None for v in (a.pr,a.run,a.artifact,a.repository)) or a.pr<=0 or a.run<=0:
                 p.error('positive PR, run, artifact and repository required')
-            print(json.dumps(inspect(a.pr,a.run,a.artifact,a.repository,a.local_image),sort_keys=True))
+            checked=inspect(a.pr,a.run,a.artifact,a.repository,a.local_image)
+            if a.attestation_signer_revision is not None:
+                checked['attestation']=verify_github_provenance(checked,a.artifact,
+                    a.attestation_signer_revision,gh_cli='/opt/homebrew/bin/gh')
+            print(json.dumps(checked,sort_keys=True))
     except (OSError,subprocess.SubprocessError,ValueError,KeyError,AttributeError,TypeError,tarfile.TarError,zipfile.BadZipFile) as e:
         raise SystemExit(str(e) if isinstance(e,ReadinessError) else 'C11_HOST_EVIDENCE_UNAVAILABLE') from None
