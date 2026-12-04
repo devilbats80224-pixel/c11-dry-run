@@ -682,7 +682,8 @@ def darwin_verify_helper_code_identity(path, *, expected_identifier, expected_te
     return True
 
 
-def _preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier_sha256, verify_bundle):
+def _preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier_sha256,
+                                 expected_signer_sha256, expected_payload_sha256, verify_bundle):
     """Read and attest a staged application without enrolling it."""
     import stat
 
@@ -720,11 +721,15 @@ def _preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier
             read(('Contents', 'Library', 'LaunchDaemons', 'org.pokadot.paper-release.plist'), 4096),
             read(('Contents', 'MacOS', 'paper-release-policy'), 32 * 1024 * 1024, True),
             read(('Contents', 'MacOS', 'verify-pinned-signature'), 4 * 1024 * 1024, True),
+            read(('Contents', 'MacOS', 'sign-current-policy'), 4 * 1024 * 1024, True),
+            read(('Contents', 'Resources', 'paper-policy.pyz'), 262144),
         )
 
     from hashlib import sha256
     before = snapshot()
-    if sha256(before[2][0]).hexdigest() != expected_verifier_sha256:
+    pins = (expected_verifier_sha256, expected_signer_sha256, expected_payload_sha256)
+    if any(type(pin) is not str or not _HASH.fullmatch(pin)
+           or sha256(part[0]).hexdigest() != pin for part, pin in zip(before[2:], pins, strict=True)):
         raise PermissionError(denied)
     verified = verify_bundle(app_path)
     if before != snapshot():
@@ -734,10 +739,12 @@ def _preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier
 
 
 def preflight_mac_helper_bundle(app_path, *, expected_sha256, expected_verifier_sha256,
+                                expected_signer_sha256, expected_payload_sha256,
                                 expected_identifier, expected_team):
     """Check actual staged bundle bytes and pinned publisher; never install or activate."""
     return _preflight_mac_helper_bundle(app_path, expected_sha256=expected_sha256,
         expected_verifier_sha256=expected_verifier_sha256,
+        expected_signer_sha256=expected_signer_sha256, expected_payload_sha256=expected_payload_sha256,
         verify_bundle=lambda path: darwin_verify_helper_code_identity(path,
             expected_identifier=expected_identifier, expected_team=expected_team))
 

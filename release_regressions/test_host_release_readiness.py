@@ -487,11 +487,37 @@ class TestMacStandingProvider(unittest.TestCase):
             verifier = helper.with_name('verify-pinned-signature')
             verifier.write_bytes(b'fixture native verifier')
             verifier.chmod(0o755)
+            payload = app / 'Contents/Resources/paper-policy.pyz'
+            payload.parent.mkdir()
+            payload.write_bytes(b'pinned logic')
             def check(identity):
                 return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,
                     expected_verifier_sha256=sha256(verifier.read_bytes()).hexdigest(),
+                    expected_signer_sha256=sha256(b'pinned native signer').hexdigest(),
+                    expected_payload_sha256=sha256(b'pinned logic').hexdigest(),
                     verify_bundle=identity)
+            signer = helper.with_name('sign-current-policy')
+            signer.write_bytes(b'wrong signer')
+            signer.chmod(0o755)
+            with self.assertRaises(PermissionError):
+                check(lambda _: True)
+            signer.write_bytes(b'pinned native signer')
             self.assertEqual(check(lambda path: path == str(app)), 'PACKAGE_VERIFIED_NOT_ENROLLED')
+            def exchange_payload(_):
+                payload.write_bytes(b'changed runtime logic')
+                return True
+            with self.assertRaises(PermissionError):
+                check(exchange_payload)
+            with self.assertRaises(PermissionError):
+                check(lambda _: True)
+            payload.write_bytes(b'pinned logic')
+            signer.unlink()
+            signer.symlink_to('/bin/sh')
+            with self.assertRaises((OSError, PermissionError)):
+                check(lambda _: True)
+            signer.unlink()
+            signer.write_bytes(b'pinned native signer')
+            signer.chmod(0o755)
             def mutate(_):
                 helper.write_bytes(b'other executable')
                 return True
@@ -521,9 +547,18 @@ class TestMacStandingProvider(unittest.TestCase):
             digest = sha256(helper.read_bytes()).hexdigest()
             verifier_digest = sha256(b'fixture native verifier').hexdigest()
 
+            signer = helper.with_name('sign-current-policy')
+            signer.write_bytes(b'signer')
+            signer.chmod(0o755)
+            payload = app / 'Contents/Resources/paper-policy.pyz'
+            payload.parent.mkdir()
+            payload.write_bytes(b'logic')
+
             def check(identity=lambda _: True):
                 return _preflight_mac_helper_bundle(str(app), expected_sha256=digest,
-                    expected_verifier_sha256=verifier_digest, verify_bundle=identity)
+                    expected_verifier_sha256=verifier_digest,
+                    expected_signer_sha256=sha256(b'signer').hexdigest(),
+                    expected_payload_sha256=sha256(b'logic').hexdigest(), verify_bundle=identity)
 
             with self.assertRaises((OSError, PermissionError)):
                 check()
