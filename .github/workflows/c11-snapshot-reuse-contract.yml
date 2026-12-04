@@ -9,6 +9,8 @@ on:
       - hosted_worker/test_c11_verified_snapshot_reuse.py
       - hosted_worker/c11_ci_decision_inventory.py
       - hosted_worker/test_c11_ci_decision_inventory.py
+      - hosted_worker/c11_doc_fast_proof.py
+      - hosted_worker/test_c11_doc_fast_proof.py
 permissions:
   contents: read
 jobs:
@@ -36,3 +38,5 @@ jobs:
           cat "$log"
       - name: Classify all CI scopes before considering proof reuse
         run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_ci_decision_inventory.py' -v
+      - name: Refuse wrong protected baseline or different tested tree
+        run: python3 -B -m unittest discover -s hosted_worker -p 'test_c11_doc_fast_proof.py' -v
