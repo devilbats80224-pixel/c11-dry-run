@@ -7,6 +7,16 @@ app="$tmp/PaperRelease.app"
 /usr/bin/python3 -I -B "$here/stage-policy-bundle.py" "$app"
 test -x "$app/Contents/MacOS/paper-release-policy"
 test -x "$app/Contents/MacOS/verify-pinned-signature"
+signer="$app/Contents/MacOS/sign-current-policy"
+if ! test -x "$signer"; then
+    echo 'C11_MAC_PACKAGED_SIGNER_MISSING: expected executable in candidate bundle; actual not found' >&2
+    exit 1
+fi
+"$signer" --self-test
+if printf '%s' '{}' | "$signer"; then
+    echo 'C11_MAC_PACKAGED_SIGNER_UNEXPECTED_AUTHORIZATION' >&2
+    exit 1
+fi
 test -f "$app/Contents/Resources/paper-policy.pyz"
 # Syntax and actual entry verified without accepting any enrollment or ticket.
 "$app/Contents/MacOS/paper-release-policy" --inspect | grep -qx 'C11_MAC_POLICY_BOOTSTRAP_PACKAGED_NOT_ENROLLED'

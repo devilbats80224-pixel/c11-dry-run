@@ -56,6 +56,7 @@ else:
         pins.write_text('let embeddedPayloadDigest = "'+sha256(archive.read_bytes()).hexdigest()+'"\n')
         for source, output, more in (
             ('verify-pinned-signature.swift', 'verify-pinned-signature', []),
+            ('sign-current-policy.swift', 'sign-current-policy', []),
             ('paper-release-policy.swift', 'paper-release-policy', [str(pins)]),
         ):
             subprocess.run(['/usr/bin/swiftc', str(here/source), *more, '-o', str(mac/output)], check=True)

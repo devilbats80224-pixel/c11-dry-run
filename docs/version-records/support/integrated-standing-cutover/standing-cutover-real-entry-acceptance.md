@@ -64,3 +64,5 @@ Apple 的官方說明：[SMAppService.register()](https://developer.apple.com/do
 ### macOS 常設政策簽章端（基於 86b6cda）
 
 新增實際呼叫 macOS Security.framework 的 P-256 政策簽章執行檔；只接受短效、結構與時間正確的純模擬政策證明，查找已獨立登錄的專用系統金鑰，公鑰須與安裝時釘選的值相同。它不建立或匯出私鑰、不改系統設定、不重新取得使用者同意，也不簽發新版發布證明。缺正式設定、找不到專用金鑰或公鑰不符時拒絕。使用無持久化的原生測試金鑰校驗簽章與錯誤公鑰拒絕；正式端未安裝，系統金鑰查找及正式發布簽發尚未實地驗成。
+
+The unsigned Mac staging bundle now includes the current-policy signer itself. The packaged-candidate regression first failed with `C11_MAC_PACKAGED_SIGNER_MISSING`; it then executes the actual bundled binary's ephemeral self-test and confirms an unenrolled invocation cannot sign. This does not provision a system key, enroll an app, issue a production release, or start Docker.
