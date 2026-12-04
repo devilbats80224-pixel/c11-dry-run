@@ -79,5 +79,18 @@ class Review(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'INDEPENDENT_ISSUANCE_POLICY_REQUIRED'):
             make(new,'3'*64)
 
+    def test_policy_is_reopened_and_revocation_is_not_cached(self):
+        from independent_release_review import current_policy_authorizer
+        scopes=[POLICY.copy(),dict(POLICY,state='revoked')]
+        pin='04'+'a'*128
+        verifier='04'+'b'*128
+        authorize=current_policy_authorizer(
+            read_policy=lambda: scopes.pop(0),read_enrollment=lambda:dict(release_pin=pin,policy_pin=verifier))
+        receipt=self.make()['bindings']
+        ask=dict(release_pin=pin,policy_pin=verifier,operation='paper_only_cutover',review_digest='f'*64,
+                 **{k:receipt[k] for k in ('scope_digest','ledger_digest','policy_revision','policy_digest')})
+        self.assertTrue(authorize(ask))
+        self.assertFalse(authorize(ask))
+
 if __name__=='__main__':
     unittest.main()

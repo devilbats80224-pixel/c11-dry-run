@@ -79,3 +79,49 @@ def protected_issue_packet(review, *, release_pin, policy_pin, base_ms, checked_
     packet=dict(schema='C11_PROTECTED_INDEPENDENT_ISSUANCE_V1',release_pin=release_pin,
                 expected=b,ticket_hex=ticket.hex())
     return json.dumps(packet,sort_keys=True,separators=(',',':')).encode('ascii')
+
+
+def current_policy_authorizer(*, read_policy, read_enrollment):
+    """Look up current protected policy every time, including immediately before signing."""
+    def authorize(ask):
+        try:
+            keys = {'operation','review_digest','release_pin','policy_pin','policy_digest',
+                    'scope_digest','ledger_digest','policy_revision'}
+            if (type(ask) is not dict or set(ask)!=keys or ask['operation']!='paper_only_cutover'
+                    or type(ask['review_digest']) is not str or not re.fullmatch(r'[a-f0-9]{64}',ask['review_digest'])):
+                return False
+            policy, enrolled = read_policy(), read_enrollment()
+            if (type(policy) is not dict or set(policy)!={'schema','state','policy_revision','ledger_digest','scope_digest'}
+                    or policy['schema']!='PAPER_LAUNCH_POLICY_V1' or policy['state']!='active'
+                    or type(enrolled) is not dict or enrolled.get('release_pin')==enrolled.get('policy_pin')):
+                return False
+            raw = json.dumps(policy,sort_keys=True,separators=(',',':')).encode('ascii')+b'\n'
+            return (all(enrolled.get(k)==ask[k] for k in ('release_pin','policy_pin'))
+                    and all(policy[k]==ask[k] for k in ('scope_digest','ledger_digest','policy_revision'))
+                    and sha256(raw).hexdigest()==ask['policy_digest'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    return authorize
+
+
+def installed_policy_authorizer():
+    """Use only the actual protected :: standing.json and enrollment.json."""
+    import os
+    import sys
+
+    from launcher_policy_relay import _assert_darwin_no_extended_acl, _read_protected_policy
+    from mac_policy_boot import _BASE, _ENROLLMENT, read_enrollment
+
+    if sys.platform != 'darwin':
+        raise PermissionError('C11_INDEPENDENT_INSTALLED_POLICY_DARWIN_REQUIRED')
+
+    def protected_read(fn, parts):
+        fd = os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+        try:
+            return fn(fd,parts,0,_assert_darwin_no_extended_acl)
+        finally:
+            os.close(fd)
+
+    return current_policy_authorizer(
+        read_policy=lambda: protected_read(_read_protected_policy,_BASE+('standing.json',)),
+        read_enrollment=lambda: protected_read(read_enrollment,_ENROLLMENT))
