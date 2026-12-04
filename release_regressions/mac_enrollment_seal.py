@@ -1,6 +1,7 @@
 """Read-only verification of one protected public enrollment plan. Does not write."""
 from hashlib import sha256
 import json
+import re
 
 from host_release_readiness import require
 from launcher_policy_relay import frame
@@ -88,7 +89,10 @@ def first_install_review(read, *, package_verifier, package_verifier_pin, standi
         policy=json.loads(standing)
         if (type(policy) is not dict or frame(policy)!=standing or
                 set(policy)!={'schema','state','policy_revision','scope_digest','ledger_digest'}
-                or policy['schema']!='PAPER_LAUNCH_POLICY_V1' or policy['state']!='active'):
+                or policy['schema']!='PAPER_LAUNCH_POLICY_V1' or policy['state']!='active'
+                or type(policy['policy_revision']) is not int or policy['policy_revision']<=0
+                or any(type(policy[k]) is not str or not re.fullmatch('[a-f0-9]{64}',policy[k])
+                       for k in ('scope_digest','ledger_digest'))):
             raise PermissionError(refused)
         for name in ('standing.json','enrollment.json','staged.json','issuance-review.json'):
             if not missing(_BASE+(name,),65536)[0]:
