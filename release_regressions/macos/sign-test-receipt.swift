@@ -2,8 +2,10 @@
 import CryptoKit
 import Foundation
 
-let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 25, count: 32))
-let value = if CommandLine.arguments.dropFirst() == ["pin"] {
+let args = Array(CommandLine.arguments.dropFirst())
+let key = try Curve25519.Signing.PrivateKey(
+    rawRepresentation: Data(repeating: args.first == "policy" ? 26 : 25, count: 32))
+let value = if args.last == "pin" {
     key.publicKey.rawRepresentation
 } else {
     try key.signature(for: FileHandle.standardInput.readDataToEndOfFile())

@@ -1,7 +1,10 @@
 """Use real CryptoKit through the host bridge on a fixture-only receipt."""
 import json
+import os
+import socket
 import sys
 from hashlib import sha256
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from subprocess import check_output
 
@@ -49,3 +52,56 @@ except PermissionError as exc:
 else:
     raise AssertionError('a witness from the wrong enrolled policy signer was accepted')
 print('C11_MAC_POLICY_BOOTSTRAP_NATIVE_SIGNER_PROOF_PASS')
+
+from launcher_policy_relay import bind_verified_policy_responder, frame, serve_policy_connection  # noqa: E402
+
+policy_key = bytes.fromhex(check_output([signer, 'policy', 'pin']).decode().strip())
+assert policy_key != pin
+owner_policy = dict(schema='PAPER_LAUNCH_POLICY_V1', state='active',
+                    **{k: binding[k] for k in ('policy_revision', 'ledger_digest', 'scope_digest')})
+bindings = dict(binding, policy_digest=sha256(frame(owner_policy)).hexdigest())
+policy_snapshot = frame(owner_policy)
+def sign_policy(statement):
+    return bytes.fromhex(check_output([signer, 'policy'], input=statement).decode().strip())
+verify_policy = checked_signer(sign_policy, check_signature, policy_key)
+
+releases = []
+for digit in ('1', '2'):
+    expected = dict(bindings, candidate_base_image='sha256:'+digit*64, candidate_runtime=digit*64)
+    ticket = pack(dict(claims, **expected))
+    digest = sha256(ticket).hexdigest()
+    responder = bind_verified_policy_responder(ticket, sign(ticket), expected=expected,
+        release_key=pin, read_policy=lambda: owner_policy.copy(), verify_ticket=verify,
+        sign_policy=verify_policy, now_ms=lambda: 12)
+    releases.append((digest, responder))
+
+def request(digest, challenge, stage, expect_success):
+    server, client = socket.socketpair()
+    with server, client, ThreadPoolExecutor(max_workers=1) as pool:
+        client.settimeout(2)
+        accepted, issue = stage
+        fut = pool.submit(serve_policy_connection, server, allowed_uid=os.getuid(),
+                          verified_receipt=lambda requested: requested == accepted, issue=issue)
+        client.sendall(frame({'schema':'C11_POLICY_PROBE_V1','receipt_sha256':digest,'challenge':challenge}))
+        if not expect_success:
+            try:
+                fut.result(timeout=2)
+            except PermissionError:
+                return
+            raise AssertionError('expected release or policy mismatch to be denied')
+        with client.makefile('rb') as stream:
+            response = json.loads(stream.readline(9000))
+        fut.result(timeout=2)
+        assert response['schema'] == 'C11_POLICY_REPLY_V1'
+        status = bytes.fromhex(response['status'])
+        assert check_signature(policy_key, bytes.fromhex(response['signature']), status)
+        payload = json.loads(status)
+        assert payload['receipt_sha256'] == digest and payload['challenge'] == challenge
+
+request(releases[0][0], 'a'*64, releases[0], True)
+request(releases[0][0], 'b'*64, releases[1], False)
+request(releases[1][0], 'b'*64, releases[1], True)
+assert frame(owner_policy) == policy_snapshot
+owner_policy['state'] = 'revoked'
+request(releases[1][0], 'c'*64, releases[1], False)
+print('C11_MAC_SAME_POLICY_ACCEPTS_TWO_FIXTURE_RELEASES_WITHOUT_REENROLLMENT')
