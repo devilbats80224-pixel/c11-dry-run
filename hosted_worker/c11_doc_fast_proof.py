@@ -65,6 +65,22 @@ def gh(path):
     return json.loads(run('gh','api',API+'/'+path))
 
 
+def required_from_branch(branch):
+    """Use the same independently fetched protected-main state, without admin API."""
+    protection=branch.get('protection') or {}
+    statuses=protection.get('required_status_checks') or {}
+    rows=statuses.get('checks')
+    contexts=statuses.get('contexts')
+    need(branch.get('protected') is True and protection.get('enabled') is True
+         and statuses.get('enforcement_level')=='everyone'
+         and type(rows) is list and len(rows)==len(REQ)
+         and all(type(row) is dict and row.get('app_id')==15368 for row in rows)
+         and type(contexts) is list and len(contexts)==len(REQ)
+         and set(contexts)=={r.get('context') for r in rows}==set(REQ),
+         'REQUIRED_POLICY_NOT_VERIFIABLE')
+    return contexts
+
+
 def review_remote_base(base):
     branch=gh('branches/main')
     need(branch.get('protected') is True and branch['commit']['sha']==base,
@@ -91,10 +107,11 @@ def review_remote_base(base):
     tested_commit=gh('git/commits/'+tested)
     need(prior in [p['sha'] for p in tested_commit['parents']],'BASELINE_TESTED_COMMIT_PARENTS')
     merged_tree=gh('git/commits/'+base)['tree']['sha']
-    names=gh('branches/main/protection/required_status_checks')['contexts']
+    names=required_from_branch(branch)
     verify_baseline(base=base,branch=branch,pr=pr,run=latest,jobs=jobs,required=names,
                     main_tree=merged_tree,tested_tree=tested_commit['tree']['sha'])
-    need(gh('branches/main')['commit']['sha']==base,'PROTECTED_BASE_MOVED')
+    after=gh('branches/main')
+    need(after['commit']['sha']==base and required_from_branch(after)==names,'PROTECTED_BASE_MOVED')
     return dict(base=base,baseline_run=latest['id'],baseline_attempt=latest['run_attempt'],
                 tested_source=tested,baseline_tree=merged_tree,required=sorted(names))
 

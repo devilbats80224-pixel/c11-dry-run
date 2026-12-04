@@ -1,5 +1,5 @@
 import unittest
-from c11_doc_fast_proof import REQ,REPO,verify_baseline,parse_checkout_sha
+from c11_doc_fast_proof import REQ,REPO,verify_baseline,parse_checkout_sha,required_from_branch
 
 M='a'*40
 H='b'*40
@@ -33,3 +33,14 @@ class Receipt(unittest.TestCase):
         self.assertEqual(parse_checkout_sha(a),S)
         for bad in (a+a,'no exact checkout',a.replace(S,'bogus')):
             with self.assertRaises(ValueError): parse_checkout_sha(bad)
+
+    def test_readable_branch_policy_must_name_github_actions_and_both_checks(self):
+        src=dict(protected=True,protection=dict(enabled=True,
+                   required_status_checks=dict(checks=[dict(app_id=15368,context=n) for n in REQ],
+                   contexts=list(REQ),enforcement_level='everyone')))
+        self.assertEqual(required_from_branch(src),list(REQ))
+        src['protection']['required_status_checks']['checks'][0]['app_id']=1
+        with self.assertRaisesRegex(ValueError,'REQUIRED_POLICY_NOT_VERIFIABLE'):
+            required_from_branch(src)
+        with self.assertRaisesRegex(ValueError,'REQUIRED_POLICY_NOT_VERIFIABLE'):
+            required_from_branch(dict(protected=True))
