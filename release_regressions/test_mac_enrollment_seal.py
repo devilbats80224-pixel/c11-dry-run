@@ -10,6 +10,13 @@ from mac_enrollment_seal import verify_public_enrollment
 from test_mac_policy_boot import P256_PUBLIC_FIXTURE
 
 
+
+def frame_policy():
+    from launcher_policy_relay import frame
+    return frame(dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',policy_revision=1,
+                      ledger_digest='d'*64,scope_digest='e'*64))
+
+
 class Seal(unittest.TestCase):
     def test_installed_manifests_and_live_scope_match_one_time_review(self):
         scope = dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',policy_revision=1,
@@ -73,6 +80,41 @@ class Seal(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     check()
                 files[path]=old
+
+
+    def test_first_registration_only_lists_missing_fixed_objects(self):
+        from hashlib import sha256
+        from mac_enrollment_seal import first_install_review
+        from mac_policy_boot import _BASE, _VERIFIER
+        def h(b): return sha256(b).hexdigest()
+        files={}
+        def read(parts, limit):
+            if parts not in files:
+                raise FileNotFoundError(parts[-1])
+            return files[parts]
+        packet=prepare_enrollment_packet(
+            package_files={PROGRAM:b'p',PLIST:b'l',APP+'/Contents/Resources/paper-policy.pyz':b'b'},
+            review_scope=json.loads(frame_policy()),client_uid=501,
+            policy_pin=P256_PUBLIC_FIXTURE,release_pin='a'*64,signer=b's',verifier=b'v',
+            verify_approval=lambda _:True)
+        good = dict(package_verifier=b'v',package_verifier_pin=h(b'v'),
+                    standing=packet['standing.json'],enrollment=packet['enrollment.json'])
+        saved_scope=good['standing']
+        plan=first_install_review(read,**good)
+        self.assertEqual([x['kind'] for x in plan['objects']],
+                         ['verify-pinned-signature','standing.json','enrollment.json'])
+        self.assertFalse(plan['authorizes_dry_run'])
+        with self.assertRaisesRegex(PermissionError,'FIRST_INSTALL_REFUSED'):
+            first_install_review(read,**(good|dict(package_verifier=b'wrong')))
+        files[_VERIFIER]=b'v'
+        self.assertEqual(first_install_review(read,**good)['objects'][0]['kind'],'standing.json')
+        files[_BASE+('standing.json',)]=saved_scope
+        with self.assertRaisesRegex(PermissionError,'FIRST_INSTALL_REFUSED'):
+            first_install_review(read,**good)
+        files.clear()
+        files[_BASE+('staged.json',)]=b'not a first install'
+        with self.assertRaisesRegex(PermissionError,'FIRST_INSTALL_REFUSED'):
+            first_install_review(read,**good)
 
 
 if __name__=='__main__':

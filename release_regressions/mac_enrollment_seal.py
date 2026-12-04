@@ -65,3 +65,43 @@ def verify_fixed_bundle(read, packet, *, independently_approved, actual_scope, c
             current_role_pins=current_role_pins)
     except (OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException):
         raise PermissionError(denied) from None
+
+
+def first_install_review(read, *, package_verifier, package_verifier_pin, standing, enrollment):
+    """Build an administrator review of only missing fixed public files; no writes."""
+    from mac_policy_boot import _BASE, _VERIFIER
+
+    refused='C11_MAC_ENROLLMENT_FIRST_INSTALL_REFUSED'
+    limit=4*1024*1024
+    def missing(parts, size):
+        try:
+            return False, read(parts,size)
+        except FileNotFoundError:
+            return True, None
+
+    try:
+        if type(package_verifier) is not bytes or not 0<len(package_verifier)<=limit:
+            raise PermissionError(refused)
+        seen=sha256(package_verifier).hexdigest()
+        if seen!=package_verifier_pin or seen!=parse_enrollment(enrollment)['verifier_sha256']:
+            raise PermissionError(refused)
+        policy=json.loads(standing)
+        if (type(policy) is not dict or frame(policy)!=standing or
+                set(policy)!={'schema','state','policy_revision','scope_digest','ledger_digest'}
+                or policy['schema']!='PAPER_LAUNCH_POLICY_V1' or policy['state']!='active'):
+            raise PermissionError(refused)
+        for name in ('standing.json','enrollment.json','staged.json','issuance-review.json'):
+            if not missing(_BASE+(name,),65536)[0]:
+                raise PermissionError(refused)
+        absent, body=missing(_VERIFIER,limit)
+        if not absent and body!=package_verifier:
+            raise PermissionError(refused)
+        entries=[('verify-pinned-signature',package_verifier,0o555)] if absent else []
+        # Enrollment is a last marker, never install / update an active release
+        # receipt and never grant activation from this public review.
+        entries.extend([('standing.json',standing,0o444),('enrollment.json',enrollment,0o444)])
+        return dict(state='FIRST_INSTALL_REVIEW_ONLY',authorizes_dry_run=False,
+            objects=[dict(kind=name,sha256=sha256(body).hexdigest(),mode=mode)
+                     for name,body,mode in entries])
+    except (OSError, KeyError, TypeError, ValueError):
+        raise PermissionError(refused) from None
