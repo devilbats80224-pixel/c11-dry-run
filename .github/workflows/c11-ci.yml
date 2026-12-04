@@ -72,17 +72,11 @@ jobs:
           name: c11-macos-policy-staging-unsigned
           path: ${{ runner.temp }}/c11-mac-policy-staging
           if-no-files-found: error
-  portable-checks:
-    name: Portable checks (no full Worker replay)
-    needs: [hosted-worker, macos-native-signature]
-    if: ${{ !cancelled() }}
+  portable-eager:
+    name: C11 early portable and Freqtrade checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Require exact macOS signature checks
-        env:
-          MAC_RESULT: ${{ needs.macos-native-signature.result }}
-        run: test "$MAC_RESULT" = success
       - name: Check out proposed code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -172,6 +166,33 @@ jobs:
               -e PYTHONPATH=/opt/c11-adapter:/freqtrade \
               "$FT_IMAGE" -B "/freqtrade/c11_fallback_ci/$test"
           done
+  portable-checks:
+    name: Portable checks (no full Worker replay)
+    needs: [portable-eager, hosted-worker, macos-native-signature]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require exact portable and macOS signature checks
+        env:
+          PORTABLE_RESULT: ${{ needs.portable-eager.result }}
+          MAC_RESULT: ${{ needs.macos-native-signature.result }}
+        run: |
+          if [ "$PORTABLE_RESULT" != success ] || [ "$MAC_RESULT" != success ]; then
+            {
+              echo '### C11 portable prerequisite failed'
+              echo 'Step: collect checks for this exact merge.'
+              echo 'Cases: early portable checks and packaged macOS verification.'
+              echo 'Expected: both jobs returned success.'
+              printf 'Actual and first known failure: portable=%s; macOS=%s. See the failing job for the exact step.\n' "$PORTABLE_RESULT" "$MAC_RESULT"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Check out proposed code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Block runtime changes without native Worker evidence
         if: github.event_name == 'pull_request'
         env:
@@ -197,6 +218,20 @@ jobs:
         run: python3 -I -B release_regressions/check_c11_recovery_ci_union.py
       - name: Require a traceable version record for this PR
         run: python3 -I -B release_regressions/check_version_record.py HEAD^1 HEAD^2
+      - name: Keep early checks separate and final checks mandatory
+        run: |
+          log="$RUNNER_TEMP/c11-parallel-graph.log"
+          if ! python3 -I -B release_regressions/test_parallel_portable_workflow.py >"$log" 2>&1; then
+            {
+              echo '### C11 workflow dependency regression'
+              echo 'Step: verify job scheduling and fail-closed dependencies.'
+              echo 'Expected: portable work starts independently; the required result still combines all exact checks.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
       - run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build "$RUNNER_TEMP/c11-artifact"
