@@ -2,18 +2,20 @@
 from hashlib import sha256
 from io import BytesIO
 import gzip
+import plistlib
 import tarfile
 import unittest
 import zipfile
 
 from mac_staging_archives import BINARIES, DIRECTORIES, FILES, MARKER, PAYLOAD_FILES, TAR
-from mac_staging_archives import validate_staging_zip
+from mac_staging_archives import validate_staging_zip, prepare_admin_install_plan
+from launcher_policy_relay import expected_mac_policy_service_spec
 
 
 SOURCE = '1' * 40
 
 
-def fixture(*, marker=MARKER, source=SOURCE, cpu=None, excluded=None):
+def fixture(*, marker=MARKER, source=SOURCE, cpu=None, excluded=None, daemon=None):
     stream = BytesIO()
     with tarfile.open(fileobj=stream, mode='w') as pack:
         for name in sorted(DIRECTORIES):
@@ -25,6 +27,8 @@ def fixture(*, marker=MARKER, source=SOURCE, cpu=None, excluded=None):
             member.mode = 0o755 if name in BINARIES else 0o644
             data = (cpu if cpu is not None else b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01'
                     ) if name in BINARIES else b'local fixture'
+            if name.endswith("/org.pokadot.paper-release.plist"):
+                data = plistlib.dumps(expected_mac_policy_service_spec() if daemon is None else daemon)
             member.size = len(data)
             pack.addfile(member, BytesIO(data))
     payload = {TAR: gzip.compress(stream.getvalue()), 'source.sha': (source + '\n').encode(),
@@ -47,6 +51,28 @@ class StagingArchiveTests(unittest.TestCase):
         raw = fixture()
         self.assertEqual(validate_staging_zip(raw, digest(raw), SOURCE),
                          'C11_MAC_STAGING_BYTES_VERIFIED_NOT_AUTHORIZED')
+
+    def test_admin_plan_is_fixed_on_demand_and_grants_nothing(self):
+        raw = fixture()
+        result = prepare_admin_install_plan(raw, digest(raw), SOURCE)
+        spec = result['launchd']
+        self.assertEqual(spec['Program'], '/Library/Application Support/Pokadot/PaperRelease.app/Contents/MacOS/paper-release-policy')
+        self.assertNotIn('BundleProgram', spec)
+        self.assertFalse(spec['RunAtLoad'])
+        self.assertFalse(result['install_authorized'])
+        self.assertFalse(result['start_authorized'])
+        self.assertSetEqual(set(result['files']), FILES)
+        self.assertEqual(result['archive_digest'], digest(raw))
+
+    def test_admin_plan_rejects_malformed_launchd_even_with_exact_zip_digest(self):
+        spec = expected_mac_policy_service_spec()
+        for malformed in (
+                dict(spec, RunAtLoad=True), dict(spec, Program='/bin/sh'),
+                dict(spec, Sockets={}), dict(spec, UserName='ignored'),
+                dict(spec, BundleProgram='Contents/MacOS/something-else')):
+            raw = fixture(daemon=malformed)
+            with self.subTest(fields=malformed.keys()), self.assertRaisesRegex(ValueError, 'DAEMON_SPEC'):
+                prepare_admin_install_plan(raw, digest(raw), SOURCE)
 
     def test_refuse_wrong_package_without_executing_it(self):
         for raw, reason in (

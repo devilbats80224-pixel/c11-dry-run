@@ -2,6 +2,8 @@
 from hashlib import sha256
 from io import BytesIO
 import gzip
+import plistlib
+from pathlib import Path
 import re
 import stat
 import sys
@@ -81,8 +83,60 @@ def validate_staging_zip(raw, expected_digest, expected_tested_source):
     return 'C11_MAC_STAGING_BYTES_VERIFIED_NOT_AUTHORIZED'
 
 
+def prepare_admin_install_plan(raw, expected_digest, expected_tested_source):
+    '''Produce inert handoff data; a protected, operator-approved installer is separate.'''
+    from launcher_policy_relay import expected_mac_policy_service_spec
+
+    validate_staging_zip(raw, expected_digest, expected_tested_source)
+    with zipfile.ZipFile(BytesIO(raw)) as archive:
+        stored = archive.read(TAR)
+    with tarfile.open(fileobj=BytesIO(stored), mode='r:gz') as packed:
+        contents = {}
+        for item in sorted(FILES):
+            with packed.extractfile(item) as member:
+                contents[item] = member.read()
+    plist_path = 'PaperRelease.app/Contents/Library/LaunchDaemons/org.pokadot.paper-release.plist'
+    try:
+        bundled = plistlib.loads(contents[plist_path])
+    except (ValueError, TypeError) as exc:
+        raise ValueError('C11_MAC_STAGING_DAEMON_SPEC') from exc
+    # Apple's standalone LaunchDaemon uses Program, not an app-relative
+    # BundleProgram. Convert only the exact proven socket-activated spec.
+    expected = expected_mac_policy_service_spec()
+    _require(bundled == expected and type(bundled['RunAtLoad']) is bool, 'DAEMON_SPEC')
+    detached = dict(expected)
+    relative_program = detached.pop('BundleProgram')
+    detached['Program'] = '/Library/Application Support/Pokadot/PaperRelease.app/' + relative_program
+    return {
+        'schema': 'C11_MAC_ADMIN_INSTALL_PLAN_V1',
+        'archive_digest': expected_digest,
+        'tested_source': expected_tested_source,
+        'files': {name: sha256(body).hexdigest() for name, body in contents.items()},
+        'launchd': detached,
+        'install_authorized': False,
+        'start_authorized': False,
+        'required': ['operator_approved_protected_install', 'independent_owner_policy_enrollment',
+                     'release_receipt_authority', 'exact_final_image_and_original_ledger_handoff'],
+    }
+
+
 if __name__ == '__main__':
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == '--test-ci-install-plan':
+            root = Path(sys.argv[2])
+            data = BytesIO()
+            with zipfile.ZipFile(data, 'w') as archive:
+                for name in (*PAYLOAD_FILES, 'SHA256SUMS'):
+                    archive.writestr(name, (root / name).read_bytes())
+            raw = data.getvalue()
+            expected = 'sha256:' + sha256(raw).hexdigest()
+            plan = prepare_admin_install_plan(raw, expected, (root / 'source.sha').read_text().strip())
+            _require(plan['install_authorized'] is False and plan['start_authorized'] is False,
+                     'ADMIN_PLAN_GRANTED_PERMISSION')
+            blob = plistlib.dumps(plan['launchd'])
+            assert plistlib.loads(blob) == plan['launchd']
+            print('C11_MAC_EXACT_PACKAGE_ADMIN_PLAN_VERIFIED_NOT_AUTHORIZED')
+            sys.exit(0)
         _require(len(sys.argv) == 4, 'USAGE')
         with open(sys.argv[1], 'rb') as source:
             raw = source.read(MAX_BYTES + 1)

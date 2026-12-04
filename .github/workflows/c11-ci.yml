@@ -37,6 +37,18 @@ jobs:
           git rev-parse HEAD > "$out/source.sha"
           printf '%s\n' 'UNSIGNED_STAGING_ONLY_NOT_ENROLLED_DO_NOT_INSTALL' > "$out/STAGING_ONLY"
           (cd "$out" && shasum -a 256 c11-macos-policy-staging.tar.gz source.sha STAGING_ONLY > SHA256SUMS)
+      - name: Verify detached one-time admin layout on the actual packaged launcher
+        run: |
+          if ! python3 -E -B release_regressions/mac_staging_archives.py --test-ci-install-plan "$RUNNER_TEMP/c11-mac-policy-staging"; then
+            {
+              echo '### macOS admin layout validation failed'
+              echo 'Step: derive a standalone on-demand system daemon from the tested archive.'
+              echo 'Case: exact packaged payload and socket specification.'
+              echo 'Expected: fixed executable and socket, no auto-start or installation grant.'
+              echo 'Actual: package or launchd specification refused; see the typed diagnostic above.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - name: Publish the tested unsigned Mac launcher for signing review
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
