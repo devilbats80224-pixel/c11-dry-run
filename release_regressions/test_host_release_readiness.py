@@ -149,6 +149,41 @@ class TestReusableLaunchPlan(unittest.TestCase):
                 plan_paper_launch(dict(c,verified_local_image_id=None),state,dict(state),'sha256:'+'c'*64)
 
 class TestMacStandingProvider(unittest.TestCase):
+    def test_attach_awaits_owned_native_run_not_the_early_banner(self):
+        import os
+        from unittest.mock import patch
+        import launcher_policy_relay as relay
+
+        def event(state):
+            return relay.frame(dict(schema='c11-reviewed-startup-info-v1',state=state))
+        for tail, expected in (
+            (b'', 'C11_HOST_NATIVE_RUN_NOT_ENTERED'),
+            (event('NATIVE_RUN_ENTERED'), None),
+            (event('NATIVE_RUN_ENTERED')+event('PAPER_STARTUP_REFUSED_OR_STOPPED'),
+             'C11_HOST_NATIVE_START_REFUSED'),
+        ):
+            request, feed = os.pipe()
+            read, reply = os.pipe()
+            diagnostic, log = os.pipe()
+            try:
+                os.write(feed, relay.frame(dict(schema='C11_POLICY_PROBE_V1',
+                                                challenge='a'*64,receipt_sha256='f'*64)))
+                os.write(log,event('VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE')+tail)
+                os.close(log)
+                log = -1
+                with patch.object(relay,'mac_system_policy_provider',
+                                  return_value=(b'fixture',b'12345678')) as provider:
+                    session = relay.MacStandingAttachSession('f'*64)
+                    if expected is None:
+                        session.await_native_run(request,reply,diagnostic,timeout_s=2)
+                    else:
+                        with self.assertRaisesRegex((ValueError, RuntimeError), expected):
+                            session.await_native_run(request,reply,diagnostic,timeout_s=2)
+                    provider.assert_called_once_with('a'*64,'f'*64)
+            finally:
+                for fd in (request,feed,read,reply,diagnostic,log):
+                    if fd>=0: os.close(fd)
+
     def test_mac_attach_session_forwards_fresh_exact_receipt_queries(self):
         import os
         from unittest.mock import patch

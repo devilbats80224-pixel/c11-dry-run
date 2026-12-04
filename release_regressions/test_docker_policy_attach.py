@@ -23,6 +23,7 @@ if sys.argv[1:] == ['--check-policy-storage']:
         TestMacStandingProvider(name) for name in (
             'test_standing_policy_source_rejects_mutable_or_substituted_files',
             'test_mac_attach_session_forwards_fresh_exact_receipt_queries',
+            'test_attach_awaits_owned_native_run_not_the_early_banner',
             'test_policy_binds_only_verified_release_and_rechecks_at_issuance',
             'test_mac_helper_package_denies_shell_override_unsigned_and_wrong_binary',
             'test_darwin_code_requirement_has_independent_publisher_and_no_overrides',
@@ -63,6 +64,11 @@ for index in (1,2,3,4):
     c=str(index)*64
     status,sig=wire(c,'f'*64)
     assert (status,sig)==(c.encode(),b'12345678')
+def native_status(state):
+    import json
+    print(json.dumps(dict(schema='c11-reviewed-startup-info-v1',state=state),
+                     separators=(',',':')),file=sys.stderr,flush=True)
+_emit_reviewed_run_phase('NATIVE_WORKER_RUN', native_status)
 '''
 cid=subprocess.check_output(cmd+['--entrypoint','python',image,'-B','-c',probe],text=True,timeout=20).strip()
 seen=[]
@@ -107,11 +113,11 @@ def fixture_provider(challenge,digest):
             os.close(fd)
 
 try:
-    proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
-    with proc.stdin,proc.stdout,patch('launcher_policy_relay.mac_system_policy_provider',fixture_provider):
+    proc=subprocess.Popen(['docker','start','-ai',cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    with proc.stdin,proc.stdout,proc.stderr,patch('launcher_policy_relay.mac_system_policy_provider',fixture_provider):
         session = MacStandingAttachSession('f'*64)
-        for _ in range(4):
-            session.forward(proc.stdout.fileno(),proc.stdin.fileno())
+        assert session.await_native_run(proc.stdout.fileno(),proc.stdin.fileno(),
+                                        proc.stderr.fileno(),timeout_s=25)=='NATIVE_RUN_ENTERED'
         proc.stdin.close()
         assert proc.wait(timeout=8)==0
     assert seen==[str(i)*64 for i in (1,2,3,4)]

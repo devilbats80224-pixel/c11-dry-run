@@ -33,7 +33,7 @@ def frame(doc):
     return json.dumps(doc, sort_keys=True, separators=(',', ':')).encode('ascii') + b'\n'
 
 
-def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2):
+def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2, allow_clean_eof=False):
     if request_fd == reply_fd or not 0 < timeout_s <= 5:
         raise ValueError('C11_HOST_POLICY_RELAY_INVALID_ARGUMENT')
     deadline = time.monotonic() + timeout_s
@@ -44,6 +44,8 @@ def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2):
             raise TimeoutError('C11_HOST_POLICY_RELAY_PROBE_TIMEOUT')
         packet = os.read(request_fd, 256 - len(request))
         if not packet:
+            if not request and allow_clean_eof:
+                return False
             raise ValueError('C11_HOST_POLICY_RELAY_PROBE_EOF')
         request.extend(packet)
         if b'\n' in packet:
@@ -156,13 +158,69 @@ class MacStandingAttachSession:
         self._seen = set()
 
     def forward(self, request_fd, reply_fd):
+        self._exchange(request_fd, reply_fd, 5, False)
+
+    def _forward_if_open(self, request_fd, reply_fd, time_left):
+        return self._exchange(request_fd, reply_fd, min(time_left, 5), True)
+
+    def _exchange(self, request_fd, reply_fd, timeout, allow_eof):
         def from_mac(challenge, receipt_sha256):
             if receipt_sha256 != self._receipt_sha256 or challenge in self._seen:
                 raise PermissionError('C11_HOST_POLICY_ATTACH_BINDING')
             self._seen.add(challenge)
             return mac_system_policy_provider(challenge, receipt_sha256)
 
-        relay_policy_exchange(request_fd, reply_fd, from_mac, timeout_s=5)
+        return relay_policy_exchange(request_fd, reply_fd, from_mac, timeout_s=timeout,
+                                     allow_clean_eof=allow_eof)
+
+    def await_native_run(self, request_fd, reply_fd, diagnostic_fd, *, timeout_s=45):
+        """Drive the already inspected attach session, never start a container.
+
+        Return only the native run-entry evidence on this attach. The caller
+        still owns process liveness, continuous diagnostics and real-close
+        acceptance. This is not authorization or rollout success.
+        """
+        if len({request_fd, reply_fd, diagnostic_fd}) != 3 or not 0 < timeout_s <= 60:
+            raise ValueError('C11_HOST_ATTACH_INPUT_INVALID')
+        deadline = time.monotonic() + timeout_s
+        logs = b''
+        active = [request_fd, diagnostic_fd]
+        while diagnostic_fd in active:
+            left = deadline - time.monotonic()
+            if left <= 0 or not (ready := select.select(active, [], [], left)[0]):
+                break
+            if request_fd in ready:
+                # EOF is only a closed request channel, never native readiness.
+                if self._forward_if_open(request_fd, reply_fd, left) is False:
+                    active.remove(request_fd)
+            if diagnostic_fd in ready:
+                data = os.read(diagnostic_fd, 8192)
+                if not data:
+                    break
+                chunks = (logs + data).split(b'\n')
+                logs = chunks.pop()
+                if len(logs) > 8192:
+                    raise ValueError('C11_HOST_STARTUP_DIAGNOSTIC_FRAME')
+                states = []
+                for line in chunks:
+                    if not line.startswith(b'{"schema":"c11-reviewed-startup-info-v1",'):
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (UnicodeError, ValueError) as exc:
+                        raise ValueError('C11_HOST_STARTUP_DIAGNOSTIC_FRAME') from exc
+                    if (type(event) is not dict or set(event) != {'schema', 'state'}
+                            or type(event['state']) is not str or frame(event) != line+b'\n'):
+                        raise ValueError('C11_HOST_STARTUP_DIAGNOSTIC_FRAME')
+                    states.append(event['state'])
+                if any(k.startswith('PAPER_STARTUP_REFUSED') or k == 'NATIVE_PAPER_RUN_RETURNED'
+                       for k in states):
+                    raise RuntimeError('C11_HOST_NATIVE_START_REFUSED')
+                if 'NATIVE_RUN_ENTERED' in states:
+                    if not self._seen or states.count('NATIVE_RUN_ENTERED') != 1 or time.monotonic() > deadline:
+                        raise ValueError('C11_HOST_STARTUP_DIAGNOSTIC_FRAME')
+                    return 'NATIVE_RUN_ENTERED'
+        raise RuntimeError('C11_HOST_NATIVE_RUN_NOT_ENTERED')
 
 
 def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_ids=_darwin_peer_ids):
