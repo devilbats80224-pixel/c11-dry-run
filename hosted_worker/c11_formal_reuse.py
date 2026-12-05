@@ -28,13 +28,23 @@ MAC_ONLY = frozenset((
 ))
 
 
+# These are host-only comparison / Docker CLI planning files, not installed
+# into the Worker. The exact current PR always runs that planner's own tests
+# in macos-native-signature and a new sealed Worker startup before reuse.
+DOCKER_HOST_ONLY = frozenset((
+    b'release_regressions/paper_docker_handoff.py',
+    b'release_regressions/test_paper_docker_handoff.py',
+))
+
+
 def compare_replay_scope(changes):
     notes = [p for flag,p in changes if flag==b'A' and DOC.fullmatch(p)]
     need(len(notes)==1 and len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
     other=[(flag,path) for flag,path in changes if path!=notes[0]]
     normal=other in ([],[(b'M',PORTABLE_ONLY)])
     mac_only=bool(other) and all(flag==b'M' and path in MAC_ONLY for flag,path in other)
-    need(normal or mac_only,'FORMAL_SCOPE_NOT_CLOSED')
+    docker_host_only=bool(other) and all(flag==b'M' and path in DOCKER_HOST_ONLY for flag,path in other)
+    need(normal or mac_only or docker_host_only,'FORMAL_SCOPE_NOT_CLOSED')
     return notes[0]
 
 
@@ -101,9 +111,26 @@ def plan(exact):
     return approved_snapshot_or_stop(lambda: prove_snapshot(base,exact,scope))
 
 
+def fresh_anchor(base):
+    """Walk only strictly eligible snapshot hops on the protected main line."""
+    trace=run('git','rev-list','--first-parent',base).decode('ascii').splitlines()
+    need(len(trace)>=2 and trace[0]==base and len(set(trace))==len(trace)
+         and all(SHA.fullmatch(commit) for commit in trace),'FORMAL_FRESH_ANCESTRY_UNPROVED')
+    for skipped,(tip,parent) in enumerate(zip(trace,trace[1:])):
+        try:
+            git_scope(parent,tip)
+        except ValueError as error:
+            if str(error)!='C11_DOC_FAST_FORMAL_SCOPE_NOT_CLOSED':
+                raise
+            return tip,skipped
+    need(False,'FORMAL_NO_FRESH_ANCHOR')
+
+
 def prove_snapshot(base,exact,scope):
-    receipt=review_remote_base(base)
-    wf=run('git','show',base+':.github/workflows/c11-ci.yml').decode()
+    protected_tip=review_remote_base(base)
+    anchor,skipped=fresh_anchor(base)
+    receipt=protected_tip if anchor==base else review_remote_base(anchor,protected_tip=base)
+    wf=run('git','show',anchor+':.github/workflows/c11-ci.yml').decode()
     rows=re.findall(r'(?m)^ +case: \[([^\n]+)\]$',wf)
     need(len(rows)==1,'FORMAL_CASE_LIST_NOT_CLOSED')
     cases=tuple(x.strip() for x in rows[0].split(','))
@@ -125,6 +152,7 @@ def prove_snapshot(base,exact,scope):
     # Only independently fresh evidence seeds reuse, never another skip.
     need(gh('branches/main')['commit']['sha']==base,'FORMAL_BASE_MOVED')
     return receipt | scope | {'candidate':exact, 'activation_authorized':False,
+                              'current_protected_base':base, 'verified_snapshot_hops':skipped,
                               'independent_fresh_cases':len(cases)+len(SAVED_JOBS)}
 
 

@@ -26,6 +26,38 @@ class FormalReuse(unittest.TestCase):
         self.assertEqual(gate_mode(self.exact,'','success','success',('success',),''),
                          'fresh')
 
+    def test_successive_snapshot_changes_keep_the_same_fresh_anchor(self):
+        from c11_formal_reuse import fresh_anchor
+        from unittest.mock import patch
+        one, two, three, root = ('1'*40, '2'*40, '3'*40, '4'*40)
+        def scope(parent, child):
+            if child==one:
+                raise ValueError('C11_DOC_FAST_FORMAL_SCOPE_NOT_CLOSED')
+            return {'changed_note':'a'}
+        with patch('c11_formal_reuse.run',return_value=('\n'.join([three,two,one,root])+'\n').encode()), \
+             patch('c11_formal_reuse.git_scope',side_effect=scope) as checked:
+            self.assertEqual(fresh_anchor(three),(one,2))
+            self.assertEqual([c.args for c in checked.call_args_list],[(two,three),(one,two),(root,one)])
+
+    def test_changed_or_malformed_evidence_is_not_silently_skipped(self):
+        from c11_formal_reuse import fresh_anchor
+        from unittest.mock import patch
+        tip,older='1'*40,'2'*40
+        with patch('c11_formal_reuse.run',return_value=(tip+'\n'+older+'\n').encode()), \
+             patch('c11_formal_reuse.git_scope',side_effect=ValueError('corrupt tree')):
+            with self.assertRaisesRegex(ValueError,'corrupt tree'):
+                fresh_anchor(tip)
+
+    def test_reuse_does_not_treat_merged_side_branch_as_the_anchor(self):
+        from c11_doc_fast_proof import review_remote_base
+        from unittest.mock import patch
+        tip,other='1'*40,'2'*40
+        with patch('c11_doc_fast_proof.run', return_value=(tip+'\n'+'3'*40+'\n').encode()), \
+             patch('c11_doc_fast_proof.gh',return_value={'protected':True,'commit':{'sha':tip}}) as api:
+            with self.assertRaisesRegex(ValueError,'NOT_PROTECTED_ANCESTOR'):
+                review_remote_base(other,protected_tip=tip)
+            api.assert_called_once_with('branches/main')
+
     def test_a_portable_program_change_keeps_only_unaffected_worker_evidence(self):
         doc=b'docs/version-records/portable-real-code.md'
         code=b'release_regressions/public_freqtrade_replay.py'
@@ -52,6 +84,24 @@ class FormalReuse(unittest.TestCase):
                 compare_replay_scope([note,host,(b'M',path)])
         with self.assertRaises(ValueError):
             compare_replay_scope([note,(b'D',host[1])])
+
+    def test_only_docker_host_planner_and_its_fresh_tests_can_reuse_worker_evidence(self):
+        note=(b'A',b'docs/version-records/paper-host-only.md')
+        host=(b'M',b'release_regressions/paper_docker_handoff.py')
+        test=(b'M',b'release_regressions/test_paper_docker_handoff.py')
+        self.assertEqual(compare_replay_scope([note,host,test]),note[1])
+        for extra in ((b'M',b'hosted_worker/source/c11_owned_modules/release_stage.py'),
+                      (b'M',b'hosted_worker/test_paper_docker_native_lock.py'),
+                      (b'M',b'release_regressions/check_effective_launch.py'),
+                      (b'M',b'.github/workflows/c11-ci.yml')):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError,'SCOPE_NOT_CLOSED'):
+                compare_replay_scope([note,host,extra])
+        from pathlib import Path
+        workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
+        step=workflow.split('      - name: Verify two paper Docker handoff plans without extra Mac signature',1)[1]
+        step=step.split('      - name:',1)[0]
+        self.assertNotIn('if:',step)
+        self.assertIn('unittest -v release_regressions/test_paper_docker_handoff.py',step)
 
     def test_portable_work_starts_without_waiting_for_arm_and_cannot_be_skipped(self):
         from pathlib import Path
