@@ -52,7 +52,7 @@ jobs:
           cat "$log"
           echo 'This manual result does not count as PR merge evidence or authorize deployment.' >> "$GITHUB_STEP_SUMMARY"
   release-package-focus:
-    name: C11 exact candidate image and offline startup
+    name: C11 exact candidate image and standing handoff
     if: github.event_name == 'workflow_dispatch' && inputs.release_focus && inputs.release_package
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
@@ -70,7 +70,7 @@ jobs:
             stage=exact-commit-binding
             test "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")" = "$GITHUB_SHA" || return
             stage=offline-entry
-            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-startup" package-entry "$RUNNER_TEMP/c11-artifact" || return
+            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-startup" standing-handoff "$RUNNER_TEMP/c11-artifact" || return
           }
           if ! test_package; then
             {
