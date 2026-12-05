@@ -18,6 +18,18 @@ if [ -n "$archive" ]; then
     app="$tmp/unpacked/PaperRelease.app"
 fi
 test -x "$app/Contents/MacOS/paper-release-policy"
+# Check the interpreter selected by the real Swift entry on the packaged zip.
+if ! /usr/bin/python3 -I -S -B - "$app/Contents/Resources/paper-policy.pyz" <<'PYMAC'
+import sys
+sys.path.insert(0, sys.argv[1])
+from mac_protected_issuer_entry import issue_from_installed_proof
+assert callable(issue_from_installed_proof)
+print("C11_MAC_SYSTEM_PYTHON_PACKAGED_ISSUER_IMPORT_PASS")
+PYMAC
+then
+    echo 'C11_MAC_SYSTEM_PYTHON_ISSUER_IMPORT_FAILED: expected issuer import from exact staged package; see first missing dependency above' >&2
+    exit 1
+fi
 register="$app/Contents/MacOS/register-paper-service"
 if ! test -x "$register"; then
     echo 'C11_MAC_REGISTRATION_ENTRY_MISSING: candidate lacks the one-time ServiceManagement entry' >&2

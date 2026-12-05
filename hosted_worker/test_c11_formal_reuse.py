@@ -117,6 +117,19 @@ class FormalReuse(unittest.TestCase):
             self.assertEqual(failure.exception.code,1)
             self.assertIn('No repeated strategy tests started',log.call_args.args[0])
 
+    def test_recent_pr_list_fallback_does_not_accept_wrong_merge(self):
+        from c11_doc_fast_proof import REPO, find_exact_merged_pr
+        row=dict(number=214,merge_commit_sha=self.old,merged_at="today",
+                 base=dict(ref="main",repo=dict(full_name=REPO)))
+        def get(path):
+            if path.startswith("commits/"):
+                return []
+            self.assertIn("state=closed&base=main",path)
+            return [row]
+        self.assertEqual(find_exact_merged_pr(self.old,api=get)["number"],214)
+        with self.assertRaisesRegex(ValueError,"MERGE_NOT_PROVED"):
+            find_exact_merged_pr(self.exact,api=get)
+
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]
         check_old_cases(jobs, self.cases)
