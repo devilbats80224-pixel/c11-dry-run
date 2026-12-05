@@ -248,3 +248,33 @@ def stage_verified_paper_container(predecessor, *, verified_predecessor_image, f
                                    verified_predecessor_hostconfig=before['HostConfig'])
     recheck()
     return {'state': 'PAPER_DOCKER_STAGED_NOT_STARTED', 'container': cid, 'image': final_image}
+
+
+def verify_final_image_proofs(image, scope_digest, canonical_ledger, isolated, incumbent):
+    """Compare trusted host readbacks without treating either as authorization.
+
+    The authorized host obtains the two readbacks independently: a native
+    decision on a restored disposable ledger, then a readonly check against
+    the locked-down incumbent. Both must refer to the unchanged OCI image.
+    """
+    import re
+    require(type(image) is str and re.fullmatch(r'sha256:[a-f0-9]{64}', image)
+            and all(type(v) is str and re.fullmatch(r'[a-f0-9]{64}', v)
+                    for v in (scope_digest, canonical_ledger)), 'C11_PAPER_FINAL_ID_INVALID')
+    isolated, incumbent = deepcopy(isolated), deepcopy(incumbent)
+    for observed in (isolated, incumbent):
+        require(type(observed) is dict and observed.get('image') == image
+                and observed.get('scope_digest') == scope_digest
+                and observed.get('dry_run') is True, 'C11_PAPER_FINAL_PROOFS_NOT_SAME_IMAGE_SCOPE')
+    other = isolated.get('ledger_binding')
+    require(isolated.get('state') == 'NATIVE_ISOLATED_ORIGINAL_DECISION'
+            and type(other) is str and re.fullmatch(r'[a-f0-9]{64}', other)
+            and other != canonical_ledger and type(isolated.get('decision_count')) is int
+            and isolated['decision_count'] > 0, 'C11_PAPER_FINAL_DISPOSABLE_DECISION_REQUIRED')
+    require(incumbent.get('state') == 'NATIVE_CANONICAL_READONLY'
+            and incumbent.get('ledger_binding') == canonical_ledger
+            and all(type(incumbent.get(k)) is int and incumbent[k] == 0
+                    for k in ('orders_open', 'unconfirmed')),
+            'C11_PAPER_FINAL_CANONICAL_READONLY_REQUIRED')
+    return {'state':'PAPER_FINAL_IMAGE_PROOFS_MATCH_NOT_STARTED',
+            'image':image,'scope_digest':scope_digest,'ledger_binding':canonical_ledger}
