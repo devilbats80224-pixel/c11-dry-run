@@ -191,6 +191,8 @@ jobs:
         run: python3 -I -B hosted_worker/test_replay_fixture_scope.py
       - name: Verify complete, corrupt, and changed-source history snapshots
         run: python3 -B hosted_worker/test_full_history_snapshot.py
+      - name: Verify package replay overlap and failure propagation
+        run: python3 -I -B hosted_worker/test_package_proof_overlap.py
       - name: Build the exact image and run required fresh package checks
         env:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
