@@ -106,6 +106,55 @@ def overlay_files(observed_config, verified_config, local_alias, stage_source, e
             'docker_paper_handoff.json':envelope}
 
 
+def plan_created_paper_container(predecessor, *, verified_predecessor_image, final_image):
+    """Render numeric, paper-only create arguments; never start a container."""
+    from decimal import Decimal
+    import re
+    from check_effective_launch import launch, startup_environment
+    reason='C11_DOCKER_HANDOFF_PREDECESSOR_NOT_PINNED'
+    try:
+        old_image, _, _, mounts=launch(predecessor)
+        host=predecessor['HostConfig']
+        config=predecessor['Config']
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise ValueError(reason) from exc
+    require(old_image==verified_predecessor_image and type(final_image) is str
+            and re.fullmatch('sha256:[0-9a-f]{64}',final_image) and final_image!=old_image
+            and type(host) is dict and config.get('User')=='1000:2000'
+            and startup_environment(config.get('Env'))=='pinned',reason)
+    require([(d,t,rw) for d,t,_,rw in mounts]==[
+        ('/c11-paper','volume',True),('/oi20-docker-publication','volume',False)]
+        and all(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',name) for _,_,name,_ in mounts),
+        'C11_DOCKER_HANDOFF_PREDECESSOR_MOUNTS')
+    network=host.get('NetworkMode')
+    require(type(network) is str and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',network)
+            and network not in {'host','default','bridge'},'C11_DOCKER_HANDOFF_PREDECESSOR_NETWORK')
+    require(host.get('ReadonlyRootfs') is True and host.get('Privileged') is False
+            and not host.get('CapAdd') and host.get('CapDrop')==['ALL']
+            and host.get('SecurityOpt')==['no-new-privileges']
+            and not any(host.get(k) for k in ('Devices','DeviceRequests','DeviceCgroupRules',
+                                             'CpuQuota','CpuPeriod','CpusetCpus','OomKillDisable')),
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    dimensions=('Memory','MemorySwap','NanoCpus','PidsLimit')
+    require(all(type(host.get(k)) is int and host[k]>0 for k in dimensions)
+            and host['MemorySwap']>=host['Memory'] and host.get('CgroupnsMode')=='private',
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    tmpfs=host.get('Tmpfs')
+    require(type(tmpfs) is dict and set(tmpfs)=={'/tmp'} and type(tmpfs['/tmp']) is str
+            and re.fullmatch('[a-zA-Z0-9,=]+',tmpfs['/tmp'])
+            and {'rw','nosuid','nodev','noexec'}<=set(tmpfs['/tmp'].split(',')),
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    args=('docker','create','--pull=never','--read-only','--user=1000:2000',
+          '--cap-drop=ALL','--security-opt=no-new-privileges','--restart=no',
+          '--cgroupns=private','--network='+network,
+          f"--memory={host['Memory']}",f"--memory-swap={host['MemorySwap']}",
+          f"--cpus={Decimal(host['NanoCpus']) / Decimal(1000000000):f}",
+          f"--pids-limit={host['PidsLimit']}",'--tmpfs=/tmp:'+tmpfs['/tmp'])
+    for dest,_,name,writable in mounts:
+        args+=(f'--mount=type=volume,src={name},dst={dest}'+('' if writable else ',readonly'),)
+    return args+(final_image,)
+
+
 def verify_created_paper_container(inspect, *, final_image, original_volume, publication_volume,
                                    existing_public_network, verified_predecessor_hostconfig):
     """Inspect the exact stopped container before authorizing docker start."""

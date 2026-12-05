@@ -81,6 +81,22 @@ class DockerPaperHandoffTests(unittest.TestCase):
                 publication_volume='verified-oi',existing_public_network='public-paper',
                 verified_predecessor_hostconfig=inherited)
         self.assertEqual(check(app),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
+        from paper_docker_handoff import plan_created_paper_container
+        argv=plan_created_paper_container(app, verified_predecessor_image=image,
+                                          final_image='sha256:'+'a'*64)
+        self.assertEqual(argv[:2],('docker','create'))
+        self.assertEqual(argv[-1],'sha256:'+'a'*64)
+        self.assertIn('--cpus=0.75',argv)
+        self.assertIn('--pids-limit=48',argv)
+        self.assertIn('--network=public-paper',argv)
+        self.assertIn('--mount=type=volume,src=verified-oi,dst=/oi20-docker-publication,readonly',argv)
+        self.assertNotIn('start',argv)
+        for patch in ({'Image':'sha256:'+'b'*64},
+                      {'Mounts':[dict(Destination='/c11-paper',Type='bind',Source='/somewhere',RW=True)]},
+                      {'HostConfig':dict(inherited,NetworkMode='host')}):
+            with self.subTest(predecessor=patch),self.assertRaises(ReadinessError):
+                plan_created_paper_container(dict(app,**patch),verified_predecessor_image=image,
+                                             final_image='sha256:'+'a'*64)
         default_oom=deepcopy(app)
         default_oom['HostConfig']['OomKillDisable']=False
         self.assertEqual(check(default_oom),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
