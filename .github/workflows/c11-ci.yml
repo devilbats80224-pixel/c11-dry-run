@@ -11,6 +11,76 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  macos-native-signature:
+    name: macOS native release signature verifier
+    runs-on: macos-15
+    timeout-minutes: 8
+    outputs:
+      merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
+    steps:
+      - name: Check out the same candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify pinned Ed25519 and P-256 without installing a service
+        run: |
+          out="$RUNNER_TEMP/c11-mac-policy-staging"
+          mkdir "$out"
+          if ! sh release_regressions/macos/check-native-signature.sh --archive "$out/c11-macos-policy-staging.tar.gz"; then
+            {
+              echo '### macOS signature verifier failed'
+              echo 'Step: compile and run the native verifier.'
+              echo 'Cases: known-good signatures, malformed input, and host paper-receipt validation.'
+              echo 'Expected: the host accepts only a correctly signed, current, exact paper receipt; bad inputs are refused.'
+              echo 'Actual: compiler or fixture runner returned nonzero. See log for the first failing case.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git rev-parse HEAD > "$out/source.sha"
+          printf '%s\n' 'UNSIGNED_STAGING_ONLY_NOT_ENROLLED_DO_NOT_INSTALL' > "$out/STAGING_ONLY"
+          (cd "$out" && shasum -a 256 c11-macos-policy-staging.tar.gz source.sha STAGING_ONLY > SHA256SUMS)
+      - name: Verify detached one-time admin layout on the actual packaged launcher
+        run: |
+          if ! python3 -E -B release_regressions/mac_staging_archives.py --test-ci-install-plan "$RUNNER_TEMP/c11-mac-policy-staging"; then
+            {
+              echo '### macOS admin layout validation failed'
+              echo 'Step: derive a standalone on-demand system daemon from the tested archive.'
+              echo 'Case: exact packaged payload and socket specification.'
+              echo 'Expected: fixed executable and socket, no auto-start or installation grant.'
+              echo 'Actual: package or launchd specification refused; see the typed diagnostic above.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Verify one launchd registration serves successive clients after readiness
+        run: |
+          log="$RUNNER_TEMP/c11-launchd-socket.log"
+          if ! python3 -I -B release_regressions/macos/test-launchd-socket-handoff.py >"$log" 2>&1; then
+            {
+              echo '### macOS socket handoff failed'
+              echo 'Step: exercise isolated native launchd registration and readiness.'
+              echo 'Case: early refusal, then two independent clients using the same registration.'
+              echo 'Expected: no application reply before readiness regardless of socket pathname; after readiness both clients receive the exact fixture reply.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Verify exact enrollment and refusal cases
+        run: PYTHONPATH=release_regressions python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py'
+      - name: Seal exact macOS checkout after tests
+        id: mac_source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "merge_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Publish the tested unsigned Mac launcher for signing review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-macos-policy-staging-unsigned
+          path: ${{ runner.temp }}/c11-mac-policy-staging
+          if-no-files-found: error
   portable-eager:
     name: Run unchanged portable checks alongside ARM64
     outputs:
@@ -48,6 +118,8 @@ jobs:
         run: python3 -I -B release_regressions/check_public_tracked_files.py
       - name: Require packaged continuation coverage
         run: python3 -I -B hosted_worker/test_required_native_handoff_ci.py
+      - name: Verify Mac archive review and rejection without running the package
+        run: python3 -E -B release_regressions/test_mac_staging_archives.py
       - name: Verify safe native replay failure diagnostics
         run: python3 -I -B hosted_worker/test_replay_public_diagnostics.py
       - name: Run portable regression tests
@@ -112,7 +184,7 @@ jobs:
           echo "merge_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
   portable-checks:
     name: Portable checks (no full Worker replay)
-    needs: [portable-eager, hosted-worker]
+    needs: [portable-eager, hosted-worker, macos-native-signature]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
@@ -121,12 +193,15 @@ jobs:
         env:
           PORTABLE_RESULT: ${{ needs.portable-eager.result }}
           PORTABLE_SHA: ${{ needs.portable-eager.outputs.merge_sha }}
+          MAC_RESULT: ${{ needs.macos-native-signature.result }}
+          MAC_SHA: ${{ needs.macos-native-signature.outputs.merge_sha }}
         run: |
-          if ! (test "$PORTABLE_RESULT" = success && test "$PORTABLE_SHA" = "$GITHUB_SHA"); then
+          if ! (test "$PORTABLE_RESULT" = success && test "$PORTABLE_SHA" = "$GITHUB_SHA" && test "$MAC_RESULT" = success && test "$MAC_SHA" = "$GITHUB_SHA"); then
             {
               echo '### C11 portable evidence missing'
               echo 'Step: verify portable checks ran on this exact checkout.'
               printf 'Expected: success for %s; actual: %s for %s.\n' "$GITHUB_SHA" "$PORTABLE_RESULT" "$PORTABLE_SHA"
+              printf 'macOS: expected success for %s; actual: %s for %s.\n' "$GITHUB_SHA" "$MAC_RESULT" "$MAC_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -185,6 +260,20 @@ jobs:
         run: python3 -I -B release_regressions/check_c11_recovery_ci_union.py
       - name: Require a traceable version record for this PR
         run: python3 -I -B release_regressions/check_version_record.py HEAD^1 HEAD^2
+      - name: Keep early checks separate and final checks mandatory
+        run: |
+          log="$RUNNER_TEMP/c11-parallel-graph.log"
+          if ! python3 -I -B release_regressions/test_parallel_portable_workflow.py >"$log" 2>&1; then
+            {
+              echo '### C11 workflow dependency regression'
+              echo 'Step: verify job scheduling and fail-closed dependencies.'
+              echo 'Expected: portable work starts independently; the required result still combines all exact checks.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
       - name: Verify fixture scope for full and reuse builds
