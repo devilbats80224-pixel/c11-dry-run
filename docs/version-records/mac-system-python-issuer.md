@@ -1,7 +1,7 @@
 # Mac 簽發程式的系統 Python 相容性
 
 ## 基於哪一版
-19b9b0453e4f76f75784742d287a130f3baebaef
+e4a31289b5f0fb23ff6dc6dc4c6b3f399d22f3de
 
 ## 改了什麼
 以相容系統 Python 3.9 的串流 SHA-256 取代較新版本的函式，並讓 Mac 安裝包驗收使用實際 daemon 的 /usr/bin/python3 匯入簽發入口。

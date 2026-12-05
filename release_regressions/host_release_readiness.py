@@ -252,6 +252,8 @@ def discover_release():
     merged=info['commit']['sha']
     require(type(merged) is str and SHA.fullmatch(merged),'C11_HOST_MAIN_COMMIT_INVALID')
     prs=gh('api',f'repos/{REPO}/commits/{merged}/pulls?per_page=100')
+    if prs==[]:
+        prs=gh('api',f'repos/{REPO}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=25')
     expected=_main_merge_pr(merged,prs)['head']['sha']
     runs=gh('api',f'repos/{REPO}/actions/workflows/c11-ci.yml/runs?event=pull_request&head_sha={expected}&per_page=100')
     pr,run=select_release(merged,prs,runs)

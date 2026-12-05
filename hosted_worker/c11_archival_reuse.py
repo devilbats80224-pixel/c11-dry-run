@@ -6,7 +6,7 @@ import re
 import sys
 
 from c11_doc_fast_proof import (
-    API, BUILD, REPO, REQ, SHA, WORKFLOW, gh, need, parse_checkout_sha,
+    API, BUILD, REPO, REQ, SHA, WORKFLOW, find_exact_merged_pr, gh, need, parse_checkout_sha,
     review_remote_base, run,
 )
 from c11_hist_replay_change_audit import checkout, describe
@@ -99,11 +99,7 @@ def anchor_through_protected_lineage(base, current_receipt):
     need(0<len(hops)<=12 and hops[0]==base,'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
     for new,old in zip(hops,hops[1:]+[FRESH_ANCHOR],strict=True):
         need(run('git','rev-parse',new+'^1').decode().strip()==old,'ARCHIVE_LINEAGE_PARENT_CHANGED')
-        prs=gh('commits/'+new+'/pulls?per_page=100')
-        matches=[p for p in prs if p.get('merge_commit_sha')==new
-                 and p.get('merged_at') and p.get('base',{}).get('ref')=='main'
-                 and p.get('base',{}).get('repo',{}).get('full_name')==REPO]
-        need(len(matches)==1,'ARCHIVE_LINEAGE_NOT_MERGED_MAIN')
+        find_exact_merged_pr(new,api=gh)
         verify_scope(old,new)
     pr=gh('pulls/208')
     attempt=gh(f'actions/runs/{FRESH_RUN}')

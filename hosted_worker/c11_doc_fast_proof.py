@@ -81,14 +81,24 @@ def required_from_branch(branch):
     return contexts
 
 
+def find_exact_merged_pr(base, *, api=gh):
+    """Find an exact merged PR even before GitHub backfills its association."""
+    def exact(rows):
+        return [p for p in rows if p.get('merge_commit_sha')==base and p.get('merged_at')
+                and p.get('base',{}).get('ref')=='main'
+                and p.get('base',{}).get('repo',{}).get('full_name')==REPO]
+    candidates=exact(api('commits/'+base+'/pulls?per_page=100'))
+    if not candidates:
+        candidates=exact(api('pulls?state=closed&base=main&sort=updated&direction=desc&per_page=25'))
+    need(len(candidates)==1 and type(candidates[0].get('number')) is int,'BASELINE_MERGE_NOT_PROVED')
+    return candidates[0]
+
+
 def review_remote_base(base):
     branch=gh('branches/main')
     need(branch.get('protected') is True and branch['commit']['sha']==base,
          'CURRENT_PROTECTED_MAIN_REQUIRED')
-    candidates=[p for p in gh('commits/'+base+'/pulls?per_page=100')
-                if p.get('merge_commit_sha')==base and p.get('merged_at')]
-    need(len(candidates)==1,'BASELINE_MERGE_NOT_PROVED')
-    pr=gh('pulls/'+str(candidates[0]['number']))
+    pr=gh('pulls/'+str(find_exact_merged_pr(base)['number']))
     prior=pr['head']['sha']
     need(type(prior) is str and SHA.fullmatch(prior),'BASELINE_HEAD_INVALID')
     result=gh('actions/workflows/c11-ci.yml/runs?event=pull_request&head_sha='+prior+'&per_page=100')
