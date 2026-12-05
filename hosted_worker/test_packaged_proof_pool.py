@@ -23,6 +23,13 @@ case_test() {
     done
     test -f "$area/b.active" || return 31
   fi
+  if [ "$1" = a ] && [ "$mode" = refill ]; then
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      if [ -f "$area/c.active" ]; then break; fi
+      sleep .03
+    done
+    test -f "$area/c.active" || return 32
+  fi
   echo "LOG $1"
   if [ "$mode" = fail ] && [ "$1" = b ]; then
     echo b-typed-failure > "$GITHUB_STEP_SUMMARY"
@@ -40,6 +47,11 @@ package_pool 2 "$area/logs" "$parent_summary" case_test a b c
     def test_overlap_and_no_test_omitted(self):
         r,_=self.check('pass')
         self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(r.stdout.splitlines(),['LOG a','LOG b','LOG c'])
+
+    def test_idle_worker_refills_while_other_is_still_active(self):
+        r,_=self.check('refill')
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertEqual(r.stdout.splitlines(),['LOG a','LOG b','LOG c'])
 
     def test_failure_summary_and_remaining_case(self):
