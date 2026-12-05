@@ -394,6 +394,8 @@ jobs:
         run: python3 -B hosted_worker/test_full_history_snapshot.py
       - name: Verify package replay overlap and failure propagation
         run: python3 -I -B hosted_worker/test_package_proof_overlap.py
+      - name: Verify bounded package-proof parallelism and failed case reporting
+        run: python3 -I -B hosted_worker/test_packaged_proof_pool.py
       - name: Build and seal the exact package once
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
       - name: Verify current sealed startup before replay reuse
