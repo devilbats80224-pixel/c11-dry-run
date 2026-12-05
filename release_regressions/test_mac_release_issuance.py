@@ -65,3 +65,32 @@ class Issuer(unittest.TestCase):
             with self.subTest(opts=opts), self.assertRaises(error):
                 self.issue(**opts)
         self.assertEqual(self.published,[])
+
+
+class ProtectedFileTransaction(unittest.TestCase):
+    def test_two_automatic_rotations_require_verifiable_retirement(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import os
+        from mac_release_issuance import protected_issuance_transaction
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            fd=os.open(tmp,os.O_RDONLY|os.O_DIRECTORY)
+            def run(marker, retire=None):
+                def native():
+                    self.assertEqual((root/'issuance-review.json').read_bytes(),b'review:'+marker)
+                    return b'native-signature'
+                def operation(sign,publish):
+                    self.assertEqual(sign(b'review:'+marker),b'native-signature')
+                    self.assertTrue(publish(b'staged:'+marker,lambda:True))
+                protected_issuance_transaction(fd,owner_uid=os.getuid(),check_directory_acl=lambda _:None,
+                    operation=operation,sign_installed=native,retire_previous=retire)
+            try:
+                run(b'first')
+                with self.assertRaisesRegex(PermissionError,'PRIOR_STAGED_RELEASE_NOT_RETIRED'):
+                    run(b'second')
+                run(b'second',lambda data:data==b'staged:first')
+                self.assertEqual((root/'staged.json').read_bytes(),b'staged:second')
+                self.assertFalse((root/'issuance-review.json').exists())
+            finally:
+                os.close(fd)

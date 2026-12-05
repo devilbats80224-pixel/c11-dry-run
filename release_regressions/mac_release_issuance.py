@@ -48,3 +48,102 @@ def issue_standing_release(*, read_evidence, read_policy, read_enrollment, verif
     require(recheck() is True and publish_once(staged,recheck) is True,refused)
     return {'state':'C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED',
             'staged_sha256':sha256(staged).hexdigest()}
+
+
+def protected_issuance_transaction(state_fd, *, owner_uid, check_directory_acl,
+                                   operation, sign_installed, retire_previous=None):
+    """Connect exclusive protected files to a previously enrolled native signer.
+
+    The broker supplies an independently verified directory descriptor and a
+    signer that only reads its fixed issuance-review path. Only authorization
+    records are managed here. The broker still has no container authority.
+    """
+    import fcntl
+    import os
+    import secrets
+    import stat
+
+    def trusted():
+        s=os.fstat(state_fd)
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=owner_uid or s.st_mode&0o022:
+            raise PermissionError('C11_MAC_ISSUANCE_STATE_DIRECTORY_UNTRUSTED')
+        check_directory_acl(state_fd)
+
+    def read(name, cap):
+        try:
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=state_fd)
+        except FileNotFoundError:
+            return None
+        try:
+            st=os.fstat(fd)
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_uid==owner_uid
+                    and stat.S_IMODE(st.st_mode)==0o444 and 0<st.st_size<=cap):
+                raise PermissionError('C11_MAC_ISSUANCE_STATE_FILE_UNTRUSTED')
+            with os.fdopen(os.dup(fd),'rb') as stream:
+                raw=stream.read(cap+1)
+            if not 0<len(raw)<=cap:
+                raise PermissionError('C11_MAC_ISSUANCE_STATE_FILE_UNTRUSTED')
+            return raw
+        finally:
+            os.close(fd)
+
+    def make(name, raw, cap, *, replace=False):
+        if type(raw) is not bytes or not 0<len(raw)<=cap:
+            raise ValueError('C11_MAC_ISSUANCE_STATE_FILE_INVALID')
+        scratch='.release-'+secrets.token_hex(12)
+        fd=os.open(scratch,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=state_fd)
+        try:
+            with os.fdopen(fd,'wb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fchmod(stream.fileno(),0o444)
+                os.fsync(stream.fileno())
+            if replace:
+                os.replace(scratch,name,src_dir_fd=state_fd,dst_dir_fd=state_fd)
+            else:
+                os.link(scratch,name,src_dir_fd=state_fd,dst_dir_fd=state_fd,follow_symlinks=False)
+        finally:
+            try:
+                os.unlink(scratch,dir_fd=state_fd)
+            except FileNotFoundError:
+                if not replace:
+                    raise
+        os.fsync(state_fd)
+
+    trusted()
+    fcntl.flock(state_fd,fcntl.LOCK_EX)
+    try:
+        trusted()
+        old=read('staged.json',18_000)
+        if read('issuance-review.json',8192) is not None:
+            raise PermissionError('C11_MAC_ISSUANCE_REVIEW_ALREADY_EXISTS')
+        if old is not None and (retire_previous is None or retire_previous(old) is not True):
+            raise PermissionError('C11_MAC_PRIOR_STAGED_RELEASE_NOT_RETIRED')
+        signed=False
+
+        def sign(packet):
+            nonlocal signed
+            if signed:
+                raise PermissionError('C11_MAC_ONLY_ONE_SIGN_ATTEMPT')
+            signed=True
+            make('issuance-review.json',packet,8192)
+            try:
+                return sign_installed()
+            finally:
+                if read('issuance-review.json',8192)!=packet:
+                    raise PermissionError('C11_MAC_SIGNER_REVIEW_CHANGED')
+                os.unlink('issuance-review.json',dir_fd=state_fd)
+                os.fsync(state_fd)
+
+        def publish(raw, recheck):
+            trusted()
+            if not signed or recheck() is not True or read('staged.json',18_000)!=old:
+                return False
+            if old is not None and retire_previous(old) is not True:
+                return False
+            make('staged.json',raw,18_000,replace=old is not None)
+            return read('staged.json',18_000)==raw
+
+        return operation(sign,publish)
+    finally:
+        fcntl.flock(state_fd,fcntl.LOCK_UN)
