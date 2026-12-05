@@ -1,10 +1,21 @@
-# Stage exact C11 paper Docker candidate without per-version signing
+# C11 純模擬固定 Docker 準備入口
 
-The host now has one repeatable staging transaction for a stopped candidate:
-inherit the verified prior Docker settings, refuse a live writer or changed
-ledger, create the exact image, inspect its returned identity and settings,
-and recheck the original state. No password, key or release ticket is issued.
-The host regression exercises two distinct image IDs and denies an active
-writer before creation or a change after creation. This covers host staging
-only. It does not replace the exact final image startup test, authorized
-operator, original ledger handoff or first real close.
+## 基於哪一版
+
+dd8e6ba86a52dda3e6acf365737e8632c07af067
+
+## 改了什麼
+
+新增一套固定的宿主準備交易，建立停止中的精確候選容器，驗可執行映像、掛載與繼承的隔離設定。
+
+## 解決了什麼
+
+不同純模擬版本共用 Docker 准備入口，不逐版簽發。不允許有現役寫入者、未確認意圖或帳本核對不符時完成準備。
+
+## 尚未解決或未驗證
+
+本 PR 不會部署或啟動正式 Dry Run，不取代最終映像的隔離啟動、原帳本承接及第一個真實收盤驗收。
+
+## 保留項目與驗證
+
+保留原帳本、前版資源限制、唯一寫入者檢查及 CI 既有必要關卡；用同一宿主程式測試兩個不同的測試版本，並驗證活躍寫入者在建立前、帳本變動在建立後均會被拒絕。
