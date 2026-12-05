@@ -86,7 +86,8 @@ class ArchiveEvidence(unittest.TestCase):
         import c11_archival_reuse as mod
         previous='62dd6c173d312009308767f9b7dc3c6d1804f741'
         for path in mod.PAPER_PRECALLBACK_REBIND_ONLY:
-            current=Path(path).read_bytes()
+            current=subprocess.check_output(['git','show',
+                f'c2e5de4022c6ff462b3c5057cbfc59db0ac4123e:{path}'])
             for ref in (mod.FRESH_ANCHOR,previous):
                 before=subprocess.check_output(['git','show',f'{ref}:{path}'])
                 with self.subTest(path=path,base=ref):
@@ -94,6 +95,18 @@ class ArchiveEvidence(unittest.TestCase):
                     self.assertFalse(mod.precallback_rebind_transition(path,before+b'# edit',current))
                     self.assertFalse(mod.precallback_rebind_transition(path,before,current+b'# edit'))
                     self.assertFalse(mod.precallback_rebind_transition('other.py',before,current))
+
+    def test_retained_prefix_is_bound_to_exact_paper_only_source(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        path=next(iter(mod.PAPER_RETAINED_MINUTE_PREFIX_ONLY))
+        current=Path(path).read_bytes()
+        for ref in (mod.FRESH_ANCHOR,'c2e5de4022c6ff462b3c5057cbfc59db0ac4123e'):
+            before=subprocess.check_output(['git','show',f'{ref}:{path}'])
+            self.assertTrue(mod.retained_minute_prefix_transition(path,before,current))
+            self.assertFalse(mod.retained_minute_prefix_transition(path,before+b'# edit',current))
+            self.assertFalse(mod.retained_minute_prefix_transition(path,before,current+b'# edit'))
+            self.assertFalse(mod.retained_minute_prefix_transition('other.py',before,current))
 
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()

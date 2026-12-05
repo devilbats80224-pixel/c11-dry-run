@@ -133,6 +133,20 @@ def precallback_rebind_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# The retained-minute projection is only called by live-paper preparation.
+# Retain the archive graph verification and exact source pins for both bases.
+PAPER_RETAINED_MINUTE_PREFIX_ONLY = {
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (
+        frozenset(('51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191', '4a0c47194d6fc37d65ca1e08be4787b512e7bc8d1faf317ba5c5a02cd224a58f')),
+        '6ba8a7e1cd72639601f785e9c46c5b66a9dd8cbda3366c98243124b6b87521a4'),
+}
+
+def retained_minute_prefix_transition(path,before,after):
+    pinned=PAPER_RETAINED_MINUTE_PREFIX_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -186,6 +200,7 @@ def verify_scope(base,exact):
         need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
              or late_renewal_transition(path,before,after)
              or precallback_rebind_transition(path,before,after)
+             or retained_minute_prefix_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
