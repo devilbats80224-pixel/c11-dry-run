@@ -392,9 +392,44 @@ jobs:
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+  archival-market-proof:
+    name: C11 protected historical receipts without repetition
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      archived_sha: ${{ steps.proof.outputs.archived_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify complete protected receipts and unchanged archived inputs
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          log="$RUNNER_TEMP/c11-archive-proof.log"
+          if ! { python3 -B hosted_worker/test_c11_archival_reuse.py &&
+            python3 -B hosted_worker/c11_archival_reuse.py "$GITHUB_SHA"; } >"$log" 2>&1; then
+            {
+              echo '### Archived market coverage unavailable for this PR'
+              echo 'Step: bind protected October day-zero and 8 November proofs.'
+              echo 'Expected: the same exact historical dependencies and authentic passing upstream receipts.'
+              echo 'Actual and first detected failure:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
   hosted-case:
-    needs: [build-image, verified-snapshot]
-    if: needs.verified-snapshot.outputs.reused == ''
+    needs: [build-image, verified-snapshot, archival-market-proof]
+    if: needs.verified-snapshot.outputs.reused == '' && needs.archival-market-proof.result == 'success'
     name: C11 replay (${{ matrix.case }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -414,7 +449,10 @@ jobs:
       - name: Replay the same verified C11 artifact
         env:
           REPLAY_CASE: ${{ matrix.case }}
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
+          C11_ARCHIVED_MARKET_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
+        run: |
+          test "$GITHUB_SHA" = "$C11_ARCHIVED_MARKET_SHA"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
       - name: Prove restart handling for a durable simulated fill before acknowledgement
         if: ${{ matrix.case == 'warm' }}
         env:
@@ -422,7 +460,7 @@ jobs:
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case, verified-snapshot]
+    needs: [build-image, hosted-case, verified-snapshot, archival-market-proof]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -440,12 +478,13 @@ jobs:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
           SMOKE_SHA: ${{ needs.build-image.outputs.startup_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+          ARCHIVED_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
         run: |
-          if ! python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"; then
+          if ! (test "$ARCHIVED_SHA" = "$GITHUB_SHA" && python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"); then
             {
               echo '### C11 exact snapshot or fresh checks were not accepted'
               echo 'Expected: current sealed image and either all fresh cases or audited prior evidence with fresh startup.'
-              printf 'Actual: case=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_RESULT"
+              printf 'Actual: case=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

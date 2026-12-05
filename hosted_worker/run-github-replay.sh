@@ -1255,7 +1255,11 @@ case "$2" in package-entry)
         ;;
     cached-stale)
         cold "$2"
-        sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        if [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
+            test "$C11_ARCHIVED_MARKET_SHA" = "$effective_merge"
+        else
+            sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        fi
         ;;
     warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) mixed "$2";; *) cold "$2";; esac
 
@@ -1272,7 +1276,10 @@ case "$2" in
     mixed-unusable) nov_partition=6;;
     warm-terminal-gap) nov_partition=7;;
 esac
-if [ -n "$nov_partition" ]; then
+if [ -n "$nov_partition" ] && [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
+    test "$C11_ARCHIVED_MARKET_SHA" = "$effective_merge"
+    echo "C11_ARCHIVED_NOVEMBER_EVIDENCE_REBOUND $nov_partition"
+elif [ -n "$nov_partition" ]; then
     sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
     primary_pid=$!
     sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" &
