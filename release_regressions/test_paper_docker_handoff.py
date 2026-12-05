@@ -58,3 +58,31 @@ class DockerPaperHandoffTests(unittest.TestCase):
         with self.assertRaises(ReadinessError):
             verified_handoff(ci, before, before, known('d'),dict(offline,image=known('f')),
                              read_scope=verify_scope, authorizes=lambda _: False)
+
+    def test_stopped_container_matches_fixed_native_paper_boundary(self):
+        from copy import deepcopy
+        from paper_docker_handoff import verify_created_paper_container
+        image='sha256:'+'7'*64
+        app=dict(Image=image,Path='python',Args=['-B','/opt/c11_owned_modules/release_stage.py'],
+                 Mounts=[dict(Destination='/c11-paper',Type='volume',Name='verified-paper',RW=True),
+                         dict(Destination='/oi20-docker-publication',Type='volume',Name='verified-oi',RW=False)],
+                 Config=dict(User='1000:2000',Tty=False,Env=[
+                    'PYTHONPATH=/freqtrade:/opt/c11_worker:/opt/c11_worker/ports:/opt/c11_worker/sizing:/opt/c11_worker/strategy:/opt/c11:/opt/c11/transport']),
+                 HostConfig=dict(Privileged=False,ReadonlyRootfs=True,NetworkMode='public-paper',
+                                 CapDrop=['ALL'],CapAdd=None,SecurityOpt=['no-new-privileges'],
+                                 RestartPolicy={'Name':'no'},PublishAllPorts=False,PortBindings={}),
+                 State=dict(Status='created',Running=False))
+        def check(x):
+            return verify_created_paper_container(x,final_image=image,original_volume='verified-paper',
+                publication_volume='verified-oi',existing_public_network='public-paper')
+        self.assertEqual(check(app),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
+        for path,key,value in (('State','Running',True),('HostConfig','Privileged',True),
+                               ('HostConfig','NetworkMode','host'),('Config','Env',['FREQTRADE__ROGUE=true'])):
+            bad=deepcopy(app)
+            bad[path][key]=value
+            with self.subTest(key=key),self.assertRaises(ReadinessError):
+                check(bad)
+        bad=deepcopy(app)
+        bad['Mounts'][0]['Name']='wrong-ledger'
+        with self.assertRaises(ReadinessError):
+            check(bad)

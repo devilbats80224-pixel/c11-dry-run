@@ -104,3 +104,32 @@ def overlay_files(observed_config, verified_config, local_alias, stage_source, e
                 'COPY --chown=0:0 --chmod=0444 docker_paper_handoff.json /opt/c11_owned_modules/docker_paper_handoff.json\n')
     return {'Dockerfile':dockerfile.encode('ascii'),'stage_pin.py':rendered,
             'docker_paper_handoff.json':envelope}
+
+
+def verify_created_paper_container(inspect, *, final_image, original_volume, publication_volume,
+                                   existing_public_network):
+    """Inspect the exact stopped container before authorizing docker start."""
+    from check_effective_launch import launch, startup_environment
+    reason='C11_DOCKER_HANDOFF_EFFECTIVE_CONFIG_REFUSED'
+    require(type(inspect) is dict,reason)
+    config, host, state=(inspect.get(k) for k in ('Config','HostConfig','State'))
+    require(all(type(x) is dict for x in (config,host,state)),reason)
+    try:
+        profile=launch(inspect)
+    except (ValueError,TypeError,KeyError) as exc:
+        raise ValueError(reason) from exc
+    expected=sorted([
+        ('/c11-paper','volume',original_volume,True),
+        ('/oi20-docker-publication','volume',publication_volume,False),
+    ])
+    require(profile==(final_image,'python',('-B','/opt/c11_owned_modules/release_stage.py'),expected)
+            and state.get('Status')=='created' and state.get('Running') is False
+            and config.get('User')=='1000:2000' and config.get('Tty') is False
+            and startup_environment(config.get('Env'))=='pinned'
+            and host.get('Privileged') is False and host.get('ReadonlyRootfs') is True
+            and host.get('NetworkMode')==existing_public_network
+            and host.get('CapDrop')==['ALL'] and not host.get('CapAdd')
+            and host.get('SecurityOpt')==['no-new-privileges']
+            and host.get('RestartPolicy',{}).get('Name')=='no'
+            and host.get('PublishAllPorts') is False and not host.get('PortBindings'),reason)
+    return 'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED'
