@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind):
+def case(kind,advance_fives=0):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -40,6 +40,12 @@ def case(kind):
             v=float(100+(t//F)%7)
             st.advance(ClosedBar(t,max(proof.proven_at_ms,t+F),v,v+2,v-1,v+1,50.,5100.),
                        max(proof.proven_at_ms,t+F))
+        # A native 5m stream can already have advanced the original RPD
+        # into this quarter while the distinct terminal 1m coverage is absent.
+        for t in range(start,start+advance_fives*F,F):
+            b=ClosedBar(t,max(proof.proven_at_ms,t+F),100.,102.,99.,101.,50.,5150.)
+            store.record(symbol,F,(b,))
+            st.advance(b,b.received_ms)
         predecessor=st.pack()
         with store.db:
             store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,predecessor))
@@ -55,7 +61,7 @@ def case(kind):
         store.record(symbol,Q,quarters[-1:])
         lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
         out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
-        assert out,'C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED'
+        assert out,('C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED',advance_fives)
         assert [(j.start,j.stop) for j,_ in out]==[(start+M,start+3*M),(start+11*M,start+14*M)]
         for j,f in out:
             assert type(j) is MinuteHistoryJob and j.child().get('terminal_wire') is not True
@@ -162,4 +168,6 @@ def case(kind):
 
 for kind in ("quote-ulp","independent-5m"):
     case(kind)
+for n in (1,2):
+    case("quote-ulp",n)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')

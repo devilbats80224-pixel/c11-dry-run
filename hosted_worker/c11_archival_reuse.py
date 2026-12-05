@@ -75,6 +75,8 @@ PAPER_LATE_ONLY = {
 # Separately reviewed owner-only follow-up. Keep the protected predecessor
 # pin: CI verifies both the candidate transition and the protected lineage.
 PAPER_HELD_QUARTER_ONLY = {
+    'hosted_worker/source/c11_owned_modules/native_minute_admission_loop.py':
+        'a85698bcc9267a46ab1fb76b1c87bd1b0c7cb8a8d75d633c18b0724d4f10701e',
     'hosted_worker/source/c11_owned_modules/owner_wrapper.py':
         '8eaa55d15033362e47c97a3a1ad3a99b909ec80363563d6357503f221d72664f',
     'hosted_worker/source/c11_owned_modules/warm_release_binding.py':
