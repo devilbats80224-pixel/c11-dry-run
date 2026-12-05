@@ -1,6 +1,6 @@
 """Read-only protected-main release evidence. Never authorizes or starts a service."""
 from argparse import ArgumentParser
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from pathlib import Path
 import json
 import re
@@ -24,6 +24,16 @@ PROVENANCE_CHECKS=('macOS native release signature verifier',
 
 class ReadinessError(ValueError):
     pass
+
+
+def file_digest(stream, algorithm):
+    """Hash from the stream position; works on the Mac system Python 3.9."""
+    if algorithm != 'sha256':
+        raise ValueError('C11_HOST_HASH_ALGORITHM_NOT_SUPPORTED')
+    value=sha256()
+    for chunk in iter(lambda:stream.read(1024*1024),b''):
+        value.update(chunk)
+    return value
 
 
 def require(value, label):
