@@ -119,6 +119,20 @@ def late_renewal_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Exact current paper-owner transitions; both archives must still have unchanged reachability.
+PAPER_PRECALLBACK_REBIND_ONLY = {
+    'hosted_worker/source/c11_owned_modules/unified_owner.py': (frozenset(('b668c4b33893f064b7cdbd25e520e9e6b30951db1e434b8082a8d9082c420cad', 'ac70b3918287bc2c228ed113df5791b8b1ebba8fd72e9d51a35a0957ae0f6f83')),
+        '2579aefd9de8d892039acfcfc4738c8c1e15ac8b962727183d868814182197ac'),
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (frozenset(('51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191', '6fb6a30eec81659acb3931673620bf6857dc7a77ac437bd924599f6f0b9dd9d8')),
+        '4a0c47194d6fc37d65ca1e08be4787b512e7bc8d1faf317ba5c5a02cd224a58f'),
+}
+
+def precallback_rebind_transition(path,before,after):
+    pinned=PAPER_PRECALLBACK_REBIND_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -171,6 +185,7 @@ def verify_scope(base,exact):
         before,after=show(base,path),show(exact,path)
         need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
              or late_renewal_transition(path,before,after)
+             or precallback_rebind_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)

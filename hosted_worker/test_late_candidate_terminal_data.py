@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0,rotate_during_read=False):
+def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -120,6 +120,25 @@ def case(kind,advance_fives=0,rotate_during_read=False):
         scheduler.commit_and_decide=N(remaining=lambda:1000)
         scheduler.first_gate=FirstGate(observed.append)
         warm=WarmReleaseBinding(scheduler)
+        if early_rebind:
+            # Re-time only the synthetic history used in the earlier setup.
+            # Recreate the observed ordering: old scope fenced, a fresh
+            # confirmed batch durably lands all rows before the first minute.
+            from coordinator import Scope
+            original_scope=Scope(fact.pair,symbol,fact.generation-1,E,E+22_618)
+            clock[0]=E+36_146
+            with store.db:
+                store.db.execute('UPDATE candle SET received_ms=? WHERE symbol=? AND open_ms>=? AND received_ms>?',
+                                 (clock[0],symbol,start,clock[0]))
+            owner.tap.facts=lambda:(fact,)
+            owner.minute_admission=lane
+            bot.strategy=N(_c11_native_entry_owner=N(holds={fact.pair:original_scope},spent=set()))
+            bot._owned_revisit_no_positions=True
+            scheduler.warm=warm
+            scheduler.closed=False
+            scheduler.marker=None
+            scheduler.covers={}
+            scheduler.isolated_history=owner
 
         plan.verified_readiness_at=warm.readiness_at
         assert plan.confirmed_readable_scope(fact.pair,E) is None
@@ -127,7 +146,7 @@ def case(kind,advance_fives=0,rotate_during_read=False):
         assert not warm.prepare_late_close(owner,fact)
         assert plan.confirmed_readable_scope(fact.pair,E) is None
         assert not warm.prepare_late_close(owner,fact)
-        assert [json.loads(p)['stage'] for p in observed]==['SOURCE_NOT_CURRENT'], 'C11_LATE_HANDOFF_UNEXPLAINED_SOURCE_REFUSAL'
+        assert [json.loads(p)['stage'] for p in observed]==([] if early_rebind else ['SOURCE_NOT_CURRENT']), 'C11_LATE_HANDOFF_UNEXPLAINED_SOURCE_REFUSAL'
         active[0]=True
         # Verified 23:45 CKB and USUAL: identical OHLCV, with one
         # binary representational ULP only in independently summed quote.
@@ -144,19 +163,36 @@ def case(kind,advance_fives=0,rotate_during_read=False):
             with store.db:
                 store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',(symbol,Q,start))
                 store.db.execute('UPDATE candle SET close=100.5 WHERE symbol=? AND width=? AND open_ms=?',(symbol,F,start))
-        assert warm.prepare_late_close(owner,fact),(
+        if early_rebind:
+            # Old authority and absent current source both fail closed.
+            bot.feed.latest_owner_observation=()
+            scheduler._prepare_late_closes(bot)
+            assert not warm.readable
+            bot.feed.latest_owner_observation=(row,)
+            bot.strategy._c11_native_entry_owner.holds.clear()
+            scheduler._prepare_late_closes(bot)
+            assert not warm.readable
+            bot.strategy._c11_native_entry_owner.holds[fact.pair]=original_scope
+            scheduler._prepare_late_closes(bot)
+            assert plan.confirmed_readable_scope(fact.pair,E) is not None, 'C11_RECOVERED_EARLY_GENERATION_NOT_DELIVERED'
+            offered=[]
+            bot.strategy.analyze_pair=lambda pair:offered.append(pair)
+            assert scheduler.advise_managed_after_protection(bot,late_only=True)==1
+            assert offered==[fact.pair]
+        else:
+            assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
         assert not warm.prepare_late_close(owner,fact)
         packets=[json.loads(p) for p in observed]
-        assert [x['stage'] for x in packets]==['SOURCE_NOT_CURRENT','READABLE']
+        assert [x['stage'] for x in packets]==([] if early_rebind else ['SOURCE_NOT_CURRENT','READABLE'])
         assert all(set(x)=={'schema','symbol','generation','end_ms','observed_ms','stage'}
                    for x in packets), 'C11_LATE_DIAGNOSTIC_UNEXPECTED_FIELDS'
         assert store.range(symbol,F,start,start+F,wall())[0].quote==verified_quote
         if kind=='independent-5m':
             assert not store.range(symbol,Q,start,E,wall())
             assert store.range(symbol,F,start,start+F,wall())[0].close==100.5
-        orig=plan.provisional_scope(fact.pair,E)
+        orig=original_scope if early_rebind else plan.provisional_scope(fact.pair,E)
         assert orig is not None
         assert warm.arm_late(orig,fact.pair,E)
         p=warm.late[2]
@@ -236,4 +272,5 @@ for kind in ("quote-ulp","independent-5m"):
 for n in (1,2):
     case("quote-ulp",n)
 case('quote-ulp',rotate_during_read=True)
+case('quote-ulp',early_rebind=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')

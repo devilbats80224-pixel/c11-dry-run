@@ -244,8 +244,7 @@ class UnifiedScheduler:
         if type(getattr(history,'minute_admission',None)) is not MinuteAdmissionLoop:return
         now=self.wall()
         end=now//900_000*900_000
-        if (now<end+60_000 or
-                getattr(bot,'_owned_revisit_reconciled',False) is not True or
+        if (getattr(bot,'_owned_revisit_reconciled',False) is not True or
                 not (getattr(bot,'_owned_revisit_no_positions',False) is True or
                      getattr(bot,'_owned_revisit_protection_completed',False) is True)):
             return
@@ -258,7 +257,11 @@ class UnifiedScheduler:
             if (fact.pair,end) in getattr(owner,'spent',()):
                 continue
             try:
-                optional_observation(lambda:self.warm.prepare_late_close(history,fact),(history.store.db,))
+                first=getattr(owner,'holds',{}).get(fact.pair)
+                if now<end+60_000 and (type(first) is not Scope or first.generation>=fact.generation):
+                    continue
+                optional_observation(lambda:self.warm.prepare_late_close(history,fact,unresolved=first),
+                                     (history.store.db,))
             except (Refused,ValueError):
                 continue
 
@@ -522,7 +525,6 @@ class UnifiedScheduler:
                 or getattr(bot,'_owned_revisit_reconciled',False) is not True):
             return 0
         end,rows=self.plan.entries()
-        if late_only and self.wall()<end+60_000:return 0
         offered=0
         for row in rows:
             now=self.wall()
