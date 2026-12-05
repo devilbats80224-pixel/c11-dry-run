@@ -82,16 +82,16 @@ def verify_activation_assets():
 
 
 def activate():
-    # No env or CLI secrets. Fresh owner-reviewed thin layer only adds the
-    # separate immutable approval file and its digest baked into stage_pin.
+    # CLI remains on the existing immutable baked-review route. It never
+    # enrolls trust or selects standing authorization from caller input.
     if AUTH_SHA is None:
        print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
        return 2
     verified_manifest=check(verify_cold_content=False)
     import time
     from authorization_boundary import LISTA_REVIEW, denial_reason
-    from one_shot import OneShot
-    from retained_diagnostic import redacted_fd2_only
+    from lista_history_review import reviewed_history_quarantine
+    from stage_pin import HISTORY_PREP_ENABLED
     manifest=Path('/opt/c11_owned_modules/fresh_owner_scope.json')
     m=manifest.lstat()
     assert stat.S_ISREG(m.st_mode) and m.st_nlink==1 and (m.st_uid,m.st_gid)==(0,0) and stat.S_IMODE(m.st_mode)==0o444 and 0<m.st_size<=16384 and os.statvfs(manifest).f_flag&os.ST_RDONLY
@@ -101,8 +101,6 @@ def activate():
     if reason is not None:
        print('C11_BAKED_OWNER_SCOPE_REFUSED',reason,file=sys.stderr,flush=True)
        return 2
-    from lista_history_review import reviewed_history_quarantine
-    from stage_pin import HISTORY_PREP_ENABLED
     try:
        if json.loads(data)['schema']==LISTA_REVIEW and HISTORY_PREP_ENABLED is not True:
            raise ValueError('LISTA_HISTORY_PREP_MUST_BE_ENABLED')
@@ -111,6 +109,85 @@ def activate():
        print('C11_BAKED_OWNER_SCOPE_REFUSED LISTA_HISTORY_REVIEW_EVIDENCE_REFUSED',
              file=sys.stderr,flush=True)
        return 2
+    from one_shot import OneShot
+    return _activate_verified(verified_manifest, now, quarantined,
+                              lambda seed: OneShot(seed,data,AUTH_SHA,RUNTIME_SHA,CATALOG_SHA,now))
+
+
+def _prepare_standing_proof(gate, seed, runtime, catalog, now, scope_digest):
+    # An enrollment is supplied only by a trusted in-process host adapter.
+    # Do not read keys, trust pins or release policy from launch arguments.
+    from one_shot import StandingOneShot
+    proof=StandingOneShot(seed,gate,runtime,catalog,now,scope_digest)
+    proof._check_current()
+    return proof
+
+
+def _standing_transport_gate(ticket, signature, release_public_key, expected, policy_public_key,
+                             reply_fd, request_fd, now):
+    """Join independently enrolled trust to the existing relay; the wire has no pins."""
+    from standing_launch_wire import PolicyWire
+    from standing_release_gate import StandingReleaseGate
+    return StandingReleaseGate(ticket,signature,release_public_key,expected,policy_public_key,
+                               PolicyWire(reply_fd,request_fd),now)
+
+
+def activate_standing_transport(ticket, signature, *, release_public_key, expected,
+                                policy_public_key, inherited_history_quarantine,
+                                reply_fd, request_fd):
+    """Internal entry for the trusted launcher; never a CLI or environment input."""
+    from contextlib import redirect_stdout
+    from binding import Hold
+    import time
+    try:
+       gate=_standing_transport_gate(ticket,signature,release_public_key,expected,policy_public_key,
+                                    reply_fd,request_fd,lambda:time.time_ns()//1_000_000)
+       # The attach stdout is the reply protocol, including during native checks.
+       with redirect_stdout(sys.stderr):
+           return activate_standing(gate,inherited_history_quarantine=inherited_history_quarantine)
+    except (Hold,OSError):
+       print('C11_STANDING_TRANSPORT_REFUSED',file=sys.stderr,flush=True)
+       return 2
+
+
+def activate_standing(gate, *, inherited_history_quarantine):
+    """Internal entry for an independently enrolled host adapter, not a CLI."""
+    import time
+    from binding import canonical, Hold
+    from standing_release_gate import StandingReleaseGate
+    from c11_v4_pin import REVIEWED_SCOPE
+    if (AUTH_SHA is not None or type(gate) is not StandingReleaseGate or
+         type(inherited_history_quarantine) is not tuple or
+         any(type(item) is not str or not item for item in inherited_history_quarantine) or
+         len(set(inherited_history_quarantine))!=len(inherited_history_quarantine)):
+       return 2
+    try:
+       gate.assert_current()
+       verified_manifest=check(verify_cold_content=False)
+       now=lambda:time.time_ns()//1_000_000
+       scope_digest=sha256(canonical({
+           "runtime_scope":REVIEWED_SCOPE,
+           "history_quarantine":inherited_history_quarantine,
+       })).hexdigest()
+       return _activate_verified(verified_manifest, now, inherited_history_quarantine,
+            lambda seed: _prepare_standing_proof(gate,seed,RUNTIME_SHA,CATALOG_SHA,now,scope_digest))
+    except Hold:
+       print('C11_STANDING_ENTRY_REFUSED',file=sys.stderr,flush=True)
+       return 2
+
+
+def _emit_reviewed_run_phase(label, status):
+    # This marker means the native worker is about to enter its run loop.
+    # It is not a strategy verdict or first-close health result.
+    if label == 'NATIVE_WORKER_RUN':
+       status('NATIVE_RUN_ENTERED')
+    elif label == 'READONLY_LINEAGE_REVERIFIED':
+       status(label)
+
+
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
+    from retained_diagnostic import redacted_fd2_only
+    from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
     sources=installed_sources(verified_manifest,now())
     from c11_v4_pin import REVIEWED_MOUNT, REVIEWED_SCOPE
@@ -130,7 +207,7 @@ def activate():
     from stage_pin import OPG_REVISION_REVIEW_SHA
     from reviewed_opg_selector import installed_review
     revision=installed_review(OPG_REVISION_REVIEW_SHA,RUNTIME_SHA,now())
-    proof=OneShot(seed,data,AUTH_SHA,RUNTIME_SHA,CATALOG_SHA,now)
+    proof=prepare_proof(seed)
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)
@@ -143,7 +220,7 @@ def activate():
         'NATIVE_CONFIG','NATIVE_WORKER_CONSTRUCTOR','NATIVE_WORKER_RUN'))
     def phase(label):
        nonlocal last_phase
-       if label=='READONLY_LINEAGE_REVERIFIED':status(label)
+       _emit_reviewed_run_phase(label,status)
        if label in allowed_phases:last_phase=label
     try:
        def record(_pair,_status):return None
@@ -179,9 +256,103 @@ def c11_locked_scope():
     return ScopedSeedFactory(review_catalog=Path('/opt/c11-reviewed-seeds'),review_pin=CATALOG_SHA,
                 runtime_manifest_sha=RUNTIME_SHA,expected_manifest_sha=RUNTIME_SHA,isolated_test=False)
 
+def _read_standing_record(path, name, limit, *, must_be_root):
+    from binding import canonical, load
+    def read(root, filename, limit, *, must_be_root):
+        fd=os.open(filename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
+        with os.fdopen(fd,'rb') as stream:
+            before=os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode)
+                    or (must_be_root and before.st_uid!=0)
+                    or before.st_mode&0o022 or before.st_nlink!=1
+                    or not os.fstatvfs(fd).f_flag&os.ST_RDONLY or not 1<=before.st_size<=limit):
+                raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
+            data=stream.read(limit+1)
+            after=os.fstat(fd)
+            identity=lambda item: (item.st_dev,item.st_ino,item.st_size,item.st_uid,item.st_mode,
+                                   item.st_nlink,item.st_mtime_ns,item.st_ctime_ns)
+            if len(data)!=before.st_size or identity(before)!=identity(after):
+                raise PermissionError('C11_STANDING_BOOTSTRAP_FILE_REFUSED')
+        doc=load(data,limit)
+        if data!=canonical(doc):
+            raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
+        return doc,data
+
+    directory=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        st=os.fstat(directory)
+        if ((must_be_root and st.st_uid!=0) or st.st_mode&0o022
+                or not os.fstatvfs(directory).f_flag&os.ST_RDONLY):
+            raise PermissionError('C11_STANDING_BOOTSTRAP_MOUNT_REFUSED')
+        return read(directory,name,limit,must_be_root=must_be_root)
+    finally:
+        os.close(directory)
+
+
+
+def _standing_entry_inputs():
+    """Fixed, release-independent trust pin and a separate per-attempt envelope."""
+    import re,time
+    from stage_pin import STANDING_TRUST_SHA
+    from binding import load
+    from standing_release_receipt import BINDINGS, verify
+
+    # Only independently enrolled PUBLIC trust is provisioned in the sealed image.
+    # Docker Desktop file sharing doesn't preserve the host UID reliably, so a
+    # host bind can carry only untrusted signed data, never a trust anchor.
+    pins,payload=_read_standing_record('/opt/c11_owned_modules','standing_public_trust.json',1024,must_be_root=True)
+    envelope,_=_read_standing_record('/run/c11-standing-inputs','release.json',24576,must_be_root=False)
+    if (type(STANDING_TRUST_SHA) is not str or sha256(payload).hexdigest()!=STANDING_TRUST_SHA
+            or set(pins)!={'schema','release_public_key','policy_public_key','scope_digest','ledger_digest'}
+            or pins['schema']!='C11_STANDING_ENTRY_TRUST_V1'
+            or set(envelope)!={'schema','ticket','signature','history_quarantine'}
+            or envelope['schema']!='C11_STANDING_ENTRY_ENVELOPE_V1'):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_TRUST_REFUSED')
+
+    def hexbytes(doc,key,maximum):
+        v=doc[key]
+        if type(v) is not str or not 1<=len(v)//2<=maximum or not re.fullmatch(r'(?:[0-9a-f]{2})+',v):
+            raise ValueError('C11_STANDING_BOOTSTRAP_RECORD_REFUSED')
+        return bytes.fromhex(v)
+    ticket=hexbytes(envelope,'ticket',8192)
+    attempt=load(ticket,8192)
+    scope=tuple(envelope['history_quarantine']) if type(envelope['history_quarantine']) is list else None
+    if (scope is None or not BINDINGS.issubset(attempt)
+            or any(attempt[k]!=pins[k] for k in ('scope_digest','ledger_digest'))
+            or attempt['candidate_runtime']!=RUNTIME_SHA or attempt['catalog_digest']!=CATALOG_SHA):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_BINDING_REFUSED')
+    signature=hexbytes(envelope,'signature',72)
+    release_key=hexbytes(pins,'release_public_key',65)
+    policy_key=hexbytes(pins,'policy_public_key',65)
+    expected={k:attempt[k] for k in BINDINGS}
+    if release_key==policy_key or not verify(ticket,signature,release_key,expected,time.time_ns()//1_000_000):
+        raise PermissionError('C11_STANDING_BOOTSTRAP_SIGNATURE_REFUSED')
+    # The gate still independently verifies the signature and current live
+    # policy twice before writing through the normal one-shot native lock.
+    return dict(ticket=ticket,signature=signature,release_public_key=release_key,
+                expected=expected,policy_public_key=policy_key,
+                inherited_history_quarantine=scope,reply_fd=0,request_fd=1)
+
+
+def dispatch_entry(argv, legacy, standing, *, standing_required):
+    if not argv:
+        if standing_required is False:
+            return legacy()
+        from binding import Hold
+        try:
+            if standing_required is not True:
+                raise ValueError('C11_STANDING_ENTRY_FLAG_INVALID')
+            return standing(**_standing_entry_inputs())
+        except (ImportError, OSError, ValueError, TypeError, Hold):
+            print('C11_STANDING_ENTRY_EVIDENCE_UNAVAILABLE',file=sys.stderr,flush=True)
+            return 2
+    print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
+    return 2
+
+
 if __name__=='__main__':
     if sys.argv[1:]==['--review-self-check']:check()
-    elif not sys.argv[1:]:raise SystemExit(activate())
     else:
-       print('C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY',file=sys.stderr,flush=True)
-       raise SystemExit(2)
+       import stage_pin
+       raise SystemExit(dispatch_entry(sys.argv[1:],activate,activate_standing_transport,
+                                     standing_required=getattr(stage_pin,'STANDING_ENTRY_REQUIRED', False)))

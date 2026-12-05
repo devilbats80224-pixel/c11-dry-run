@@ -21,6 +21,12 @@ def download(root, symbol, day, channel):
     for ext in ('', '.CHECKSUM'):
         run(['curl', '-fsSL', '--retry', '2', '--max-time', '30',
              '-o', str(path) + ext, f'{SOURCE}/{suffix}/{name}{ext}'], check=True)
+    verify(root, symbol, day, channel)
+
+
+def verify(root, symbol, day, channel):
+    name = f'{symbol}-{channel}-{day}.zip'
+    path = root / name
     pin, announced = Path(str(path) + '.CHECKSUM').read_text().split()
     if announced.lstrip('*') != name or len(pin) != 64:
         raise ValueError(f'C11_NOV01_ARCHIVE_CHECKSUM_FORMAT {name}')
@@ -39,6 +45,16 @@ def download(root, symbol, day, channel):
 
 def main():
     root = Path(sys.argv[1])
+    if len(sys.argv) == 3 and sys.argv[2] == '--verify-only':
+        files = sorted(root.glob('*.zip'))
+        if not files:
+            raise ValueError('C11_NOV01_ARCHIVE_INVENTORY_EMPTY')
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            def verify_file(file):
+                symbol, channel, day = file.stem.split('-', 2)
+                verify(root, symbol, day, channel)
+            list(workers.map(verify_file, files))
+        return
     root.mkdir(mode=0o755)
     with ThreadPoolExecutor(max_workers=8) as workers:
         pending = [workers.submit(download, root, symbol, day, channel)

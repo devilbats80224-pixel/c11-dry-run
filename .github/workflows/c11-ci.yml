@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_focus:
+        description: "Only run the isolated C11 enrollment and issuance checks (not merge evidence)"
+        default: false
+        type: boolean
+      release_package:
+        description: "Also build and start-check the exact isolated candidate package without replay"
+        default: false
+        type: boolean
 permissions:
   contents: read
   statuses: read
@@ -11,7 +20,146 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  release-focused:
+    name: C11 focused enrollment and issuance checks
+    if: github.event_name == 'workflow_dispatch' && inputs.release_focus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test exact commit without Worker replay or deployment
+        env:
+          PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          log="$RUNNER_TEMP/c11-release-focused.log"
+          if ! {
+            python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py' &&
+            python3 -B -m unittest release_regressions/test_independent_release_review.py release_regressions/test_mac_admin_registration.py release_regressions/test_mac_policy_boot.py release_regressions/test_mac_first_enrollment_apply.py
+          } >"$log" 2>&1; then
+            {
+              echo '### C11 focused release validation failed'
+              echo 'Step: exact public enrollment and independent release authorization tests.'
+              echo 'Expected: approved exact bindings pass; changes, foreign scope and missing approval are refused.'
+              echo 'Actual and first confirmed failing case:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          echo 'This manual result does not count as PR merge evidence or authorize deployment.' >> "$GITHUB_STEP_SUMMARY"
+  release-package-focus:
+    name: C11 exact candidate image and standing handoff
+    if: github.event_name == 'workflow_dispatch' && inputs.release_focus && inputs.release_package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exactly once and verify offline packaged startup
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage=initial-build
+          test_package() {
+            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-build" build-only "$RUNNER_TEMP/c11-artifact" || return
+            stage=exact-commit-binding
+            test "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")" = "$GITHUB_SHA" || return
+            stage=offline-entry
+            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-startup" standing-handoff "$RUNNER_TEMP/c11-artifact" || return
+          }
+          if ! test_package; then
+            {
+              echo '### Exact candidate package failed'
+              echo "Step and earliest failure: $stage"
+              echo 'Expected: exact candidate ARM64 build and an offline entry check on that image.'
+              echo 'Actual: stage returned nonzero; see the typed error in the corresponding step.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo 'Manual isolated candidate startup; not the required PR result and not an authorization to deploy.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-arm64-candidate-offline-startup-only
+          path: ${{ runner.temp }}/c11-artifact
+          if-no-files-found: error
+  macos-native-signature:
+    if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
+    name: macOS native release signature verifier
+    runs-on: macos-15
+    timeout-minutes: 8
+    outputs:
+      merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
+    steps:
+      - name: Check out the same candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify pinned Ed25519 and P-256 without installing a service
+        run: |
+          out="$RUNNER_TEMP/c11-mac-policy-staging"
+          mkdir "$out"
+          if ! sh release_regressions/macos/check-native-signature.sh --archive "$out/c11-macos-policy-staging.tar.gz"; then
+            {
+              echo '### macOS signature verifier failed'
+              echo 'Step: compile and run the native verifier.'
+              echo 'Cases: known-good signatures, malformed input, and host paper-receipt validation.'
+              echo 'Expected: the host accepts only a correctly signed, current, exact paper receipt; bad inputs are refused.'
+              echo 'Actual: compiler or fixture runner returned nonzero. See log for the first failing case.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git rev-parse HEAD > "$out/source.sha"
+          printf '%s\n' 'UNSIGNED_STAGING_ONLY_NOT_ENROLLED_DO_NOT_INSTALL' > "$out/STAGING_ONLY"
+          (cd "$out" && shasum -a 256 c11-macos-policy-staging.tar.gz source.sha STAGING_ONLY > SHA256SUMS)
+      - name: Verify detached one-time admin layout on the actual packaged launcher
+        run: |
+          if ! python3 -E -B release_regressions/mac_staging_archives.py --test-ci-install-plan "$RUNNER_TEMP/c11-mac-policy-staging"; then
+            {
+              echo '### macOS admin layout validation failed'
+              echo 'Step: derive a standalone on-demand system daemon from the tested archive.'
+              echo 'Case: exact packaged payload and socket specification.'
+              echo 'Expected: fixed executable and socket, no auto-start or installation grant.'
+              echo 'Actual: package or launchd specification refused; see the typed diagnostic above.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Verify one launchd registration serves successive clients after readiness
+        run: |
+          log="$RUNNER_TEMP/c11-launchd-socket.log"
+          if ! python3 -I -B release_regressions/macos/test-launchd-socket-handoff.py >"$log" 2>&1; then
+            {
+              echo '### macOS socket handoff failed'
+              echo 'Step: exercise isolated native launchd registration and readiness.'
+              echo 'Case: early refusal, then two independent clients using the same registration.'
+              echo 'Expected: no application reply before readiness regardless of socket pathname; after readiness both clients receive the exact fixture reply.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Verify exact enrollment and refusal cases
+        run: PYTHONPATH=release_regressions python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py'
+      - name: Seal exact macOS checkout after tests
+        id: mac_source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "merge_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Publish the tested unsigned Mac launcher for signing review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-macos-policy-staging-unsigned
+          path: ${{ runner.temp }}/c11-mac-policy-staging
+          if-no-files-found: error
   portable-eager:
+    if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: Run unchanged portable checks alongside ARM64
     outputs:
       merge_sha: ${{ steps.portable_source.outputs.merge_sha }}
@@ -48,6 +196,8 @@ jobs:
         run: python3 -I -B release_regressions/check_public_tracked_files.py
       - name: Require packaged continuation coverage
         run: python3 -I -B hosted_worker/test_required_native_handoff_ci.py
+      - name: Verify Mac archive review and rejection without running the package
+        run: python3 -E -B release_regressions/test_mac_staging_archives.py
       - name: Verify safe native replay failure diagnostics
         run: python3 -I -B hosted_worker/test_replay_public_diagnostics.py
       - name: Run portable regression tests
@@ -112,8 +262,8 @@ jobs:
           echo "merge_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
   portable-checks:
     name: Portable checks (no full Worker replay)
-    needs: [portable-eager, hosted-worker]
-    if: ${{ !cancelled() }}
+    needs: [portable-eager, hosted-worker, macos-native-signature]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.release_focus) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -121,12 +271,15 @@ jobs:
         env:
           PORTABLE_RESULT: ${{ needs.portable-eager.result }}
           PORTABLE_SHA: ${{ needs.portable-eager.outputs.merge_sha }}
+          MAC_RESULT: ${{ needs.macos-native-signature.result }}
+          MAC_SHA: ${{ needs.macos-native-signature.outputs.merge_sha }}
         run: |
-          if ! (test "$PORTABLE_RESULT" = success && test "$PORTABLE_SHA" = "$GITHUB_SHA"); then
+          if ! (test "$PORTABLE_RESULT" = success && test "$PORTABLE_SHA" = "$GITHUB_SHA" && test "$MAC_RESULT" = success && test "$MAC_SHA" = "$GITHUB_SHA"); then
             {
               echo '### C11 portable evidence missing'
               echo 'Step: verify portable checks ran on this exact checkout.'
               printf 'Expected: success for %s; actual: %s for %s.\n' "$GITHUB_SHA" "$PORTABLE_RESULT" "$PORTABLE_SHA"
+              printf 'macOS: expected success for %s; actual: %s for %s.\n' "$GITHUB_SHA" "$MAC_RESULT" "$MAC_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -185,10 +338,28 @@ jobs:
         run: python3 -I -B release_regressions/check_c11_recovery_ci_union.py
       - name: Require a traceable version record for this PR
         run: python3 -I -B release_regressions/check_version_record.py HEAD^1 HEAD^2
+      - name: Keep early checks separate and final checks mandatory
+        run: |
+          log="$RUNNER_TEMP/c11-parallel-graph.log"
+          if ! python3 -I -B release_regressions/test_parallel_portable_workflow.py >"$log" 2>&1; then
+            {
+              echo '### C11 workflow dependency regression'
+              echo 'Step: verify job scheduling and fail-closed dependencies.'
+              echo 'Expected: portable work starts independently; the required result still combines all exact checks.'
+              echo 'Actual and first detected cause:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
       - run: python3 -I -B hosted_worker/test_stage_archive_cache.py
       - run: python3 -I -B hosted_worker/test_history_rejection.py
       - name: Verify fixture scope for full and reuse builds
         run: python3 -I -B hosted_worker/test_replay_fixture_scope.py
+      - name: Verify complete, corrupt, and changed-source history snapshots
+        run: python3 -B hosted_worker/test_full_history_snapshot.py
+      - name: Verify package replay overlap and failure propagation
+        run: python3 -I -B hosted_worker/test_package_proof_overlap.py
       - name: Build the exact image and run required fresh package checks
         env:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
@@ -221,9 +392,44 @@ jobs:
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+  archival-market-proof:
+    name: C11 protected historical receipts without repetition
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      archived_sha: ${{ steps.proof.outputs.archived_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify complete protected receipts and unchanged archived inputs
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          log="$RUNNER_TEMP/c11-archive-proof.log"
+          if ! { python3 -B hosted_worker/test_c11_archival_reuse.py &&
+            python3 -B hosted_worker/c11_archival_reuse.py "$GITHUB_SHA"; } >"$log" 2>&1; then
+            {
+              echo '### Archived market coverage unavailable for this PR'
+              echo 'Step: bind protected October day-zero and 8 November proofs.'
+              echo 'Expected: the same exact historical dependencies and authentic passing upstream receipts.'
+              echo 'Actual and first detected failure:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
   hosted-case:
-    needs: [build-image, verified-snapshot]
-    if: needs.verified-snapshot.outputs.reused == ''
+    needs: [build-image, verified-snapshot, archival-market-proof]
+    if: needs.verified-snapshot.outputs.reused == '' && needs.archival-market-proof.result == 'success'
     name: C11 replay (${{ matrix.case }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -243,7 +449,10 @@ jobs:
       - name: Replay the same verified C11 artifact
         env:
           REPLAY_CASE: ${{ matrix.case }}
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
+          C11_ARCHIVED_MARKET_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
+        run: |
+          test "$GITHUB_SHA" = "$C11_ARCHIVED_MARKET_SHA"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
       - name: Prove restart handling for a durable simulated fill before acknowledgement
         if: ${{ matrix.case == 'warm' }}
         env:
@@ -251,7 +460,7 @@ jobs:
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case, verified-snapshot]
+    needs: [build-image, hosted-case, verified-snapshot, archival-market-proof]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -269,12 +478,13 @@ jobs:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
           SMOKE_SHA: ${{ needs.build-image.outputs.startup_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
+          ARCHIVED_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
         run: |
-          if ! python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"; then
+          if ! (test "$ARCHIVED_SHA" = "$GITHUB_SHA" && python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"); then
             {
               echo '### C11 exact snapshot or fresh checks were not accepted'
               echo 'Expected: current sealed image and either all fresh cases or audited prior evidence with fresh startup.'
-              printf 'Actual: case=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_RESULT"
+              printf 'Actual: case=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

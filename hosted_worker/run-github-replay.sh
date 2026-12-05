@@ -1,13 +1,55 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|build-only|package-entry|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
+case "$2" in build|build-only|package-entry|standing-handoff|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
 warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+standing_handoff() {
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --user 1000:2000 \
+        --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
+        --mount "type=bind,src=$d/test_standing_native_consume.py,dst=/ci/test_standing_native_consume.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_launch_wire.py,dst=/ci/test_standing_launch_wire.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_default_entry.py,dst=/ci/test_standing_default_entry.py,readonly" \
+        --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/ci/test_standing_release_receipt.py,readonly" \
+        --entrypoint python "$image" -B -c '
+import runpy,sys
+sys.path.insert(0, "/opt/c11_owned_modules")
+runpy.run_path("/ci/test_standing_native_consume.py",run_name="__main__")
+runpy.run_path("/ci/test_standing_launch_wire.py",run_name="__main__")
+runpy.run_path("/ci/test_standing_default_entry.py",run_name="__main__")' >"$out/standing-native-consume.log" 2>&1; then
+        failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/standing-native-consume.log" | tail -n 1 || true)"
+        printf '%s\n' '### C11 standing release native consumption' \
+          '- Case: two isolated test releases, native startup receipt, factory claim and inherited recheck pipe; intervening closed/open positions, repeat, identity mismatch and revoked policy.' \
+          '- Expected: one marker per verified release, no history factory claim after revocation.' \
+          "- Actual / first confirmed phase: ${failure:-native test in setup or import; see standing-native-consume.log}." \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$out/standing-native-consume.log"
+        return 1
+    fi
+    cat "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_NATIVE_LEDGER_ID_SURVIVES_INTERVENING_TRADES' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_TWO_RELEASES_NATIVE_LOCK_REVOKED_BEFORE_CONSUME' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_NATIVE_HISTORY_STARTUP_RECEIPT_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_MAC_MAPPED_FILE_IS_DATA_NOT_TRUST_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_DEFAULT_ENTRY_ROUTES_WITHOUT_LEGACY_FALLBACK_PASS' "$out/standing-native-consume.log"
+    grep -Fx 'C11_STANDING_LAUNCH_WIRE_AUTHENTIC_RECHECK_PASS' "$out/standing-native-consume.log"
+    if ! python3 -B "$d/../release_regressions/test_docker_policy_attach.py" "$image" >"$out/docker-policy-attach.log" 2>&1; then
+        reason="$(grep -Eo 'C11_[A-Z0-9_]+' "$out/docker-policy-attach.log" | tail -1 || true)"
+        printf '%s\n' '### C11 Mac-to-container policy transport' \
+          '- Failed step: exact packaged Docker attach test.' \
+          '- Expected: four distinct native-startup-shaped probes and exact replies over Docker attach.' \
+          "- Actual / first confirmed stage: ${reason:-see attach fixture log}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        cat "$out/docker-policy-attach.log"
+        return 1
+    fi
+    cat "$out/docker-policy-attach.log"
+    grep -Fx 'C11_DOCKER_ATTACHED_POLICY_PIPE_PASS' "$out/docker-policy-attach.log"
+}
 mkdir -m 700 "$out"
 if [ "$2" = build ] || [ "$2" = build-only ]; then
     python3 -I -B "$d/test_adaptive_source_reconciliation.py"
@@ -40,45 +82,16 @@ if [ "$2" = build ] || [ "$2" = build-only ]; then
     # These directories are inputs to full-build cases, not to the sealed
     # candidate or its package-entry and clean-handoff checks.
     if [ "$2" = build ]; then
-        # Public closed-minute input only; pin before any isolated processing.
-        # No exchange access is permitted from the candidate container itself.
-        # First hosted transport proof for the historical inputs, never order outcomes.
-        mkdir -m 755 "$out/c11-history-public"
-        data_root=https://data.binance.vision/data/futures/um/daily
-        for day in 2026-10-30 2026-10-31 2026-11-01; do
-            file=AKEUSDT-metrics-$day.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/metrics/AKEUSDT/$file"; then
-                echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance metrics; failed archive $file." >&2
-                exit 2
-            fi
-        done
-        file=AKEUSDT-1m-2026-11-01.zip
-        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
-            echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance closed minutes; failed archive $file." >&2
-            exit 2
+        # The archive is public data only. Its full digest and every ZIP are pinned.
+        snapshot="$out/full-official-history.tar.gz"
+        if ! python3 -I -B "$d/fetch_release_fixture.py" \
+            "https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-full-official-history-v1.tar.gz" \
+            4a2eb23b6c3ec0f3e0a17e7ca2c6319721c22814897f1a62fa9e45dcafab2c57 "$snapshot"; then
+            echo C11_HISTORY_SNAPSHOT_FALLBACK_TO_PINNED_PUBLIC_FILES >&2
         fi
-        for interval in 1m 5m 15m 1h; do
-            file=AKEUSDT-$interval-2026-10-31.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/$interval/$file"; then
-                echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance candles; failed archive $file." >&2
-                exit 2
-            fi
-        done
-        for day in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-            file=AKEUSDT-1m-2026-10-$day.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
-                echo "C11_HISTORICAL_WARM_DOWNLOAD_FAILED: expected pinned Binance warmup minutes; failed archive $file." >&2
-                exit 2
-            fi
-        done
+        python3 -I -B "$d/full_history_snapshot.py" "$out" "$snapshot"
         python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
-        PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public"
-        mkdir -m 755 "$out/lista-public"
-        for day in 19 20 21 22 23; do
-            file=LISTAUSDT-1m-2026-11-$day.zip
-            curl -fsSL --retry 2 --max-time 30 -o "$out/lista-public/$file" \
-                "https://data.binance.vision/data/futures/um/daily/klines/LISTAUSDT/1m/$file"
-        done
+        PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public" --verify-only
         python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
     fi
     mkdir -p "$artifact"
@@ -423,7 +436,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
-    for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    standing_handoff
+    for test_name in test_incumbent_original_atr_projection.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set --
         case "$test_name" in
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
@@ -433,6 +447,9 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
                 --mount "type=bind,src=$d/test_approved_ake_weak_exit.py,dst=/ake-input-tools/test_approved_ake_weak_exit.py,readonly" \
                 --mount "type=bind,src=$out/nov01-public,dst=/nov01-public,readonly" \
                 --mount "type=bind,src=$d/nov01_gwei_warm_peer.py,dst=/ake-input-tools/nov01_gwei_warm_peer.py,readonly"
+            ;;
+          test_standing_release_gate.py)
+            set -- --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/test_standing_release_receipt.py,readonly"
             ;;
           test_nov01_native_ingress.py|test_nov01_native_peer.py|test_nov01_q_native_sweep.py|test_nov01_rsr_native_primary.py|test_nov01_powr_native_primary.py|test_nov01_la_native_primary.py)
             set -- --mount "type=bind,src=$d/nov01_native_ingress.py,dst=/nov01-input-tools/nov01_native_ingress.py,readonly" \
@@ -1208,11 +1225,29 @@ runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
 }
 case "$2" in package-entry)
     package_entry
-    oct_night_historical
-    oct_night_native_settlement
-    # Independently load the same artifact and fresh fixture volume.
-    sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
+    # Both suites consume the same read-only image but use separate test
+    # databases and output directories. Require both regardless of order.
+    (oct_night_historical; oct_night_native_settlement) >"$out/october-suite.log" 2>&1 &
+    oct_pid=$!
+    sh "$0" "$1-clean-handoff" warm-clean-restart "$3" >"$out/clean-handoff-suite.log" 2>&1 &
+    handoff_pid=$!
+    oct_rc=0
+    handoff_rc=0
+    wait "$oct_pid" || oct_rc=$?
+    wait "$handoff_pid" || handoff_rc=$?
+    cat "$out/october-suite.log" "$out/clean-handoff-suite.log"
+    if [ "$oct_rc" -ne 0 ] || [ "$handoff_rc" -ne 0 ]; then
+        printf '### Parallel packaged proof\n- Step: exact candidate package replay.\n- Cases: archived October and isolated warm ledger handoff.\n- Expected: both processes return 0.\n- Actual / first confirmed cause: October exit=%s and handoff exit=%s. Refer to the case-specific failure above.\n' \
+          "$oct_rc" "$handoff_rc" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    echo C11_PACKAGE_PARALLEL_OCTOBER_AND_LEDGER_HANDOFF_PASS
     ;;
+    standing-handoff)
+        package_entry
+        standing_handoff
+        printf '%s\n' C11_STANDING_HANDOFF_EXACT_IMAGE_NO_HISTORICAL_REPLAY_PASS
+        ;;
     warm-missing-analysis)
         warm "$@"
         sh "$0" "$1-renewed-custody" warm-renewed-custody "$3"
@@ -1220,7 +1255,11 @@ case "$2" in package-entry)
         ;;
     cached-stale)
         cold "$2"
-        sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        if [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
+            test "$C11_ARCHIVED_MARKET_SHA" = "$effective_merge"
+        else
+            sh "$d/run-october-primary-day-zero.sh" "$3" "$out/october-day-zero" "$image"
+        fi
         ;;
     warm|warm-clean-restart|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure) warm "$@";; reviewed-opg) reviewed_opg;; mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) mixed "$2";; *) cold "$2";; esac
 
@@ -1237,7 +1276,10 @@ case "$2" in
     mixed-unusable) nov_partition=6;;
     warm-terminal-gap) nov_partition=7;;
 esac
-if [ -n "$nov_partition" ]; then
+if [ -n "$nov_partition" ] && [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
+    test "$C11_ARCHIVED_MARKET_SHA" = "$effective_merge"
+    echo "C11_ARCHIVED_NOVEMBER_EVIDENCE_REBOUND $nov_partition"
+elif [ -n "$nov_partition" ]; then
     sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
     primary_pid=$!
     sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" &

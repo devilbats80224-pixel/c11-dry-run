@@ -1,0 +1,67 @@
+name: C11 reusable protected artifact signer
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  subject:
+    name: Verify exact merged artifact for provenance
+    if: github.repository == 'devilbats80224-pixel/c11-dry-run' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_ref == 'devilbats80224-pixel/c11-dry-run/.github/workflows/c11-release-provenance.yml@refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      digest: ${{ steps.subject.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b174b5f1214807be5ebfd5f7fc6540f59591e104
+          persist-credentials: false
+      - name: Verify exact-head checks and original artifact bytes
+        id: subject
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! python3 -E -B release_regressions/prepare_github_release_provenance.py "$EXPECTED_COMMIT" "$RUNNER_TEMP/c11-checked-artifact.zip" >"$RUNNER_TEMP/subject.json" 2>"$RUNNER_TEMP/subject.err"; then
+            {
+              echo '### C11 release provenance withheld'
+              echo 'Step: verify release subject. Case: exact protected-main commit, checks and ZIP.'
+              echo 'Expected: one merged, successful PR artifact of the same tree.'
+              echo 'Actual: verification refused. First confirmed diagnostic:'
+              grep -E '^C11_[A-Z0-9_]+$' "$RUNNER_TEMP/subject.err" || echo 'C11_PROVENANCE_SOURCE_UNAVAILABLE'
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          digest="$(jq -er '.artifact | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/subject.json")"
+          printf 'digest=%s\n' "$digest" >>"$GITHUB_OUTPUT"
+  attest:
+    name: Publish short-lived GitHub artifact proof, not launch consent
+    if: github.repository == 'devilbats80224-pixel/c11-dry-run' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_ref == 'devilbats80224-pixel/c11-dry-run/.github/workflows/c11-release-provenance.yml@refs/heads/main'
+    needs: subject
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - id: publish
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: c11-arm64-replay-image.zip
+          subject-digest: ${{ needs.subject.outputs.digest }}
+          predicate-type: https://github.com/devilbats80224-pixel/c11-dry-run/release-artifact/v1
+          predicate: '{"purpose":"artifact_provenance_only","authorization":false}'
+      - name: Write bounded provenance failure summary
+        if: failure()
+        run: |
+          {
+            echo '### C11 GitHub proof was not published'
+            echo 'Step: publish the short-lived attestation for the verified archive digest.'
+            echo 'Case: protected-main publish. Expected: one proof linked to that digest.'
+            echo 'Actual: GitHub attest action failed; last success was exact artifact verification.'
+          } >>"$GITHUB_STEP_SUMMARY"
