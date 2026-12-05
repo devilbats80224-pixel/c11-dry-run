@@ -35,5 +35,36 @@ class HistoricalFreshAnchor(unittest.TestCase):
             anchor_through_protected_lineage(FRESH_ANCHOR,{'baseline_run':111})
 
 
+    def test_many_earlier_merges_require_one_exact_scope_compare(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        tip='b'*40
+        fake_log=('\n'.join([tip]+[f'{i:040x}' for i in range(40)]+[mod.FRESH_ANCHOR])+'\n').encode()
+        with patch.object(mod,'run',return_value=fake_log) as git, \
+             patch.object(mod,'verify_scope') as compare, \
+             patch.object(mod,'gh') as intermediate, \
+             patch.object(mod,'review_fresh_history_anchor',return_value={'baseline_run':mod.FRESH_RUN},create=True):
+            got=mod.anchor_through_protected_lineage(tip,{'baseline_run':55})
+            self.assertEqual(got,{'baseline_run':mod.FRESH_RUN})
+            git.assert_called_once_with('git','rev-list','--first-parent',tip)
+            compare.assert_called_once_with(mod.FRESH_ANCHOR,tip)
+            intermediate.assert_not_called()
+
+    def test_exact_changed_history_or_missing_anchor_never_reuses(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        tip='b'*40
+        for have_anchor in (False,True):
+            log=(tip+'\n'+(mod.FRESH_ANCHOR+'\n' if have_anchor else '')).encode()
+            with self.subTest(have_anchor=have_anchor), \
+                 patch.object(mod,'run',return_value=log), \
+                 patch.object(mod,'verify_scope',side_effect=ValueError('input changed')) as compare, \
+                 patch.object(mod,'review_fresh_history_anchor',create=True) as auth:
+                with self.assertRaisesRegex(ValueError,'input changed' if have_anchor else 'LINEAGE'):
+                    mod.anchor_through_protected_lineage(tip,{'baseline_run':55})
+                self.assertEqual(compare.call_count,int(have_anchor))
+                auth.assert_not_called()
+
+
 if __name__=='__main__':
     unittest.main()

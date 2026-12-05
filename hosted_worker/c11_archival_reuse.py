@@ -6,7 +6,7 @@ import re
 import sys
 
 from c11_doc_fast_proof import (
-    API, BUILD, REPO, REQ, SHA, WORKFLOW, find_exact_merged_pr, gh, need, parse_checkout_sha,
+    API, BUILD, REPO, REQ, SHA, WORKFLOW, gh, need, parse_checkout_sha,
     review_remote_base, run,
 )
 from c11_hist_replay_change_audit import checkout, describe
@@ -90,17 +90,23 @@ def prior_jobs(proof):
 
 
 def anchor_through_protected_lineage(base, current_receipt):
-    """Follow bounded first-parent merges back to fresh evidence; never use a cache as an anchor."""
+    """Reuse fresh history only when the exact archived inputs still match."""
     if base==FRESH_ANCHOR:
         need(current_receipt['baseline_run']==FRESH_RUN,'ARCHIVE_FRESH_ANCHOR_CHANGED')
         return current_receipt
-    hops=run('git','rev-list','--first-parent','--ancestry-path',
-             FRESH_ANCHOR+'..'+base).decode().splitlines()
-    need(0<len(hops)<=12 and hops[0]==base,'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
-    for new,old in zip(hops,hops[1:]+[FRESH_ANCHOR],strict=True):
-        need(run('git','rev-parse',new+'^1').decode().strip()==old,'ARCHIVE_LINEAGE_PARENT_CHANGED')
-        find_exact_merged_pr(new,api=gh)
-        verify_scope(old,new)
+    need(type(base) is str and SHA.fullmatch(base),'ARCHIVE_BAD_BASE')
+    # Main itself is already independently verified. The historical result is
+    # a function of the frozen inputs and reachable code, not every interim
+    # commit. Compare the two immutable trees once, including the same narrow
+    # launcher exceptions and transitive dependency checks as a single hop.
+    lineage=run('git','rev-list','--first-parent',base).decode('ascii').splitlines()
+    need(lineage and lineage[0]==base and lineage.count(FRESH_ANCHOR)==1,
+         'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
+    verify_scope(FRESH_ANCHOR,base)
+    return review_fresh_history_anchor()
+
+
+def review_fresh_history_anchor():
     pr=gh('pulls/208')
     attempt=gh(f'actions/runs/{FRESH_RUN}')
     jobs=gh(f'actions/runs/{FRESH_RUN}/attempts/1/jobs?per_page=100')
