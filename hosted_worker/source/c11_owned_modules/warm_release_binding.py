@@ -63,8 +63,8 @@ class WarmReleaseBinding:
         self.typed_consumed={}
         self.typed_rpd_refused={}
 
-    def prepare_late_close(self, history, fact):
-        """Authenticate a first late complete close, independently of transport scope."""
+    def prepare_late_close(self, history, fact, *, unresolved=None):
+        """Authenticate a complete close, independently of transport scope."""
         sc=self.sc
         end=fact.boundary
         now=sc.wall()
@@ -79,11 +79,26 @@ class WarmReleaseBinding:
                 except Exception:
                     pass  # Diagnostics cannot defer or authorize a decision.
             return False
-        if (get_ident()!=self.owner or not end+MINUTE<=now<end+QUARTER
+        if (get_ident()!=self.owner or not end<=now<end+QUARTER
                 or key in self.readable or (fact.pair,end) in self.claimed
                 or history.store is not store or store.db.in_transaction
                 or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()):
             return False
+        if now<end+MINUTE:
+            # The normal first-minute owner retains priority. Only an
+            # unresolved original same-close offer from a fenced publication
+            # can use an already complete basis before the late window.
+            from coordinator import Scope
+            if (type(unresolved) is not Scope
+                    or (unresolved.pair,unresolved.symbol,unresolved.end)!=key
+                    or not unresolved.generation<fact.generation
+                    or sc.plan.current(unresolved,now)):
+                return False
+            fresh=sc.plan.provisional_scope(fact.pair,end)
+            if (type(fresh) is not Scope or
+                    (fresh.pair,fresh.symbol,fresh.end,fresh.generation)!=(*key,fact.generation)
+                    or not sc.plan.current(fresh,now)):
+                return False
         def still_ranked():
             return sc.wall()//QUARTER*QUARTER==end and history.tap.current(fact)
         if not still_ranked():

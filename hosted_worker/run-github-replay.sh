@@ -557,8 +557,8 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 late same-close native strategy handoff' \
                     '- Step: original owner reads the packaged late strategy input.' \
-                    '- Case: verified publication changes before the first native read for a complete closed quarter.' \
-                    '- Expected: preserve the explicit refusal; a still-eligible candidate may resume the neutral decision once with fresh authority, never with old or absent authority.' \
+                    '- Cases: a publication changes before the first read, or a fenced unjudged candidate receives durable complete data under the next verified generation during the first minute.' \
+                    '- Expected: use one current native decision for eligible durable data; if an invoked read lost its generation, only a neutral outcome may renew once. Never use old, absent or unverified authority.' \
                     "- Actual / first confirmed reason: ${failure:-see isolated fixture traceback above}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_renewed_typed_terminal.py ]; then
