@@ -99,6 +99,26 @@ PAPER_LATE_DIAGNOSTICS_ONLY = {
         ('d278f874197d9a6412ab91d8b740d4d21fd73f39afd97fbccbd84fe8061d3dc2', '5b6ec4f95ab311ae778bbf7110ceb5aff2cc5a61eadade1795dd1e3ca6da0c95'),
 }
 
+# Only these exact late paper-side changes preserve both archived windows.
+# This is not a path exemption: every historical entry point must still
+# prove no changed direct/transitive dependencies for each verified tree.
+PAPER_LATE_RENEWAL_ONLY = {
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (
+        frozenset(('51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191',
+                   '5b6ec4f95ab311ae778bbf7110ceb5aff2cc5a61eadade1795dd1e3ca6da0c95')),
+        '6fb6a30eec81659acb3931673620bf6857dc7a77ac437bd924599f6f0b9dd9d8'),
+    'hosted_worker/source/c11_worker/standalone_policy.py': (
+        frozenset(('dd33b7921d7290775216c4e8b6b33b92a1d7bb805db7f8a71e651b4a19b72ffc',
+                   'f2c909e196b3820437ef66106575ca1d095b56d0adeb536c5f6c9fe35de09626')),
+        '3705c205282415dbca9f3c320313cc68fcbc018e3f79f3b91b0b08152f62725f'),
+}
+
+def late_renewal_transition(path,before,after):
+    pinned=PAPER_LATE_RENEWAL_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -150,6 +170,7 @@ def verify_scope(base,exact):
     for path in set(changed)-ALLOWED:
         before,after=show(base,path),show(exact,path)
         need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
+             or late_renewal_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
