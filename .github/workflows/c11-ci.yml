@@ -146,6 +146,8 @@ jobs:
           cat "$log"
       - name: Verify exact enrollment and refusal cases
         run: PYTHONPATH=release_regressions python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py'
+      - name: Exercise repeat issuance with the same enrollment and protected write boundary
+        run: PYTHONPATH=release_regressions:hosted_worker/source/c11_owned_modules python3 -B -m unittest release_regressions/test_mac_release_issuance.py
       - name: Seal exact macOS checkout after tests
         id: mac_source
         run: |
