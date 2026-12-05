@@ -125,6 +125,8 @@ def verify(case, inject):
         require(not test_scope(snapshot, snapshot["expires_ms"]), "EXPIRED_OI20_REUSED")
         malformed = {**snapshot, "provider_ranks_v1": [3] * len(snapshot["rows"])}
         require(not test_scope(malformed, ex.end * 1000), "MALFORMED_OI20_ACCEPTED")
+        wrong_status = {**snapshot, "status": "FRESH"}
+        require(not test_scope(wrong_status, ex.end * 1000), "MISMATCHED_SCOPE_STATUS_ACCEPTED")
         # Only candidates actually delivered by the isolated OI20 boundary
         # can produce a provider refresh or be evaluated by Freqtrade.
         for _, admitted in candidates:
