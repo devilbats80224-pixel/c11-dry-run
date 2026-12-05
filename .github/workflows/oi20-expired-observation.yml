@@ -1,0 +1,36 @@
+name: OI20 publisher regression
+on:
+  pull_request:
+    paths:
+      - 'maintenance/oi20/**'
+      - '.github/workflows/oi20-expired-observation.yml'
+permissions:
+  contents: read
+jobs:
+  expired-observation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Expired valid page retries while hard refusals stay closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          if python3 -B -m unittest discover -v -s maintenance/oi20 >"$log" 2>&1; then
+            cat "$log"
+          else
+            {
+              echo '### OI20 publisher fixture failure'
+              echo 'Step: Expired valid page retries while hard refusals stay closed.'
+              echo 'Expected: zero expired rows, next valid page usable, authenticated hard failures and 429 delay unchanged.'
+              echo 'Actual and first assertion:'
+              echo '~~~'
+              cat "$log"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
