@@ -63,6 +63,33 @@ class WarmReleaseBinding:
         self.typed_consumed={}
         self.typed_rpd_refused={}
 
+    @staticmethod
+    def late_quarter_prefix(store,symbol,end,as_of):
+        # Keep the canonical selected rows wherever they actually exist.
+        # For gaps only, construct the same closed-minute view used for the
+        # terminal quarter; never synthesize a stored 15m exchange receipt.
+        from itertools import groupby
+        from closed_minute_basis import project_closed_minutes
+        start,stop=end-260*QUARTER,end-QUARTER
+        def selected(a,b):
+            return store.strategy_quarters(symbol,a,b,as_of,terminal_end=end)
+        prefix=selected(start,stop)
+        if prefix:
+            return prefix
+        native={r[0] for r in store.db.execute(
+            'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+            'AND open_ms<? AND received_ms<=?',(symbol,QUARTER,start,stop,as_of))}
+        rows=[]
+        for has_native,run in groupby(range(start,stop,QUARTER),native.__contains__):
+            spans=tuple(run)
+            a,b=spans[0],spans[-1]+QUARTER
+            part=(selected(a,b) if has_native else
+                  project_closed_minutes(store,symbol,QUARTER,a,b,as_of))
+            if not part:
+                return ()
+            rows.extend(part)
+        return tuple(rows)
+
     def prepare_late_close(self, history, fact, *, unresolved=None):
         """Authenticate a complete close, independently of transport scope."""
         sc=self.sc
@@ -108,7 +135,7 @@ class WarmReleaseBinding:
             return note('ORIGIN_UNAVAILABLE')
         minutes=store.range(fact.symbol,MINUTE,end-QUARTER,end,now)
         fives=store.range(fact.symbol,FIVE,end-QUARTER,end,now)
-        prefix=store.strategy_quarters(fact.symbol,end-260*QUARTER,end-QUARTER,now,terminal_end=end)
+        prefix=self.late_quarter_prefix(store,fact.symbol,end,now)
         if tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE)):
             return note('MINUTES_MISSING')
         if tuple(r.open_ms for r in fives)!=tuple(range(end-QUARTER,end,FIVE)):
@@ -148,7 +175,7 @@ class WarmReleaseBinding:
                                      (fact.symbol,)).fetchone()==(payload,)
                 and store.range(fact.symbol,MINUTE,end-QUARTER,end,now)==minutes
                 and store.range(fact.symbol,FIVE,end-QUARTER,end,now)==fives
-                and store.strategy_quarters(fact.symbol,end-260*QUARTER,end-QUARTER,now,terminal_end=end)==prefix)
+                and self.late_quarter_prefix(store,fact.symbol,end,now)==prefix)
         at=sc.wall()
         latest=max(state.observed,*(r.received_ms for r in (*minutes,*fives,*quarters)))
         if not end<=latest<=at or not still_ranked() or not durable():
