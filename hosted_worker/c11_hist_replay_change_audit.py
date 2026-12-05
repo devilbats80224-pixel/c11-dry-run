@@ -17,7 +17,7 @@ def local_graph(sources, entry):
     for path, raw in sources.items():
         choices[PurePosixPath(path).stem].append((path,raw))
     if len(choices.get(entry,()))!=1:
-        raise ValueError('C11_ARCHIVE_AUDIT_NO_UNIQUE_ENTRY')
+        return set(), {'missing_or_ambiguous_entry:'+entry}
     visited=set()
     touched=set()
     unresolved=set()
@@ -63,9 +63,32 @@ def git(command):
 
 
 def checkout(revision):
-    tree=git(['ls-tree','-r','--name-only','-z',revision,'--','hosted_worker'])
-    return {p.decode():git(['show',revision+':'+p.decode()])
-            for p in tree.split(b'\x00') if p.endswith(b'.py')}
+    tree=git(['ls-tree','-r','-z',revision,'--','hosted_worker'])
+    entries=[]
+    for row in tree.split(b'\x00'):
+        if row.endswith(b'.py'):
+            item,path=row.split(b'\t',1)
+            _,kind,oid=item.split()
+            if kind!=b'blob':
+                raise ValueError('C11_ARCHIVE_AUDIT_INVALID_MODE')
+            entries.append((oid,path.decode()))
+    data=subprocess.run(['git','cat-file','--batch'],
+        input=b''.join(oid+b'\n' for oid,_ in entries),stdout=subprocess.PIPE,
+        check=True,timeout=15).stdout
+    offset=0
+    output={}
+    for oid,path in entries:
+        end=data.index(b'\n',offset)
+        observed,kind,size=data[offset:end].split()
+        length=int(size)
+        offset=end+1
+        if observed!=oid or kind!=b'blob' or data[offset+length:offset+length+1]!=b'\n':
+            raise ValueError('C11_ARCHIVE_AUDIT_INVALID_BLOB')
+        output[path]=data[offset:offset+length]
+        offset+=length+1
+    if offset!=len(data):
+        raise ValueError('C11_ARCHIVE_AUDIT_TRAILING_BYTES')
+    return output
 
 
 if __name__=='__main__':

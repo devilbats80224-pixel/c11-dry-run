@@ -11,6 +11,12 @@ class ImpactAudit(unittest.TestCase):
         self.assertEqual(result['changed_direct_or_transitive_sources'],['core.py'])
         self.assertFalse(result['authorizes_history_reuse'])
 
+    def test_new_entry_is_not_misrepresented_as_unchanged(self):
+        result=describe({}, {'case.py':b'import something'},'case')
+        self.assertEqual(result['changed_direct_or_transitive_sources'],['case.py'])
+        self.assertEqual(result['unresolved'],['missing_or_ambiguous_entry:case'])
+        self.assertFalse(result['authorizes_history_reuse'])
+
     def test_dynamic_and_ambiguous_are_uncertain(self):
         files={'case.py':b'import sibling; exec("import absent")',
                'a/sibling.py':b'x=1','b/sibling.py':b'x=2'}
