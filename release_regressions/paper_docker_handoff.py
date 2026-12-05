@@ -106,7 +106,18 @@ def overlay_files(observed_config, verified_config, local_alias, stage_source, e
             'docker_paper_handoff.json':envelope}
 
 
-def plan_created_paper_container(predecessor, *, verified_predecessor_image, final_image):
+HOST_INPUT_MOUNT = '/run/c11-paper-handoff'
+
+
+def _detached_mount(volume, forbidden):
+    import re
+    require(type(volume) is str and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+', volume)
+            and volume not in forbidden, 'C11_DOCKER_HANDOFF_HOST_INPUT_NOT_INDEPENDENT')
+    return HOST_INPUT_MOUNT, 'volume', volume, False
+
+
+def plan_created_paper_container(predecessor, *, verified_predecessor_image, final_image,
+                                 host_input_volume=None):
     """Render numeric, paper-only create arguments; never start a container."""
     from decimal import Decimal
     import re
@@ -122,6 +133,11 @@ def plan_created_paper_container(predecessor, *, verified_predecessor_image, fin
             and re.fullmatch('sha256:[0-9a-f]{64}',final_image) and final_image!=old_image
             and type(host) is dict and type(config) is dict and config.get('User')=='1000:2000'
             and startup_environment(config.get('Env'))=='pinned',reason)
+    old_input=[m for m in mounts if m[0]==HOST_INPUT_MOUNT]
+    if old_input:
+        require(len(old_input)==1 and old_input[0]==_detached_mount(old_input[0][2], ())
+                and host_input_volume is not None, 'C11_DOCKER_HANDOFF_PREDECESSOR_MOUNTS')
+    mounts=[m for m in mounts if m[0]!=HOST_INPUT_MOUNT]
     require([(d,t,rw) for d,t,_,rw in mounts]==[
         ('/c11-paper','volume',True),('/oi20-docker-publication','volume',False)]
         and all(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',name) for _,_,name,_ in mounts),
@@ -150,13 +166,15 @@ def plan_created_paper_container(predecessor, *, verified_predecessor_image, fin
           f"--memory={host['Memory']}",f"--memory-swap={host['MemorySwap']}",
           f"--cpus={Decimal(host['NanoCpus']) / Decimal(1000000000):f}",
           f"--pids-limit={host['PidsLimit']}",'--tmpfs=/tmp:'+tmpfs['/tmp'])
+    if host_input_volume is not None:
+        mounts.append(_detached_mount(host_input_volume, {m[2] for m in mounts+old_input}))
     for dest,_,name,writable in mounts:
         args+=(f'--mount=type=volume,src={name},dst={dest}'+('' if writable else ',readonly'),)
     return args+(final_image,)
 
 
 def verify_created_paper_container(inspect, *, final_image, original_volume, publication_volume,
-                                   existing_public_network, verified_predecessor_hostconfig):
+                                   existing_public_network, verified_predecessor_hostconfig, host_input_volume=None):
     """Inspect the exact stopped container before authorizing docker start."""
     from check_effective_launch import launch, startup_environment
     reason='C11_DOCKER_HANDOFF_EFFECTIVE_CONFIG_REFUSED'
@@ -187,10 +205,13 @@ def verify_created_paper_container(inspect, *, final_image, original_volume, pub
     require(type(tmpfs) is dict and set(tmpfs)=={'/tmp'} and type(tmpfs['/tmp']) is str
             and {'rw','nosuid','nodev','noexec'}<=set(tmpfs['/tmp'].split(',')),
             'C11_DOCKER_HANDOFF_INHERITED_SANDBOX_MISMATCH')
-    expected=sorted([
+    expected=[
         ('/c11-paper','volume',original_volume,True),
         ('/oi20-docker-publication','volume',publication_volume,False),
-    ])
+    ]
+    if host_input_volume is not None:
+        expected.append(_detached_mount(host_input_volume,{original_volume,publication_volume}))
+    expected.sort()
     require(profile==(final_image,'python',('-B','/opt/c11_owned_modules/release_stage.py'),expected)
             and state.get('Status')=='created' and state.get('Running') is False
             and config.get('User')=='1000:2000' and config.get('Tty') is False
@@ -207,7 +228,7 @@ def verify_created_paper_container(inspect, *, final_image, original_volume, pub
 def stage_verified_paper_container(predecessor, *, verified_predecessor_image, final_image,
                                    read_verified_configuration, verified_ledger,
                                    read_verified_ledger, list_writers, create_container,
-                                   inspect_container):
+                                   inspect_container, host_input_volume=None):
     """Stage a stopped candidate through the same boundary for every release.
 
     Callbacks come from the trusted host operator, not the image. No start,
@@ -226,9 +247,9 @@ def stage_verified_paper_container(predecessor, *, verified_predecessor_image, f
             and re.fullmatch('[a-f0-9]{64}', ledger['ledger_binding']),
             'C11_DOCKER_STAGE_LEDGER_NOT_VERIFIED')
     argv = plan_created_paper_container(before, verified_predecessor_image=verified_predecessor_image,
-                                        final_image=final_image)
+                                        final_image=final_image,host_input_volume=host_input_volume)
     _, _, _, mounts = launch(before)
-    paper, publication = (mount[2] for mount in mounts)
+    paper, publication = (mount[2] for mount in mounts if mount[0]!=HOST_INPUT_MOUNT)
 
     def recheck():
         require(list_writers() == (), 'C11_DOCKER_STAGE_ACTIVE_WRITER')
@@ -245,7 +266,7 @@ def stage_verified_paper_container(predecessor, *, verified_predecessor_image, f
     verify_created_paper_container(observed, final_image=final_image, original_volume=paper,
                                    publication_volume=publication,
                                    existing_public_network=before['HostConfig']['NetworkMode'],
-                                   verified_predecessor_hostconfig=before['HostConfig'])
+                                   verified_predecessor_hostconfig=before['HostConfig'],host_input_volume=host_input_volume)
     recheck()
     return {'state': 'PAPER_DOCKER_STAGED_NOT_STARTED', 'container': cid, 'image': final_image}
 
