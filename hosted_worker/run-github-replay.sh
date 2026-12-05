@@ -40,45 +40,16 @@ if [ "$2" = build ] || [ "$2" = build-only ]; then
     # These directories are inputs to full-build cases, not to the sealed
     # candidate or its package-entry and clean-handoff checks.
     if [ "$2" = build ]; then
-        # Public closed-minute input only; pin before any isolated processing.
-        # No exchange access is permitted from the candidate container itself.
-        # First hosted transport proof for the historical inputs, never order outcomes.
-        mkdir -m 755 "$out/c11-history-public"
-        data_root=https://data.binance.vision/data/futures/um/daily
-        for day in 2026-10-30 2026-10-31 2026-11-01; do
-            file=AKEUSDT-metrics-$day.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/metrics/AKEUSDT/$file"; then
-                echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance metrics; failed archive $file." >&2
-                exit 2
-            fi
-        done
-        file=AKEUSDT-1m-2026-11-01.zip
-        if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
-            echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance closed minutes; failed archive $file." >&2
-            exit 2
+        # The archive is public data only. Its full digest and every ZIP are pinned.
+        snapshot="$out/full-official-history.tar.gz"
+        if ! python3 -I -B "$d/fetch_release_fixture.py" \
+            "https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-full-official-history-v1.tar.gz" \
+            4a2eb23b6c3ec0f3e0a17e7ca2c6319721c22814897f1a62fa9e45dcafab2c57 "$snapshot"; then
+            echo C11_HISTORY_SNAPSHOT_FALLBACK_TO_PINNED_PUBLIC_FILES >&2
         fi
-        for interval in 1m 5m 15m 1h; do
-            file=AKEUSDT-$interval-2026-10-31.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/$interval/$file"; then
-                echo "C11_HISTORICAL_SOURCE_DOWNLOAD_FAILED: expected public Binance candles; failed archive $file." >&2
-                exit 2
-            fi
-        done
-        for day in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-            file=AKEUSDT-1m-2026-10-$day.zip
-            if ! curl -fsSL --retry 2 --max-time 30 -o "$out/c11-history-public/$file" "$data_root/klines/AKEUSDT/1m/$file"; then
-                echo "C11_HISTORICAL_WARM_DOWNLOAD_FAILED: expected pinned Binance warmup minutes; failed archive $file." >&2
-                exit 2
-            fi
-        done
+        python3 -I -B "$d/full_history_snapshot.py" "$out" "$snapshot"
         python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
-        PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public"
-        mkdir -m 755 "$out/lista-public"
-        for day in 19 20 21 22 23; do
-            file=LISTAUSDT-1m-2026-11-$day.zip
-            curl -fsSL --retry 2 --max-time 30 -o "$out/lista-public/$file" \
-                "https://data.binance.vision/data/futures/um/daily/klines/LISTAUSDT/1m/$file"
-        done
+        PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public" --verify-only
         python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
     fi
     mkdir -p "$artifact"
