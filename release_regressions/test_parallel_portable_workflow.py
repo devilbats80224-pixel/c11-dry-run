@@ -30,6 +30,18 @@ class PortableWorkflow(unittest.TestCase):
                      'Test proposed C11 fallback code in native Freqtrade'):
             self.assertIn('- name: '+step, early)
 
+    def test_expensive_history_cases_are_listed_before_light_warm_cases(self):
+        matrix = job(self.workflow, 'hosted-case')
+        cases = re.search(r'(?m)^ +case: \[([^\n]+)\]$', matrix)
+        self.assertIsNotNone(cases)
+        listed = cases[1].split(', ')
+        self.assertEqual(len(listed), len(set(listed)))
+        heavy = ('unseeded-on-demand','cached-stale','auto-stale',
+                 'pinned-remote-stale','background-blank','prepared-blank')
+        for case in heavy:
+            with self.subTest(case=case):
+                self.assertLess(listed.index(case), listed.index('warm-ready-basis'))
+
     def test_legacy_required_result_keeps_eager_mac_and_exact_native_checks(self):
         final = job(self.workflow, 'portable-checks')
         self.assertIn('name: Portable checks (no full Worker replay)', final)
