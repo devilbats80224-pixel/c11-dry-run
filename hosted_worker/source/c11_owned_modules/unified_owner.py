@@ -203,8 +203,34 @@ class UnifiedScheduler:
             # Current verified publication, not the entry plan's warmup or
             # active-position state; the acquisition rechecks each lease.
             lane.cycle(getattr(bot.feed,'latest_owner_observation',()))
-        if self.isolated_history is not None:self.isolated_history.after_protection(bot)
+        if self.isolated_history is not None:
+            self.isolated_history.after_protection(bot)
+            self._prepare_late_closes(bot)
         return result
+
+    def _prepare_late_closes(self,bot):
+        history=self.isolated_history
+        from native_minute_admission_loop import MinuteAdmissionLoop
+        if type(getattr(history,'minute_admission',None)) is not MinuteAdmissionLoop:return
+        now=self.wall()
+        end=now//900_000*900_000
+        if (now<end+60_000 or
+                getattr(bot,'_owned_revisit_reconciled',False) is not True or
+                not (getattr(bot,'_owned_revisit_no_positions',False) is True or
+                     getattr(bot,'_owned_revisit_protection_completed',False) is True)):
+            return
+        from bridge_protocol import Refused
+        from no_sqlite_busy import optional_observation
+        self.warm.readable={k:v for k,v in self.warm.readable.items() if k[-1]==end}
+        owner=getattr(bot.strategy,'_c11_native_entry_owner',None)
+        for fact in history.tap.facts():
+            if self.commit_and_decide.remaining()<=self.adapter.ready.latency_budget:break
+            if (fact.pair,end) in getattr(owner,'spent',()):
+                continue
+            try:
+                optional_observation(lambda:self.warm.prepare_late_close(history,fact),(history.store.db,))
+            except (Refused,ValueError):
+                continue
 
     def _offer_after_protection(self,bot):
         self._owner()
@@ -457,20 +483,24 @@ class UnifiedScheduler:
             self.plan.remember_original_warm_offer(provisional)
         return provisional
 
-    def advise_managed_after_protection(self,bot):
+    def advise_managed_after_protection(self,bot,*,late_only=False):
         self._owner()
         if (bot is not self.worker.freqtrade or bot.config.get('dry_run') is not True
                 or not bot.native_paper_exchange()
-                or getattr(bot,'_owned_revisit_protection_completed',False) is not True
+                or not (getattr(bot,'_owned_revisit_protection_completed',False) is True
+                        or (late_only and getattr(bot,'_owned_revisit_no_positions',False) is True))
                 or getattr(bot,'_owned_revisit_reconciled',False) is not True):
             return 0
         end,rows=self.plan.entries()
+        if late_only and self.wall()<end+60_000:return 0
         offered=0
         for row in rows:
             now=self.wall()
             if (not end<=now<end+900_000
                     or self.commit_and_decide.remaining()<=self.adapter.ready.latency_budget):
                 break
+            if (late_only and not self.warm.late_acquisition(row.pair,row.symbol,end)):
+                continue
             if ((row.pair,end) in self.warm.claimed or not bot.observed_ranked(row)
                     or not (self.has_visible_warm_minute(row.pair,end)
                             or self.warm.readiness_at(row,end,now) is not None)):
@@ -525,6 +555,9 @@ class UnifiedScheduler:
         if typed is not None and self.warm.typed_submission_can_wait(typed):return True
         if (still() and getattr(self.isolated_history,'direct_quarter',None) is not None
                 and fresh in self.warm.selected and self.warm._direct_view(fresh)[1] is not None):
+            return True
+        ready=self.plan.confirmed_readable_scope(pair,end)
+        if ready is not None and self.warm.late_acquisition(pair,ready.symbol,end):
             return True
         return (still() and self.warm.renewed_source(fresh,still) is not None)
 
@@ -591,7 +624,8 @@ class UnifiedScheduler:
         now=self.wall()
         if type(first) is not Scope or (first.pair,first.end)!=(pair,end):return False
         current=self.plan.current(first,now)
-        if (now>=min(first.expires,end+60_000) or not current) and self.warm.arm_late(first,pair,end):
+        if (now>=min(first.expires,end+60_000) or not current
+                or self.warm.late_acquisition(pair,first.symbol,end)) and self.warm.arm_late(first,pair,end):
             return True
         if not current:
             fresh=self.plan.provisional_scope(pair,end)

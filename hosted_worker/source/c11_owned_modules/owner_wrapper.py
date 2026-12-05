@@ -74,6 +74,10 @@ class OwnedWrapper:
             revisit = getattr(self.scheduler,'advise_managed_after_protection',None)
             if callable(revisit):
                 revisit(self.bot)
+        elif getattr(self.bot,'_owned_revisit_no_positions',False) is True:
+            revisit = getattr(self.scheduler,'advise_managed_after_protection',None)
+            if callable(revisit):
+                revisit(self.bot,late_only=True)
 
     def reconcile_direct_quarters(self,bot,candidates,due):
         if get_ident()!=self.owner or not self.yielded or bot is not self.bot:

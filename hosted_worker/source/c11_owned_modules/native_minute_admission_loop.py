@@ -232,6 +232,21 @@ class MinuteAdmissionLoop:
                 yield replace(original,start=start,stop=stop,ticket=token_hex(16),
                               exact_fragment=bool(start%Q or stop%Q))
 
+    def late_terminal_jobs(self,f,segment,now,occupied):
+        # First-minute foreground stays unchanged. After that minute, this
+        # job owns only missing closed rows for a still-qualified symbol,
+        # never a strategy publication or an expired foreground grant.
+        if (segment is None or not f.boundary+M<=now<f.boundary+Q
+                or segment.open_ms>f.boundary-Q):
+            return
+        start=f.boundary-Q
+        have=tuple(r[0] for r in self.owner.store.db.execute(
+            'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+            'AND open_ms<? AND received_ms<=?',(f.symbol,M,start,f.boundary,now)))
+        for left,right in sweep_missing_minute_ranges(start,f.boundary,have,occupied):
+            yield MinuteHistoryJob(f.symbol,f.generation,f.boundary,segment.open_ms,
+                                   token_hex(16),left,right,exact_fragment=True,late_terminal=True)
+
     def tick(self,facts,*,skip=lambda _:False,has_headroom=lambda:True,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
         self.reason={}
@@ -305,6 +320,13 @@ class MinuteAdmissionLoop:
                 planned=iter_jobs(f,rpd.next_open,missing,now,(),lambda:token_hex(16),
                                   causal_origin=cursor.open_ms)
                 ready.append((f,self.uncovered_continuation(planned,blocked)))
+                if (not missing and not any(a<cutoff for a,_ in blocked()) and
+                        f.boundary+M<=now<f.boundary+Q and rpd.next_open==cutoff):
+                    # Only once the native prefix is stable. Do not request
+                    # the tail while existing pages are still repairing it;
+                    # the ordinary repair will be drained and rechecked.
+                    busy=tuple(occupied_ranges(f.symbol))
+                    ready.append((f,self.late_terminal_jobs(f,cursor,now,busy)))
             except (Refused,ValueError):
                 self.reason[f.symbol]='NATIVE_PREPARATION_REFUSED'
         # One round per candidate, then cycle again while the same shared
@@ -380,7 +402,7 @@ class MinuteAdmissionLoop:
             # the exact accepted payload pending so its next cycle can commit.
             self.granted.pop(key)
             try:
-                if not j.bootstrap:self.advance_verified_state(j,f)
+                if not j.bootstrap and not j.late_terminal:self.advance_verified_state(j,f)
             except (Refused,ValueError):
                 self.reason[j.symbol]='NATIVE_MINUTES_REFUSED'
 

@@ -50,6 +50,31 @@ DOCKER_PAPER_STARTUP_ONLY = {
         '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf'),
 }
 
+# Exact reviewed paper-worker changes for first-late qualification. The
+# archived backtest entrypoints cannot reach these modules (checked below).
+# Do not reuse the receipts for an unreviewed edit or a newly reachable path.
+PAPER_LATE_ONLY = {
+    'hosted_worker/source/c11_owned_modules/admission_minute_job.py': (
+        'd22e412dfef7aeb4977b3dc17e3c7d1a27bdb698cfd4249f2b2fd9d0660f4591',
+        '1a8f31a29811f67e3b303d266eeb64f5b43d9f9d76ae26fe8a767f5b7cea3af0'),
+    'hosted_worker/source/c11_owned_modules/native_minute_admission_loop.py': (
+        '729087827620b7c543f415b1bf4122263988b9474a4263175bd3c57e70e45e2c',
+        '84c4c1b5acbb7043794477c6ab8e0cb7eb6f8dcaa9f7485f219dea2e7c239fa1'),
+    'hosted_worker/source/c11_owned_modules/owner_wrapper.py': (
+        'bd7ce5c628d35351f018bf6d1446da2067bb0a8bf99b8250d3fda93302e4a9c7',
+        '608629b6a6bcd3a816b8c309e599001725909672680a8e117d463d1475196e01'),
+    'hosted_worker/source/c11_owned_modules/unified_owner.py': (
+        'b668c4b33893f064b7cdbd25e520e9e6b30951db1e434b8082a8d9082c420cad',
+        '4892cfbfcea59a580490a432c235855a076cf490687a1a7a2b30133572af9ffb'),
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (
+        '51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191',
+        '15fc73967a043cc58ccb66005264744973c8cde64c5067769a8a89b675b78352'),
+}
+
+
+def late_only_transition(path,before,after):
+    return PAPER_LATE_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
+
 
 def startup_only_transition(path,before,after):
     return DOCKER_PAPER_STARTUP_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -85,7 +110,8 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
-        need(path in DOCKER_PAPER_STARTUP_ONLY and startup_only_transition(path,show(base,path),show(exact,path)),
+        before,after=show(base,path),show(exact,path)
+        need(startup_only_transition(path,before,after) or late_only_transition(path,before,after),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
     for target in ENTRY:

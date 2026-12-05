@@ -39,6 +39,7 @@ class ReadableWarmInput:
     selected_quarters:tuple|None=None
     selection:tuple|None=None
     selected_feature:object=None
+    late_acquisition:bool=False
 
 
 class WarmReleaseBinding:
@@ -61,6 +62,77 @@ class WarmReleaseBinding:
         self.data_direct_view=None
         self.typed_consumed={}
         self.typed_rpd_refused={}
+
+    def prepare_late_close(self, history, fact):
+        """Authenticate a first late complete close, independently of transport scope."""
+        sc=self.sc
+        end=fact.boundary
+        now=sc.wall()
+        store=sc.adapter.ready.store
+        bot=sc.worker.freqtrade
+        key=(fact.pair,fact.symbol,end)
+        if (get_ident()!=self.owner or not end+MINUTE<=now<end+QUARTER
+                or key in self.readable or (fact.pair,end) in self.claimed
+                or history.store is not store or store.db.in_transaction
+                or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()):
+            return False
+        def still_ranked():
+            return sc.wall()//QUARTER*QUARTER==end and history.tap.current(fact)
+        if not still_ranked():
+            return False
+        origin=store.contract_segment(fact.symbol,fact.origin,now)
+        if origin is None:
+            return False
+        minutes=store.range(fact.symbol,MINUTE,end-QUARTER,end,now)
+        fives=store.range(fact.symbol,FIVE,end-QUARTER,end,now)
+        quarters=store.strategy_quarters(fact.symbol,end-260*QUARTER,end,now,terminal_end=end)
+        if (tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE))
+                or tuple(r.open_ms for r in fives)!=tuple(range(end-QUARTER,end,FIVE))
+                or len(quarters)!=260):
+            return False
+        from closed_minute_basis import project_closed_minutes
+        terminal=project_closed_minutes(store,fact.symbol,QUARTER,end-QUARTER,end,now)
+        formed=project_closed_minutes(store,fact.symbol,FIVE,end-QUARTER,end,now)
+        if (not terminal or not formed or len(terminal)!=1 or len(formed)!=len(fives)
+                or quarters[-1].payload()!=terminal[0].payload()
+                or any(a.payload()!=b.payload() for a,b in zip(fives,formed,strict=True))):
+            return False
+        state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
+        if state is None or (state.symbol,state.origin,state.next_open)!=(fact.symbol,origin.open_ms,end):
+            return False
+        closed=state.closed()
+        if closed.known is not True:
+            return False
+        material=store.recent_primary(fact.symbol,end,now,scoped_quarters=quarters,scoped_minutes=minutes)
+        if material[2] is None or material[2].status=='UNKNOWN':
+            return False
+        from pandas import DataFrame,to_datetime
+        frame=DataFrame(((b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in quarters),
+                        columns=('date','open','high','low','close','volume'))
+        frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
+        identity=frame_sha(frame,end)[0]
+        payload=state.pack()
+        def durable():
+            return (get_ident()==self.owner and not store.db.in_transaction
+                and self.sc.adapter.ready.store is store and store.segment(fact.symbol)==origin
+                and store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',
+                                     (fact.symbol,)).fetchone()==(payload,)
+                and store.range(fact.symbol,MINUTE,end-QUARTER,end,now)==minutes
+                and store.range(fact.symbol,FIVE,end-QUARTER,end,now)==fives
+                and store.strategy_quarters(fact.symbol,end-260*QUARTER,end,now,terminal_end=end)==quarters)
+        at=sc.wall()
+        latest=max(state.observed,*(r.received_ms for r in (*minutes,*fives,*quarters)))
+        if not end<=latest<=at or not still_ranked() or not durable():
+            return False
+        source=canonical(('DURABLE_SAME_CLOSE_NATIVE_MINUTES',key,minutes,fives,quarters))
+        rpd=canonical((source,payload,origin.open_ms,origin.proven_at_ms))
+        self.readable[key]=ReadableWarmInput(*key,at,identity,material,closed,source,rpd,
+                                             latest,durable,quarters,quarters,late_acquisition=True)
+        return True
+
+    def late_acquisition(self,pair,symbol,end):
+        p=self.readable.get((pair,symbol,end))
+        return p is not None and p.late_acquisition
 
     def readiness_at(self,candidate,end,now):
         if get_ident()!=self.owner or type(now) is not int or not end<=now<end+QUARTER:
@@ -104,10 +176,8 @@ class WarmReleaseBinding:
             return False
         if minimum_generation is None and (pair,end) in self.renewal_only:return False
         if minimum_generation is not None and ((pair,end) not in self.renewal_only or minimum_generation<=first.generation):return False
-        if self.sc.plan.current(first,now):
-            return False  # Retain the normal path while its scope is current.
         proof=self.readable.get((fresh.pair,fresh.symbol,fresh.end))
-        if proof is None:
+        if proof is None or (self.sc.plan.current(first,now) and not proof.late_acquisition):
             return False
         self.late=(first,fresh,proof)
         if not self.late_current(first):

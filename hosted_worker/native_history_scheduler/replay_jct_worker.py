@@ -667,6 +667,18 @@ else:
         h.shared_minute=SharedHistoryForwarder(run.queue.limiter,run.wall,spawn,trace=trace)
         h.minute_admission=MinuteAdmissionLoop(h,h.shared_minute.lane)
         h.primary_admission=NativePrimaryLane(h,h.shared_minute.lane)
+        if REVIEWED_PARTIAL:
+            offer=h.minute_admission.pending.offer
+            first_unrepaired=base['end_ms']+SHIFT
+            def reviewed_capacity(job,fact):
+                # Exercise a genuine renewal, even if a faster owner could
+                # otherwise complete both pages before the fixture publishes
+                # the next generation. Only the older stimulus is limited;
+                # accepted transport and persistence remain the real path.
+                if phase=='cold' and generation==7 and job.start>first_unrepaired:
+                    return False
+                return offer(job,fact)
+            h.minute_admission.pending.offer=reviewed_capacity
         if LEASE_CLOCK:
             observed('minute',h.minute_admission)
             observed('primary',h.primary_admission)
@@ -1050,6 +1062,18 @@ else:
             phase='carry'
             next_now=now+1000
             next_generation+=1
+        elif (REVIEWED_PARTIAL and phase=='cold' and generation==7
+                and cursor is not None and cursor>=base['end_ms']+SHIFT+495*M):
+            # Publish a genuine new roster after the initial prefix is
+            # durable, before the generic carry transition can skip it.
+            assert any(e.get('stage')=='GRANT_WRITTEN' and e.get('generation')==7 for e in loop_trace)
+            next_now+=5000
+            next_generation+=1
+        elif (REVIEWED_PARTIAL and phase=='cold' and generation==8
+                and not any(e.get('stage')=='GRANT_WRITTEN' and e.get('generation')==8 for e in loop_trace)):
+            # Do not jump the paper clock into a new close while READY/GO
+            # still belongs to this just-published generation.
+            next_now+=250
         elif phase=='cold' and not pending_replay_wire and (cursor==END-3*Q or
                 (EXACT_CALLBACK_CLOCK and cursor in (END-2*Q,END-Q))):
             # Polls observe committed state, not every intermediate cursor.
@@ -1075,12 +1099,6 @@ else:
                         and e.get('symbol')==SYMBOL for e in loop_trace)):
             # A later fixture generation authorizes a real retry; it cannot
             # make the previous stale receipt admissible.
-            next_now+=5000
-            next_generation+=1
-        elif (REVIEWED_PARTIAL and phase=='cold' and generation==7
-                and cursor==base['end_ms']+SHIFT+495*M):
-            # The publisher genuinely issues a new generation. An older
-            # observation can never lend its authority to the next page.
             next_now+=5000
             next_generation+=1
         elif (AUTO_MODE and not HAN_MODE and not INIT_MODE and phase=='cold' and generation==7
@@ -1136,7 +1154,7 @@ else:
             if REVIEWED_PARTIAL:
                 sent_generations={e.get('generation') for e in loop_trace
                                   if e.get('stage')=='GRANT_WRITTEN'}
-                assert {7,8}<=sent_generations, 'C11_NO_FRESH_GENERATION_RETRY_REQUEST'
+                assert {7,8}<=sent_generations, ('C11_NO_FRESH_GENERATION_RETRY_REQUEST', sorted(sent_generations))
             assert not Trade.get_open_trades()
             exact_optional_veto=(veto==('VETO',) and any(
                 d['status']=='VETO' and d.get('boundary')==END
