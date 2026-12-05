@@ -74,13 +74,19 @@ def market_meta(exchange, pair):
 
 def archived_half(store, symbol, end, as_of, close):
     last = end // QUARTER * QUARTER
-    rows = store.range(symbol, FIVE, last-9*FIVE, last, as_of)
-    if not rows or any(row.quote <= 0 for row in rows):
-        return None
-    quarters = store.range(symbol, QUARTER, last-3*QUARTER, last, as_of)
+    start = last - 3*QUARTER
+    rows = store.range(symbol, FIVE, start, last, as_of)
+    quarters = store.range(symbol, QUARTER, start, last, as_of)
+    complete = len(rows)==9 and len(quarters)==3 and all(row.quote>0 for row in rows)
+    if not complete or tuple(rows[i].close for i in (2, 5, 8)) != tuple(row.close for row in quarters):
+        # Different valid venue snapshots may disagree by a tick. Recompute
+        # all three grouping inputs on one already admitted, timely 1m basis.
+        # Do not patch venue rows or invent volume when that basis is missing.
+        from closed_minute_basis import project_closed_minutes
+        rows = project_closed_minutes(store, symbol, FIVE, start, last, as_of)
+        if not rows or len(rows)!=9 or any(row.quote<=0 for row in rows):
+            return None
     closes = tuple(rows[i].close for i in (2, 5, 8))
-    if not quarters or closes != tuple(row.close for row in quarters):
-        return None
     a, b, c = closes
     x, y, z = np.asarray([row.quote for row in rows], float).reshape(3, 3).sum(axis=1)
     return bool(a < b < c and x > y > z and close >= c)
