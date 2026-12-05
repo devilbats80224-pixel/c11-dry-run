@@ -65,6 +65,16 @@ def read_enrollment(root_fd, parts, uid, check_acl):
     return parse_enrollment(_read_protected_bytes(root_fd, parts, uid, check_acl, limit=2048))
 
 
+def read_boot_enrollment(root, acl):
+    """Distinguish absent provisioning from rejected storage without leaking paths."""
+    try:
+        return read_enrollment(root, _ENROLLMENT, 0, acl)
+    except FileNotFoundError:
+        raise PermissionError('C11_MAC_PAPER_ENROLLMENT_MISSING') from None
+    except (OSError, ValueError, TypeError, KeyError):
+        raise PermissionError('C11_MAC_PAPER_ENROLLMENT_INVALID') from None
+
+
 def checked_signer(sign, verify_signature, public_pin):
     def issue(document):
         signed = sign(document)
@@ -76,6 +86,7 @@ def checked_signer(sign, verify_signature, public_pin):
 
 
 _CAPABILITY_FAILURES = {
+    'C11_MAC_PAPER_ENROLLMENT_MISSING', 'C11_MAC_PAPER_ENROLLMENT_INVALID',
     'C11_MAC_PAPER_SIGNER_UNAVAILABLE', 'C11_MAC_PAPER_SIGNER_MISMATCH',
     'C11_MAC_PAPER_VERIFIER_UNAVAILABLE', 'C11_MAC_PAPER_VERIFIER_MISMATCH',
     'C11_MAC_PAPER_STAGED_RELEASE_REQUIRED', 'C11_MAC_PAPER_CLIENT_UID_DENIED',
@@ -109,7 +120,7 @@ def probe_installed_service():
     root = os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
     acl = _assert_darwin_no_extended_acl
     try:
-        d=read_enrollment(root,_ENROLLMENT,0,acl)
+        d=read_boot_enrollment(root,acl)
         if os.geteuid()!=d['client_uid']:
             raise PermissionError('C11_MAC_PAPER_CLIENT_UID_DENIED')
         verify_enrolled_capabilities(d, lambda parts,limit:
@@ -140,7 +151,7 @@ def run_service():
         raise PermissionError(_DENIED)
     root = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        d = read_enrollment(root, _ENROLLMENT, 0, _assert_darwin_no_extended_acl)
+        d = read_boot_enrollment(root, _assert_darwin_no_extended_acl)
         def read(parts, limit):
             return _read_protected_bytes(root, parts, 0, _assert_darwin_no_extended_acl,
                                          limit=limit)

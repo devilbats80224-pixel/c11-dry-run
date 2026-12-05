@@ -58,6 +58,24 @@ class TestMacPolicyBootstrap(unittest.TestCase):
                 os.close(fd)
 
 
+    def test_probe_safe_actionable_missing_vs_invalid_enrollment(self):
+        from unittest.mock import patch
+        import mac_policy_boot as boot
+        with (patch.object(boot.sys,'platform','darwin'),
+              patch.object(boot,'verify_enrolled_capabilities') as caps,
+              patch.object(boot,'connect_mac_policy') as connect):
+            for underlying, expected in (
+                (FileNotFoundError('private test path'), 'C11_MAC_PAPER_ENROLLMENT_MISSING'),
+                (PermissionError('private test path'), 'C11_MAC_PAPER_ENROLLMENT_INVALID'),
+                (ValueError('private test path'), 'C11_MAC_PAPER_ENROLLMENT_INVALID'),
+            ):
+                with self.subTest(underlying=underlying), patch.object(boot,'read_enrollment',side_effect=underlying):
+                    with self.assertRaisesRegex(PermissionError,expected) as caught:
+                        boot.probe_installed_service()
+                    self.assertEqual(boot.safe_bootstrap_failure(caught.exception),expected)
+            caps.assert_not_called()
+            connect.assert_not_called()
+
     def test_enrolled_signer_and_verifier_must_both_match_before_service_boot(self):
         from hashlib import sha256
         import mac_policy_boot as boot
