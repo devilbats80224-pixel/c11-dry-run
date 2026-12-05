@@ -70,14 +70,26 @@ class DockerPaperHandoffTests(unittest.TestCase):
                     'PYTHONPATH=/freqtrade:/opt/c11_worker:/opt/c11_worker/ports:/opt/c11_worker/sizing:/opt/c11_worker/strategy:/opt/c11:/opt/c11/transport']),
                  HostConfig=dict(Privileged=False,ReadonlyRootfs=True,NetworkMode='public-paper',
                                  CapDrop=['ALL'],CapAdd=None,SecurityOpt=['no-new-privileges'],
-                                 RestartPolicy={'Name':'no'},PublishAllPorts=False,PortBindings={}),
+                                 RestartPolicy={'Name':'no'},PublishAllPorts=False,PortBindings={},
+                                 Memory=512*1024*1024,MemorySwap=1024*1024*1024,
+                                 NanoCpus=750000000,PidsLimit=48,CgroupnsMode='private',
+                                 Tmpfs={'/tmp':'rw,nosuid,nodev,noexec,size=32m,mode=1777'}),
                  State=dict(Status='created',Running=False))
+        inherited = deepcopy(app['HostConfig'])
         def check(x):
             return verify_created_paper_container(x,final_image=image,original_volume='verified-paper',
-                publication_volume='verified-oi',existing_public_network='public-paper')
+                publication_volume='verified-oi',existing_public_network='public-paper',
+                verified_predecessor_hostconfig=inherited)
         self.assertEqual(check(app),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
+        default_oom=deepcopy(app)
+        default_oom['HostConfig']['OomKillDisable']=False
+        self.assertEqual(check(default_oom),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
         for path,key,value in (('State','Running',True),('HostConfig','Privileged',True),
-                               ('HostConfig','NetworkMode','host'),('Config','Env',['FREQTRADE__ROGUE=true'])):
+                               ('HostConfig','NetworkMode','host'),('Config','Env',['FREQTRADE__ROGUE=true']),
+                               ('HostConfig','Memory',0),('HostConfig','NanoCpus',1000000000),
+                               ('HostConfig','PidsLimit',0),('HostConfig','Tmpfs',{'/tmp':'rw'}),
+                               ('HostConfig','Devices',[{'PathOnHost':'/dev/random'}]),
+                               ('HostConfig','OomKillDisable',True)):
             bad=deepcopy(app)
             bad[path][key]=value
             with self.subTest(key=key),self.assertRaises(ReadinessError):

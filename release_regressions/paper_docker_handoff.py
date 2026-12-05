@@ -107,7 +107,7 @@ def overlay_files(observed_config, verified_config, local_alias, stage_source, e
 
 
 def verify_created_paper_container(inspect, *, final_image, original_volume, publication_volume,
-                                   existing_public_network):
+                                   existing_public_network, verified_predecessor_hostconfig):
     """Inspect the exact stopped container before authorizing docker start."""
     from check_effective_launch import launch, startup_environment
     reason='C11_DOCKER_HANDOFF_EFFECTIVE_CONFIG_REFUSED'
@@ -118,6 +118,26 @@ def verify_created_paper_container(inspect, *, final_image, original_volume, pub
         profile=launch(inspect)
     except (ValueError,TypeError,KeyError) as exc:
         raise ValueError(reason) from exc
+    # Inherit measured limits from the verified previous runtime, not
+    # defaults or the test fixture. Exact equality is deliberate: a new
+    # release cannot quietly expand or shrink its established sandbox.
+    limit_keys=('Memory','MemorySwap','NanoCpus','PidsLimit',
+                'CpuQuota','CpuPeriod','CpusetCpus','CgroupnsMode','Tmpfs')
+    previous=verified_predecessor_hostconfig
+    require(type(previous) is dict and
+            all(type(previous.get(k)) is int and previous[k]>0
+                for k in ('Memory','NanoCpus','PidsLimit')) and
+            previous.get('CgroupnsMode')=='private' and
+            all(x.get('OomKillDisable') is None or x['OomKillDisable'] is False
+                for x in (previous,host)) and
+            all(type(previous.get(k)) is type(host.get(k)) and previous.get(k)==host.get(k)
+                for k in limit_keys) and
+            not any(host.get(k) for k in ('Devices','DeviceRequests','DeviceCgroupRules')),
+            'C11_DOCKER_HANDOFF_INHERITED_SANDBOX_MISMATCH')
+    tmpfs=host.get('Tmpfs')
+    require(type(tmpfs) is dict and set(tmpfs)=={'/tmp'} and type(tmpfs['/tmp']) is str
+            and {'rw','nosuid','nodev','noexec'}<=set(tmpfs['/tmp'].split(',')),
+            'C11_DOCKER_HANDOFF_INHERITED_SANDBOX_MISMATCH')
     expected=sorted([
         ('/c11-paper','volume',original_volume,True),
         ('/oi20-docker-publication','volume',publication_volume,False),
