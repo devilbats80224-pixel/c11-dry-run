@@ -321,10 +321,12 @@ class MinuteAdmissionLoop:
                                   causal_origin=cursor.open_ms)
                 ready.append((f,self.uncovered_continuation(planned,blocked)))
                 if (not missing and not any(a<cutoff for a,_ in blocked()) and
-                        f.boundary+M<=now<f.boundary+Q and rpd.next_open==cutoff):
+                        f.boundary+M<=now<f.boundary+Q and cutoff<=rpd.next_open<=f.boundary):
                     # Only once the native prefix is stable. Do not request
                     # the tail while existing pages are still repairing it;
-                    # the ordinary repair will be drained and rechecked.
+                    # the ordinary repair will be drained and rechecked. A
+                    # verified 5m cursor can already be inside this quarter;
+                    # that does not prove the independent 1m tail is present.
                     busy=tuple(occupied_ranges(f.symbol))
                     ready.append((f,self.late_terminal_jobs(f,cursor,now,busy)))
             except (Refused,ValueError):
