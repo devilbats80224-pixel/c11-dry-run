@@ -147,6 +147,20 @@ def retained_minute_prefix_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Only the exact paper late path changed. The historical reachability
+# and unchanged historic receipt checks below still fail closed.
+PAPER_TERMINAL_FIVE_PROJECTION_ONLY = {
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (
+        frozenset(('51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191', '6ba8a7e1cd72639601f785e9c46c5b66a9dd8cbda3366c98243124b6b87521a4')),
+        '76b79b68c2c996f3a10170a66e5eb43d46884bdc758b15c22a9259507ffe421b'),
+}
+
+def terminal_five_projection_transition(path,before,after):
+    pinned=PAPER_TERMINAL_FIVE_PROJECTION_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -201,6 +215,7 @@ def verify_scope(base,exact):
              or late_renewal_transition(path,before,after)
              or precallback_rebind_transition(path,before,after)
              or retained_minute_prefix_transition(path,before,after)
+             or terminal_five_projection_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)

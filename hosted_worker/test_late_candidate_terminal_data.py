@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False):
+def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False, terminal_fives_missing=False):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -179,6 +179,21 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             store.record(symbol,M,body[-1:])
             assert warm.prepare_late_close(owner,fact),'C11_COMPLETE_PRIOR_MINUTES_NOT_USED'
             assert not store.range(symbol,Q,prior,prior+Q,wall()),'C11_RAW_WIDE_ROW_FABRICATED'
+        if terminal_fives_missing:
+            # 06:45 MAGIC: first 5m known and RPD has advanced through it;
+            # last two 5m entries not yet in the native store, but every
+            # authenticated constituent minute is already present in time.
+            with store.db:
+                store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms>=? AND open_ms<?',
+                                 (symbol,F,start+F,E))
+            assert not store.range(symbol,F,start,E,wall())
+            assert warm.prepare_late_close(owner,fact),'C11_COMPLETE_MINUTES_DID_NOT_RESUME_RPD'
+            assert not store.range(symbol,F,start,E,wall()),'C11_RAW_FIVE_ROW_FABRICATED'
+            assert store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()==[(predecessor,)], (
+                'C11_DERIVED_FIVE_OVERWROTE_INDEPENDENT_CHECKPOINT')
+            fives,raw=warm.late_five_basis(store,symbol,E,wall())
+            assert not raw and [r.open_ms for r in fives]==list(range(start,E,F))
+            assert fives[0].quote==verified_quote,'C11_VERIFIED_FIVE_REPLACED'
         if early_rebind:
             # Old authority and absent current source both fail closed.
             bot.feed.latest_owner_observation=()
@@ -195,7 +210,7 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             bot.strategy.analyze_pair=lambda pair:offered.append(pair)
             assert scheduler.advise_managed_after_protection(bot,late_only=True)==1
             assert offered==[fact.pair]
-        elif not prior_minute_only:
+        elif not prior_minute_only and not terminal_fives_missing:
             assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
@@ -290,4 +305,5 @@ for n in (1,2):
 case('quote-ulp',rotate_during_read=True)
 case('quote-ulp',early_rebind=True)
 case('quote-ulp',prior_minute_only=True)
+case('quote-ulp',advance_fives=1,terminal_fives_missing=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')

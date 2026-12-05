@@ -90,6 +90,23 @@ class WarmReleaseBinding:
             rows.extend(part)
         return tuple(rows)
 
+    @staticmethod
+    def late_five_basis(store,symbol,end,as_of):
+        start=end-QUARTER
+        native=store.range(symbol,FIVE,start,end,as_of)
+        if native:
+            return native,True
+        from closed_minute_basis import project_closed_minutes
+        derived=project_closed_minutes(store,symbol,FIVE,start,end,as_of)
+        if not derived:
+            return (),False
+        # Reuse the existing 5m input per interval, and only derive its
+        # holes from complete admitted minutes. No price comparison, no
+        # synthetic raw row and no new network request.
+        exact=tuple((store.range(symbol,FIVE,r.open_ms,r.open_ms+FIVE,as_of) or (r,))[0]
+                    for r in derived)
+        return exact,False
+
     def prepare_late_close(self, history, fact, *, unresolved=None):
         """Authenticate a complete close, independently of transport scope."""
         sc=self.sc
@@ -134,7 +151,7 @@ class WarmReleaseBinding:
         if origin is None:
             return note('ORIGIN_UNAVAILABLE')
         minutes=store.range(fact.symbol,MINUTE,end-QUARTER,end,now)
-        fives=store.range(fact.symbol,FIVE,end-QUARTER,end,now)
+        fives,raw_fives=self.late_five_basis(store,fact.symbol,end,now)
         prefix=self.late_quarter_prefix(store,fact.symbol,end,now)
         if tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE)):
             return note('MINUTES_MISSING')
@@ -147,7 +164,25 @@ class WarmReleaseBinding:
         if not terminal:
             return note('TERMINAL_PROJECTION_UNAVAILABLE')
         quarters=(*prefix,*terminal)
-        state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
+        def checkpoint():
+            row=store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',
+                                 (fact.symbol,)).fetchone()
+            return row[0] if row else None
+        if raw_fives:
+            state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
+            checkpoint_payload=state.pack() if state is not None else None
+        else:
+            from rpd_checkpoint import RpdState
+            checkpoint_payload=checkpoint()
+            if checkpoint_payload is None:
+                return note('RPD_NOT_AT_CLOSE')
+            state=RpdState.restore(checkpoint_payload)
+            if ((state.symbol,state.origin)!=(fact.symbol,origin.open_ms)
+                    or state.observed>now or not end-QUARTER<=state.next_open<=end):
+                return note('RPD_NOT_AT_CLOSE')
+            for bar in fives:
+                if bar.open_ms>=state.next_open:
+                    state.advance(bar,now)
         if state is None or (state.symbol,state.origin,state.next_open)!=(fact.symbol,origin.open_ms,end):
             return note('RPD_NOT_AT_CLOSE')
         # RPD owns its verified closed 5m stream. Prove what this checkpoint
@@ -171,17 +206,16 @@ class WarmReleaseBinding:
         def durable():
             return (get_ident()==self.owner and not store.db.in_transaction
                 and self.sc.adapter.ready.store is store and store.segment(fact.symbol)==origin
-                and store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',
-                                     (fact.symbol,)).fetchone()==(payload,)
+                and checkpoint()==checkpoint_payload
                 and store.range(fact.symbol,MINUTE,end-QUARTER,end,now)==minutes
-                and store.range(fact.symbol,FIVE,end-QUARTER,end,now)==fives
+                and self.late_five_basis(store,fact.symbol,end,now)==(fives,raw_fives)
                 and self.late_quarter_prefix(store,fact.symbol,end,now)==prefix)
         at=sc.wall()
         latest=max(state.observed,*(r.received_ms for r in (*minutes,*fives,*quarters)))
         if not end<=latest<=at or not still_ranked() or not durable():
             return note('EVIDENCE_NOT_DURABLE')
         source=canonical(('DURABLE_SAME_CLOSE_NATIVE_MINUTES',key,minutes,fives,quarters))
-        rpd=canonical((source,payload,origin.open_ms,origin.proven_at_ms))
+        rpd=canonical((source,checkpoint_payload,payload,origin.open_ms,origin.proven_at_ms))
         self.readable[key]=ReadableWarmInput(*key,at,identity,material,closed,source,rpd,
                                              latest,durable,quarters,quarters,late_acquisition=True)
         note('READABLE')
