@@ -200,6 +200,28 @@ jobs:
           HOSTED_WORKER_RESULT: ${{ needs.hosted-worker.result }}
           HOSTED_VERIFIED_MERGE_SHA: ${{ needs.hosted-worker.outputs.verified_merge_sha }}
         run: python3 -I -B release_regressions/check_pr_scope.py
+  verified-snapshot:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      reused: ${{ steps.proof.outputs.reused }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exercise current gate rejection and fallback
+        run: python3 -B hosted_worker/test_c11_formal_reuse.py
+      - name: Prove the prior protected runtime is unchanged
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B hosted_worker/c11_formal_reuse.py plan "$GITHUB_SHA"
   build-image:
     name: Build one disabled ARM64 C11 artifact
     if: github.event_name == 'pull_request'
@@ -256,7 +278,8 @@ jobs:
 
   packaged-worker-tests:
     name: C11 packaged ARM64 Worker regression suite
-    needs: build-image
+    needs: [build-image, verified-snapshot]
+    if: needs.verified-snapshot.outputs.reused == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     outputs:
@@ -296,7 +319,8 @@ jobs:
           cat "$log"
           echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
   november-inputs:
-    if: github.event_name == 'pull_request'
+    needs: verified-snapshot
+    if: github.event_name == 'pull_request' && needs.verified-snapshot.outputs.reused == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -406,7 +430,8 @@ jobs:
           echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
 
   hosted-case:
-    needs: build-image
+    needs: [build-image, verified-snapshot]
+    if: needs.verified-snapshot.outputs.reused == ''
     name: C11 replay (${{ matrix.case }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -433,17 +458,40 @@ jobs:
         env:
           C11_CI_DURABLE_FILL_RESTART: 'yes'
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
+  snapshot-current-image:
+    name: Verify current sealed startup before replay reuse
+    needs: [build-image, verified-snapshot]
+    if: needs.verified-snapshot.outputs.reused != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-arm64-replay-image
+          path: ${{ runner.temp }}/c11-artifact
+      - name: Verify the actual proposed runtime image and entry
+        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" package-entry "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case, packaged-worker-tests, november-golden]
+    needs: [build-image, hosted-case, packaged-worker-tests, november-golden, verified-snapshot, snapshot-current-image]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Require every independently run ARM64 case
         id: verified
         env:
+          PLAN_RESULT: ${{ needs.verified-snapshot.result }}
+          REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
+          SMOKE_RESULT: ${{ needs.snapshot-current-image.result }}
+          BUILD_RESULT: ${{ needs.build-image.result }}
           CASE_RESULT: ${{ needs.hosted-case.result }}
           NOVEMBER_RESULT: ${{ needs.november-golden.result }}
           NOVEMBER_SHA: ${{ needs.november-golden.outputs.verified_merge_sha }}
@@ -451,6 +499,21 @@ jobs:
           PACKAGED_SHA: ${{ needs.packaged-worker-tests.outputs.verified_merge_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
         run: |
+          if ! python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"; then
+            {
+              echo '### C11 exact proof was not accepted'
+              echo 'Step: validate new sealed image and fresh or independently sourced scope receipts.'
+              echo 'Expected: current merge and all required case receipts.'
+              printf 'Actual: plan=%s build=%s smoke=%s cases=%s package=%s November=%s\n' \
+                "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_RESULT" "$CASE_RESULT" "$PACKAGED_RESULT" "$NOVEMBER_RESULT"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ -n "$REUSE_SHA" ]; then
+            test "$BUILT_SHA" = "$REUSE_SHA"
+            echo "merge_sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! (
             test "$CASE_RESULT" = success &&
             test "$PACKAGED_RESULT" = success &&

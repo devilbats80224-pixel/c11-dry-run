@@ -25,7 +25,7 @@ class TestPackagedWorkerGraph(unittest.TestCase):
         self.assertIn(' build-only "$RUNNER_TEMP/c11-artifact"', build)
         self.assertIn('source.sha', build)
         for consumer in (suite, matrix):
-            self.assertRegex(consumer, r'(?m)^    needs: build-image$')
+            self.assertRegex(consumer, r'(?m)^    needs: \[build-image, verified-snapshot\]$')
             self.assertIn('name: c11-arm64-replay-image', consumer)
         self.assertIn(' packaged-tests "$RUNNER_TEMP/c11-artifact"', suite)
         self.assertIn('replay_artifact_envelope.py', SHELL)
@@ -34,7 +34,7 @@ class TestPackagedWorkerGraph(unittest.TestCase):
     def test_required_result_blocks_skipped_failed_or_wrong_head(self):
         final = job('hosted-worker')
         self.assertIn('name: ARM64 full C11 Worker replay', final)
-        self.assertIn('needs: [build-image, hosted-case, packaged-worker-tests, november-golden]', final)
+        self.assertIn('needs: [build-image, hosted-case, packaged-worker-tests, november-golden, verified-snapshot, snapshot-current-image]', final)
         self.assertIn('PACKAGED_RESULT: ${{ needs.packaged-worker-tests.result }}', final)
         self.assertIn('PACKAGED_SHA: ${{ needs.packaged-worker-tests.outputs.verified_merge_sha }}', final)
         self.assertIn('test "$PACKAGED_RESULT" = success', final)
