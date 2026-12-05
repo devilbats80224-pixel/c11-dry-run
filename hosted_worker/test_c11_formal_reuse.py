@@ -85,6 +85,24 @@ class FormalReuse(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare_replay_scope([note,(b'D',host[1])])
 
+    def test_only_docker_host_planner_and_its_fresh_tests_can_reuse_worker_evidence(self):
+        note=(b'A',b'docs/version-records/paper-host-only.md')
+        host=(b'M',b'release_regressions/paper_docker_handoff.py')
+        test=(b'M',b'release_regressions/test_paper_docker_handoff.py')
+        self.assertEqual(compare_replay_scope([note,host,test]),note[1])
+        for extra in ((b'M',b'hosted_worker/source/c11_owned_modules/release_stage.py'),
+                      (b'M',b'hosted_worker/test_paper_docker_native_lock.py'),
+                      (b'M',b'release_regressions/check_effective_launch.py'),
+                      (b'M',b'.github/workflows/c11-ci.yml')):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError,'SCOPE_NOT_CLOSED'):
+                compare_replay_scope([note,host,extra])
+        from pathlib import Path
+        workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
+        step=workflow.split('      - name: Verify two paper Docker handoff plans without extra Mac signature',1)[1]
+        step=step.split('      - name:',1)[0]
+        self.assertNotIn('if:',step)
+        self.assertIn('unittest -v release_regressions/test_paper_docker_handoff.py',step)
+
     def test_portable_work_starts_without_waiting_for_arm_and_cannot_be_skipped(self):
         from pathlib import Path
         wf=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()

@@ -28,13 +28,23 @@ MAC_ONLY = frozenset((
 ))
 
 
+# These are host-only comparison / Docker CLI planning files, not installed
+# into the Worker. The exact current PR always runs that planner's own tests
+# in macos-native-signature and a new sealed Worker startup before reuse.
+DOCKER_HOST_ONLY = frozenset((
+    b'release_regressions/paper_docker_handoff.py',
+    b'release_regressions/test_paper_docker_handoff.py',
+))
+
+
 def compare_replay_scope(changes):
     notes = [p for flag,p in changes if flag==b'A' and DOC.fullmatch(p)]
     need(len(notes)==1 and len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
     other=[(flag,path) for flag,path in changes if path!=notes[0]]
     normal=other in ([],[(b'M',PORTABLE_ONLY)])
     mac_only=bool(other) and all(flag==b'M' and path in MAC_ONLY for flag,path in other)
-    need(normal or mac_only,'FORMAL_SCOPE_NOT_CLOSED')
+    docker_host_only=bool(other) and all(flag==b'M' and path in DOCKER_HOST_ONLY for flag,path in other)
+    need(normal or mac_only or docker_host_only,'FORMAL_SCOPE_NOT_CLOSED')
     return notes[0]
 
 
