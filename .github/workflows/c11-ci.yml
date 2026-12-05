@@ -189,6 +189,8 @@ jobs:
       - run: python3 -I -B hosted_worker/test_history_rejection.py
       - name: Verify fixture scope for full and reuse builds
         run: python3 -I -B hosted_worker/test_replay_fixture_scope.py
+      - name: Verify complete, corrupt, and changed-source history snapshots
+        run: python3 -B hosted_worker/test_full_history_snapshot.py
       - name: Build the exact image and run required fresh package checks
         env:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
