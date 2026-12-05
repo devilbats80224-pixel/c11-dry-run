@@ -37,6 +37,22 @@ class FormalReuse(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare_replay_scope(changes)
 
+    def test_only_independent_host_issuer_files_can_reuse_strategy_results(self):
+        note=(b'A',b'docs/version-records/issuer-patch.md')
+        host=(b'M',b'release_regressions/mac_protected_issuer_entry.py')
+        test=(b'M',b'release_regressions/test_mac_protected_issuer_entry.py')
+        self.assertEqual(compare_replay_scope([note,host,test]),note[1])
+        for path in (b'hosted_worker/source/c11_worker/native_worker.py',
+                     b'hosted_worker/run-github-replay.sh',
+                     b'hosted_worker/fixtures/night-oct-causal.json',
+                     b'release_regressions/launcher_policy_relay.py',
+                     b'release_regressions/test_docker_policy_attach.py',
+                     b'.github/workflows/c11-ci.yml'):
+            with self.subTest(path=path),self.assertRaisesRegex(ValueError,'SCOPE_NOT_CLOSED'):
+                compare_replay_scope([note,host,(b'M',path)])
+        with self.assertRaises(ValueError):
+            compare_replay_scope([note,(b'D',host[1])])
+
     def test_portable_work_starts_without_waiting_for_arm_and_cannot_be_skipped(self):
         from pathlib import Path
         wf=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
@@ -57,7 +73,7 @@ class FormalReuse(unittest.TestCase):
         wf=(root/'.github/workflows/c11-ci.yml').read_text()
         build=wf.split('  build-image:\n',1)[1].split('  hosted-case:\n',1)[0]
         self.assertIn('startup_sha: ${{ steps.local_startup.outputs.startup_sha }}',build)
-        self.assertLess(build.index('package-entry "$RUNNER_TEMP/c11-artifact"'),
+        self.assertLess(build.index('standing-handoff "$RUNNER_TEMP/c11-artifact"'),
                         build.index('echo "startup_sha=$REUSE_SHA"'))
         sh=(root/'hosted_worker/run-github-replay.sh').read_text()
         self.assertLess(sh.index('replay_artifact_envelope.py'),

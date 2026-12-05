@@ -16,13 +16,25 @@ SPLIT_PACKAGED = 'C11 packaged Worker proof'
 PORTABLE_ONLY = b'release_regressions/public_freqtrade_replay.py'
 
 
+# Pure Mac control-plane files, not mounted by any market/Worker fixture.
+# Shared relays, Docker checkers, strategy, data, workflow, and build inputs
+# deliberately do not qualify. Existing production pin and case proofs still
+# have to be found on protected main, and current Mac/Worker entry tests rerun.
+MAC_ONLY = frozenset((
+    b'release_regressions/mac_protected_issuer_entry.py',
+    b'release_regressions/mac_release_issuance.py',
+    b'release_regressions/test_mac_protected_issuer_entry.py',
+    b'release_regressions/test_mac_release_issuance.py',
+))
+
+
 def compare_replay_scope(changes):
     notes = [p for flag,p in changes if flag==b'A' and DOC.fullmatch(p)]
-    need(len(notes)==1 and len(changes) in (1,2),'FORMAL_SCOPE_NOT_CLOSED')
-    for flag,path in changes:
-        need((flag,path) in ((b'A',notes[0]),(b'M',PORTABLE_ONLY)),
-             'FORMAL_SCOPE_NOT_CLOSED')
-    need(len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
+    need(len(notes)==1 and len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
+    other=[(flag,path) for flag,path in changes if path!=notes[0]]
+    normal=other in ([],[(b'M',PORTABLE_ONLY)])
+    mac_only=bool(other) and all(flag==b'M' and path in MAC_ONLY for flag,path in other)
+    need(normal or mac_only,'FORMAL_SCOPE_NOT_CLOSED')
     return notes[0]
 
 
