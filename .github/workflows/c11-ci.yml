@@ -386,7 +386,7 @@ jobs:
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
         run: |
           test "$REUSE_SHA" = "$(git rev-parse HEAD)"
-          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-same-runner-startup" package-entry "$RUNNER_TEMP/c11-artifact"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-same-runner-startup" standing-handoff "$RUNNER_TEMP/c11-artifact"
           echo "startup_sha=$REUSE_SHA" >> "$GITHUB_OUTPUT"
       - name: Bind proof to the same built merge
         id: exact_commit
