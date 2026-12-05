@@ -1,0 +1,63 @@
+"""Ordinary callers cannot supply evidence or make an installed signer run."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import os
+import unittest
+
+from independent_release_review import digest
+from launcher_policy_relay import frame
+from mac_policy_boot import _BASE
+from mac_protected_issuer_entry import issue_from_installed_proof, read_review_record
+
+
+class ProtectedReviewEntry(unittest.TestCase):
+    commit = 'a' * 40
+
+    def setUp(self):
+        sandbox = TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        root = Path(sandbox.name)
+        self.state=root.joinpath(*_BASE)
+        self.state.mkdir(parents=True)
+        self.fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+        self.addCleanup(os.close,self.fd)
+        self.path=self.state/'release-evidence.json'
+        ci = {'merged': self.commit}
+        self.row = dict(schema='C11_PROTECTED_RELEASE_EVIDENCE_V1', commit=self.commit,
+                        ci_digest=digest(ci),expires_ms=200,
+                        evidence=dict(ci=ci,finish_checks_ms=100))
+
+    def read(self, commit=None, now=150):
+        return read_review_record(self.fd,commit or self.commit,owner_uid=os.getuid(),
+                                  check_acl=lambda _: None,clock_ms=lambda:now)
+
+    def save(self):
+        self.path.write_bytes(frame(self.row))
+        self.path.chmod(0o444)
+
+    def test_only_exact_unexpired_protected_evidence(self):
+        self.save()
+        self.assertEqual(self.read(), self.row)
+        for expected, args in (('EVIDENCE_MISMATCH',{'commit':'b'*40}),
+                               ('EVIDENCE_EXPIRED',{'now':200}),
+                               ('EVIDENCE_EXPIRED',{'now':99})):
+            with self.subTest(args=args), self.assertRaisesRegex(PermissionError,expected):
+                self.read(**args)
+
+    def test_no_worktree_substitution_or_tampered_digest(self):
+        with self.assertRaisesRegex(PermissionError,'EVIDENCE_MISSING'):
+            self.read()
+        self.row['ci_digest']='b'*64
+        self.save()
+        with self.assertRaisesRegex(PermissionError,'EVIDENCE_MISMATCH'):
+            self.read()
+        self.path.chmod(0o666)
+        with self.assertRaisesRegex(PermissionError,'STORAGE_UNTRUSTED'):
+            self.read()
+
+    def test_no_nonprivileged_installed_entry(self):
+        with patch('sys.platform','darwin'),patch('os.geteuid',return_value=501):
+            with self.assertRaisesRegex(PermissionError,'REQUIRES_INSTALLED_SERVICE'):
+                issue_from_installed_proof(b'c11-paper-main-v1:'+b'a'*40,
+                                           configured_release_signer_digest='0'*64)
