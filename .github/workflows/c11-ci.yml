@@ -163,6 +163,23 @@ jobs:
             exit 1
           fi
           cat "$log"
+      - name: Verify two paper Docker handoff plans without extra Mac signature
+        env:
+          PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
+        run: |
+          log="$RUNNER_TEMP/c11-paper-docker-handoff.log"
+          if ! python3 -B -m unittest -v release_regressions/test_paper_docker_handoff.py >"$log" 2>&1; then
+            {
+              echo '### Paper Docker handoff planning regression'
+              echo 'Step: compare verified candidate and independent paper-ledger restore.'
+              echo 'Expected: the same owner-authorized path plans two verified versions; wrong ledger, pending orders, live mode, and missing approval are refused.'
+              echo 'Actual and first detected fixture failure:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Seal exact macOS checkout after tests
         id: mac_source
         run: |
