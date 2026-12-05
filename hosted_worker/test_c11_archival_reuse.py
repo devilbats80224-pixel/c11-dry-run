@@ -100,13 +100,25 @@ class ArchiveEvidence(unittest.TestCase):
         import subprocess
         import c11_archival_reuse as mod
         path=next(iter(mod.PAPER_RETAINED_MINUTE_PREFIX_ONLY))
-        current=Path(path).read_bytes()
+        current=subprocess.check_output(['git','show',f'82cf1180ccda6e0f3d097c6f63f8be9bf3414804:{path}'])
         for ref in (mod.FRESH_ANCHOR,'c2e5de4022c6ff462b3c5057cbfc59db0ac4123e'):
             before=subprocess.check_output(['git','show',f'{ref}:{path}'])
             self.assertTrue(mod.retained_minute_prefix_transition(path,before,current))
             self.assertFalse(mod.retained_minute_prefix_transition(path,before+b'# edit',current))
             self.assertFalse(mod.retained_minute_prefix_transition(path,before,current+b'# edit'))
             self.assertFalse(mod.retained_minute_prefix_transition('other.py',before,current))
+
+    def test_terminal_five_projection_accepts_only_verified_paper_scope(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        path=next(iter(mod.PAPER_TERMINAL_FIVE_PROJECTION_ONLY))
+        current=Path(path).read_bytes()
+        for ref in (mod.FRESH_ANCHOR,'82cf1180ccda6e0f3d097c6f63f8be9bf3414804'):
+            before=subprocess.check_output(['git','show',f'{ref}:{path}'])
+            self.assertTrue(mod.terminal_five_projection_transition(path,before,current))
+            self.assertFalse(mod.terminal_five_projection_transition(path,before+b'# edit',current))
+            self.assertFalse(mod.terminal_five_projection_transition(path,before,current+b'# edit'))
+            self.assertFalse(mod.terminal_five_projection_transition('other.py',before,current))
 
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
