@@ -9,6 +9,10 @@ on:
         description: "Only run the isolated C11 enrollment and issuance checks (not merge evidence)"
         default: false
         type: boolean
+      release_package:
+        description: "Also build and start-check the exact isolated candidate package without replay"
+        default: false
+        type: boolean
 permissions:
   contents: read
   statuses: read
@@ -47,6 +51,42 @@ jobs:
           fi
           cat "$log"
           echo 'This manual result does not count as PR merge evidence or authorize deployment.' >> "$GITHUB_STEP_SUMMARY"
+  release-package-focus:
+    name: C11 exact candidate image and offline startup
+    if: github.event_name == 'workflow_dispatch' && inputs.release_focus && inputs.release_package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exactly once and verify offline packaged startup
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage=initial-build
+          test_package() {
+            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-build" build-only "$RUNNER_TEMP/c11-artifact" || return
+            stage=exact-commit-binding
+            test "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")" = "$GITHUB_SHA" || return
+            stage=offline-entry
+            sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-startup" package-entry "$RUNNER_TEMP/c11-artifact" || return
+          }
+          if ! test_package; then
+            {
+              echo '### Exact candidate package failed'
+              echo "Step and earliest failure: $stage"
+              echo 'Expected: exact candidate ARM64 build and an offline entry check on that image.'
+              echo 'Actual: stage returned nonzero; see the typed error in the corresponding step.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo 'Manual isolated candidate startup; not the required PR result and not an authorization to deploy.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-arm64-candidate-offline-startup-only
+          path: ${{ runner.temp }}/c11-artifact
+          if-no-files-found: error
   macos-native-signature:
     if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
