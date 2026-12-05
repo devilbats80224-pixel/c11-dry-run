@@ -8,6 +8,7 @@ import sys
 from c11_doc_fast_proof import BUILD, DOC, REPO, SHA, gh, need, review_remote_base, run
 
 SAVED_JOBS = (BUILD,)
+SPLIT_PACKAGED = 'C11 packaged Worker proof'
 
 
 # This single standalone fixture is run by fresh portable CI against its
@@ -78,9 +79,12 @@ def plan(exact):
     page=gh(path)
     need(len(page['jobs'])==page['total_count']<=100,'FORMAL_CASE_LIST_INCOMPLETE')
     check_old_cases(page['jobs'],cases)
-    builder=next(j for j in page['jobs'] if j['name']==BUILD)
+    packaged_name=SPLIT_PACKAGED if '\n  packaged-proof:\n' in wf else BUILD
+    packaged=[j for j in page['jobs'] if j.get('name')==packaged_name]
+    need(len(packaged)==1 and packaged[0].get('status')=='completed'
+         and packaged[0].get('conclusion')=='success','FORMAL_FRESH_PACKAGED_SUITE_MISSING')
     raw=run('gh','api','--allow-escape-sequences',
-            f'repos/{REPO}/actions/jobs/{builder["id"]}/logs').decode()
+            f'repos/{REPO}/actions/jobs/{packaged[0]["id"]}/logs').decode()
     # The protected base uses the combined builder; its original full suite
     # must have actually reached its last native case. Snapshot-only builds do
     # not seed evidence for the next PR.
