@@ -33,6 +33,8 @@ def main(app):
         CFBundleVersion='1', CFBundleShortVersionString='1.0')))
     allowlist = [here.parent/'mac_policy_boot.py', here.parent/'launcher_policy_relay.py',
                  here.parent/'mac_admin_registration.py',
+                 here.parent/'mac_release_issuance.py', here.parent/'mac_protected_issuer_entry.py',
+                 here.parent/'independent_release_review.py', here.parent/'host_release_readiness.py',
                  root/'hosted_worker/source/c11_owned_modules/binding.py',
                  root/'hosted_worker/source/c11_owned_modules/standing_release_receipt.py',
                  root/'hosted_worker/source/c11_worker/exact_symbol.py']
