@@ -1,0 +1,67 @@
+"""Only an independently authorized stable release may reach the protected publisher."""
+from copy import deepcopy
+import json
+import unittest
+
+from mac_release_issuance import issue_standing_release
+from test_independent_release_review import BACKUP, CI, IMAGE, OLD, POLICY
+
+RELEASE='046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+POLICY_KEY='047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1'
+
+
+class Issuer(unittest.TestCase):
+    def setUp(self):
+        self.policy=POLICY.copy()
+        self.evidence=dict(ci=deepcopy(CI),backup=deepcopy(BACKUP),current=deepcopy(BACKUP),
+            rollback=OLD,parent=OLD,native_image=IMAGE,candidate_runtime='6'*64,
+            catalog_digest='7'*64,owner_policy_since_ms=10,finish_checks_ms=100)
+        self.published=[]
+        self.issued=[]
+
+    def sign(self, packet):
+        self.issued.append(json.loads(packet))
+        return b'signature-fixture'
+
+    def publish(self, body, recheck):
+        if recheck() is not True:
+            return False
+        self.published.append(json.loads(body))
+        return True
+
+    def issue(self, **override):
+        opts=dict(read_evidence=lambda:self.evidence,read_policy=lambda:self.policy,
+            read_enrollment=lambda:{'release_pin':RELEASE,'policy_pin':POLICY_KEY},
+            verify_artifact=lambda _:'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED',
+            verify_ticket=lambda _t,s,k,_e,_n:s==b'signature-fixture' and k==bytes.fromhex(RELEASE),
+            independent_signer=self.sign,publish_once=self.publish,clock_ms=lambda:200,nonce='0'*64)
+        return issue_standing_release(**(opts|override))
+
+    def test_two_versions_same_registered_policy(self):
+        self.assertEqual(self.issue()['state'],'C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED')
+        self.evidence['candidate_runtime']='8'*64
+        self.issue(nonce='1'*64)
+        self.assertEqual(len(self.published),2)
+        self.assertEqual(self.published[0]['expected']['ledger_digest'],self.published[1]['expected']['ledger_digest'])
+        self.assertNotEqual(self.published[0]['ticket'],self.published[1]['ticket'])
+
+    def test_refuses_unverified_artifact_before_signing(self):
+        with self.assertRaises(ValueError):
+            self.issue(verify_artifact=lambda _:True)
+        self.assertEqual((self.issued,self.published),([],[]))
+
+    def test_refuses_mutation_after_independent_signing(self):
+        def sign(packet):
+            self.policy['state']='revoked'
+            return self.sign(packet)
+        with self.assertRaises(ValueError):
+            self.issue(independent_signer=sign)
+        self.assertEqual(len(self.issued),1)
+        self.assertEqual(self.published,[])
+
+    def test_invalid_signature_and_refused_publisher(self):
+        for opts, error in (({'verify_ticket':lambda *_:False},PermissionError),
+                            ({'publish_once':lambda *_:False},ValueError)):
+            with self.subTest(opts=opts), self.assertRaises(error):
+                self.issue(**opts)
+        self.assertEqual(self.published,[])
