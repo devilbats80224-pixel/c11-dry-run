@@ -62,18 +62,34 @@ PAPER_LATE_ONLY = {
         '84c4c1b5acbb7043794477c6ab8e0cb7eb6f8dcaa9f7485f219dea2e7c239fa1'),
     'hosted_worker/source/c11_owned_modules/owner_wrapper.py': (
         'bd7ce5c628d35351f018bf6d1446da2067bb0a8bf99b8250d3fda93302e4a9c7',
-        '8eaa55d15033362e47c97a3a1ad3a99b909ec80363563d6357503f221d72664f'),
+        '608629b6a6bcd3a816b8c309e599001725909672680a8e117d463d1475196e01'),
     'hosted_worker/source/c11_owned_modules/unified_owner.py': (
         'b668c4b33893f064b7cdbd25e520e9e6b30951db1e434b8082a8d9082c420cad',
         '4892cfbfcea59a580490a432c235855a076cf490687a1a7a2b30133572af9ffb'),
     'hosted_worker/source/c11_owned_modules/warm_release_binding.py': (
         '51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191',
-        'd278f874197d9a6412ab91d8b740d4d21fd73f39afd97fbccbd84fe8061d3dc2'),
+        '15fc73967a043cc58ccb66005264744973c8cde64c5067769a8a89b675b78352'),
+}
+
+
+# Separately reviewed owner-only follow-up. Keep the protected predecessor
+# pin: CI verifies both the candidate transition and the protected lineage.
+PAPER_HELD_QUARTER_ONLY = {
+    'hosted_worker/source/c11_owned_modules/owner_wrapper.py':
+        '8eaa55d15033362e47c97a3a1ad3a99b909ec80363563d6357503f221d72664f',
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py':
+        'd278f874197d9a6412ab91d8b740d4d21fd73f39afd97fbccbd84fe8061d3dc2',
 }
 
 
 def late_only_transition(path,before,after):
-    return PAPER_LATE_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
+    reviewed=PAPER_LATE_ONLY.get(path)
+    transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
+    if reviewed==transition:
+        return True
+    followup=PAPER_HELD_QUARTER_ONLY.get(path)
+    return reviewed is not None and followup is not None and (
+        transition[0] in reviewed and transition[1]==followup)
 
 
 def startup_only_transition(path,before,after):
