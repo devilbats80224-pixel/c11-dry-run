@@ -202,3 +202,49 @@ def verify_created_paper_container(inspect, *, final_image, original_volume, pub
             and host.get('RestartPolicy',{}).get('Name')=='no'
             and host.get('PublishAllPorts') is False and not host.get('PortBindings'),reason)
     return 'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED'
+
+
+def stage_verified_paper_container(predecessor, *, verified_predecessor_image, final_image,
+                                   read_verified_configuration, verified_ledger,
+                                   read_verified_ledger, list_writers, create_container,
+                                   inspect_container):
+    """Stage a stopped candidate through the same boundary for every release.
+
+    Callbacks come from the trusted host operator, not the image. No start,
+    stop, signing or ledger writes are performed by this staging transaction.
+    """
+    import re
+    from check_effective_launch import launch
+
+    before = deepcopy(predecessor)
+    ledger = deepcopy(verified_ledger)
+    require(type(ledger) is dict and ledger.get('state') == 'EXACT_READONLY_RESTORE'
+            and ledger.get('source_db_versions_stable') is True
+            and type(ledger.get('orders_open')) is int and ledger['orders_open'] == 0
+            and type(ledger.get('unconfirmed')) is int and ledger['unconfirmed'] == 0
+            and type(ledger.get('ledger_binding')) is str
+            and re.fullmatch('[a-f0-9]{64}', ledger['ledger_binding']),
+            'C11_DOCKER_STAGE_LEDGER_NOT_VERIFIED')
+    argv = plan_created_paper_container(before, verified_predecessor_image=verified_predecessor_image,
+                                        final_image=final_image)
+    _, _, _, mounts = launch(before)
+    paper, publication = (mount[2] for mount in mounts)
+
+    def recheck():
+        require(list_writers() == (), 'C11_DOCKER_STAGE_ACTIVE_WRITER')
+        require(read_verified_configuration() == before, 'C11_DOCKER_STAGE_CONFIGURATION_CHANGED')
+        require(read_verified_ledger() == ledger, 'C11_DOCKER_STAGE_LEDGER_CHANGED')
+
+    recheck()
+    cid = create_container(argv)
+    require(type(cid) is str and re.fullmatch('[a-f0-9]{64}', cid),
+            'C11_DOCKER_STAGE_CONTAINER_ID_NOT_PINNED')
+    observed = inspect_container(cid)
+    require(type(observed) is dict and observed.get('Id') == cid,
+            'C11_DOCKER_STAGE_CONTAINER_ID_CHANGED')
+    verify_created_paper_container(observed, final_image=final_image, original_volume=paper,
+                                   publication_volume=publication,
+                                   existing_public_network=before['HostConfig']['NetworkMode'],
+                                   verified_predecessor_hostconfig=before['HostConfig'])
+    recheck()
+    return {'state': 'PAPER_DOCKER_STAGED_NOT_STARTED', 'container': cid, 'image': final_image}
