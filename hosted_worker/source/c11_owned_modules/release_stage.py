@@ -185,6 +185,13 @@ def _emit_reviewed_run_phase(label, status):
        status(label)
 
 
+def _installed_optional_opg_review(pins, now_ms):
+    from reviewed_opg_selector import installed_review
+    # The ordinary package deliberately does not emit an exceptional OPG
+    # authorization. A supplied pin still goes through the original verifier.
+    return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
+
+
 def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
@@ -204,9 +211,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from outer_seed_lock import private_identity,LEDGER,GUARD_PATH,LOCK
     for p in (LEDGER,GUARD_PATH,LOCK):private_identity(p)
     seed=c11_locked_scope()
-    from stage_pin import OPG_REVISION_REVIEW_SHA
-    from reviewed_opg_selector import installed_review
-    revision=installed_review(OPG_REVISION_REVIEW_SHA,RUNTIME_SHA,now())
+    import stage_pin
+    revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
@@ -334,46 +340,89 @@ def _standing_entry_inputs():
                 inherited_history_quarantine=scope,reply_fd=0,request_fd=1)
 
 
-def activate_docker_paper(expected_pin):
-    # Only an exact, externally verified paper image may activate this route.
-    # No CLI argument, environment setting, Mac service, or credential can
-    # select it. The production Docker operator supplies two sealed files.
-    import re,time
-    from binding import canonical, Hold
+PAPER_HOST_MOUNT='/run/c11-paper-handoff'
+
+
+def _run_docker_paper_envelope(envelope):
+    import time
+    from binding import canonical
     from c11_v4_pin import REVIEWED_SCOPE
     from one_shot import DockerPaperOneShot
+    if (set(envelope)!={'schema','paper_record','history_quarantine'}
+            or envelope['schema']!='C11_DOCKER_PAPER_ENVELOPE_V1'
+            or type(envelope['paper_record']) is not dict
+            or type(envelope['history_quarantine']) is not list):
+        raise PermissionError('C11_DOCKER_PAPER_HANDOFF_ENVELOPE_REFUSED')
+    quarantine=tuple(envelope['history_quarantine'])
+    if (any(type(x) is not str or not x for x in quarantine)
+            or len(set(quarantine))!=len(quarantine)):
+        raise PermissionError('C11_DOCKER_PAPER_HISTORY_SCOPE_REFUSED')
+    scope=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,
+                                history_quarantine=quarantine))).hexdigest()
+    record=canonical(envelope['paper_record'])
+    now=lambda:time.time_ns()//1_000_000
+    probe=DockerPaperOneShot(None,record,RUNTIME_SHA,CATALOG_SHA,now,scope)
+    probe._check_current()
+    probe._check_binding()
+    image=check(verify_cold_content=False)
+    return _activate_verified(image,now,quarantine,lambda seed:
+        DockerPaperOneShot(seed,record,RUNTIME_SHA,CATALOG_SHA,now,scope))
+
+
+def activate_docker_paper(expected_pin):
+    """Maintain the previous immutable image-envelope contract."""
+    import re
+    from binding import Hold
     try:
         if (AUTH_SHA is not None or type(expected_pin) is not str
                 or not re.fullmatch('[a-f0-9]{64}',expected_pin)):
             raise PermissionError('C11_DOCKER_PAPER_HANDOFF_PIN_REQUIRED')
         envelope,raw=_read_standing_record('/opt/c11_owned_modules','docker_paper_handoff.json',
                                             8192,must_be_root=True)
-        if (sha256(raw).hexdigest()!=expected_pin or set(envelope)!={
-                'schema','paper_record','history_quarantine'}
-                or envelope['schema']!='C11_DOCKER_PAPER_ENVELOPE_V1'
-                or type(envelope['paper_record']) is not dict
-                or type(envelope['history_quarantine']) is not list):
-            raise PermissionError('C11_DOCKER_PAPER_HANDOFF_ENVELOPE_REFUSED')
-        quarantine=tuple(envelope['history_quarantine'])
-        if (any(type(x) is not str or not x for x in quarantine)
-                or len(set(quarantine))!=len(quarantine)):
-            raise PermissionError('C11_DOCKER_PAPER_HISTORY_SCOPE_REFUSED')
-        scope=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,
-                                    history_quarantine=quarantine))).hexdigest()
-        record=canonical(envelope['paper_record'])
-        now=lambda:time.time_ns()//1_000_000
-        probe=DockerPaperOneShot(None,record,RUNTIME_SHA,CATALOG_SHA,now,scope)
-        probe._check_current()
-        probe._check_binding()
-        image=check(verify_cold_content=False)
-        return _activate_verified(image,now,quarantine,lambda seed:
-            DockerPaperOneShot(seed,record,RUNTIME_SHA,CATALOG_SHA,now,scope))
+        if sha256(raw).hexdigest()!=expected_pin:
+            raise PermissionError('C11_DOCKER_PAPER_HANDOFF_PIN_REQUIRED')
+        return _run_docker_paper_envelope(envelope)
     except (Hold,ImportError,OSError,ValueError,TypeError,KeyError):
         print('C11_DOCKER_PAPER_HANDOFF_REFUSED',file=sys.stderr,flush=True)
         return 2
 
 
-def dispatch_entry(argv, legacy, standing, *, standing_required, docker_pin=None):
+def _read_detached_paper_envelope():
+    """Read only a separate immutable mount supplied by the Docker operator.
+
+    This is the Docker host's delegated input. It is not remote approval;
+    the host operator must verify its own authority, image and mount before
+    attaching it. Nothing fetches it or derives it from strategy inputs.
+    """
+    rows=[r.split(' - ',1)[0].split()
+          for r in Path('/proc/self/mountinfo').read_text().splitlines()]
+    wanted=[row for row in rows if len(row)>5 and row[4]==PAPER_HOST_MOUNT]
+    if (len(wanted)!=1 or 'ro' not in wanted[0][5].split(',')
+            or any(len(row)>5 and row[4].startswith(PAPER_HOST_MOUNT+'/') for row in rows)):
+        raise PermissionError('C11_DOCKER_PAPER_HOST_MOUNT_REQUIRED')
+    envelope,_=_read_standing_record(PAPER_HOST_MOUNT,'docker_paper_handoff.json',8192,
+                                      must_be_root=True)
+    return envelope
+
+
+def activate_detached_docker_paper():
+    """Use unchanged, verified OCI program bytes for isolated and paper state."""
+    from binding import Hold
+    try:
+        if AUTH_SHA is not None:
+            raise PermissionError('C11_DOCKER_PAPER_HOST_CONFLICTING_AUTHORITY')
+        return _run_docker_paper_envelope(_read_detached_paper_envelope())
+    except (Hold,ImportError,OSError,ValueError,TypeError,KeyError):
+        print('C11_DOCKER_PAPER_HOST_HANDOFF_REFUSED',file=sys.stderr,flush=True)
+        return 2
+
+
+def dispatch_entry(argv, legacy, standing, *, standing_required, docker_pin=None, detached_paper=False):
+    if detached_paper is not False:
+        if detached_paper is True and not argv and standing_required is False and docker_pin is None:
+            return activate_detached_docker_paper()
+        print('C11_DOCKER_PAPER_HOST_HANDOFF conflicting entry options',file=sys.stderr,flush=True)
+        return 2
     if docker_pin is not None:
         if not argv and standing_required is False:
             return activate_docker_paper(docker_pin)
@@ -401,4 +450,5 @@ if __name__=='__main__':
        import stage_pin
        raise SystemExit(dispatch_entry(sys.argv[1:],activate,activate_standing_transport,
                                      standing_required=getattr(stage_pin,'STANDING_ENTRY_REQUIRED',False),
-                                     docker_pin=getattr(stage_pin,'DOCKER_PAPER_HANDOFF_SHA',None)))
+                                     docker_pin=getattr(stage_pin,'DOCKER_PAPER_HANDOFF_SHA',None),
+                                     detached_paper=os.path.lexists(PAPER_HOST_MOUNT)))

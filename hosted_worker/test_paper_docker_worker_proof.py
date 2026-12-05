@@ -51,6 +51,59 @@ class DockerWorkerProofTest(TestCase):
                 self.assertEqual(fixed.call_count,1)
 
 
+    def test_detached_host_mount_is_exclusive_and_never_falls_back(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import Mock
+        import release_stage
+        legacy, standing=Mock(return_value=2), Mock(return_value=2)
+        with patch.object(release_stage,'activate_detached_docker_paper',return_value=73) as detached:
+            self.assertEqual(release_stage.dispatch_entry([],legacy,standing,
+                standing_required=False,detached_paper=True),73)
+            detached.assert_called_once_with()
+            with redirect_stderr(StringIO()):
+                for args, standing_flag, baked in ((['--activate'],False,None),
+                    ([],True,None),([],False,'a'*64)):
+                    self.assertEqual(release_stage.dispatch_entry(args,legacy,standing,
+                        standing_required=standing_flag,docker_pin=baked,detached_paper=True),2)
+            detached.assert_called_once_with()
+            legacy.assert_not_called()
+            standing.assert_not_called()
+
+
+    def test_detached_envelope_requires_separate_readonly_mount(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+        import release_stage
+        path=release_stage.PAPER_HOST_MOUNT
+        record={'status':'fixture'}
+        get=Mock(return_value=(record,b'fixture'))
+        ro=f'23 9 0:42 / {path} ro,nosuid,nodev - ext4 /dev/test rw'
+        rw=ro.replace(' ro,nosuid,nodev',' rw,nosuid,nodev')
+        nested=ro.replace(path,path+'/shadow')
+        with patch.object(release_stage,'_read_standing_record',get):
+            for mountinfo in ('',rw,ro+'\n'+ro,ro+'\n'+nested):
+                with self.subTest(mountinfo=mountinfo),patch.object(Path,'read_text',return_value=mountinfo):
+                    with self.assertRaisesRegex(PermissionError,'HOST_MOUNT_REQUIRED'):
+                        release_stage._read_detached_paper_envelope()
+            get.assert_not_called()
+            with patch.object(Path,'read_text',return_value=ro):
+                self.assertEqual(release_stage._read_detached_paper_envelope(),record)
+            get.assert_called_once_with(path,'docker_paper_handoff.json',8192,must_be_root=True)
+
+
+    def test_optional_opg_review_absent_in_normal_packaged_worker(self):
+        import release_stage
+        from types import SimpleNamespace
+        self.assertIsNone(release_stage._installed_optional_opg_review(SimpleNamespace(),1000))
+        with patch('reviewed_opg_selector.installed_review') as check:
+            pin='d'*64
+            provided=SimpleNamespace(OPG_REVISION_REVIEW_SHA=pin)
+            self.assertIs(release_stage._installed_optional_opg_review(provided,1000),
+                          check.return_value)
+            check.assert_called_once_with(pin,release_stage.RUNTIME_SHA,1000)
+
+
 if __name__=='__main__':
     from unittest import main
     main()

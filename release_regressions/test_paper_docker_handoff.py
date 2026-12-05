@@ -91,6 +91,31 @@ class DockerPaperHandoffTests(unittest.TestCase):
         self.assertIn('--network=public-paper',argv)
         self.assertIn('--mount=type=volume,src=verified-oi,dst=/oi20-docker-publication,readonly',argv)
         self.assertNotIn('start',argv)
+        detached='verified-input-new'
+        with_mount=plan_created_paper_container(app,verified_predecessor_image=image,
+                            final_image='sha256:'+'a'*64,host_input_volume=detached)
+        self.assertIn('--mount=type=volume,src='+detached+',dst=/run/c11-paper-handoff,readonly',with_mount)
+        attached=deepcopy(app)
+        attached['Mounts'].append(dict(Destination='/run/c11-paper-handoff',Type='volume',Name=detached,RW=False))
+        self.assertEqual(verify_created_paper_container(attached,final_image=image,
+            original_volume='verified-paper',publication_volume='verified-oi',existing_public_network='public-paper',
+            verified_predecessor_hostconfig=inherited,host_input_volume=detached),
+            'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
+        with self.assertRaises(ReadinessError):
+            plan_created_paper_container(attached,verified_predecessor_image=image,
+                              final_image='sha256:'+'a'*64,host_input_volume=detached)
+        next_args=plan_created_paper_container(attached,verified_predecessor_image=image,
+                            final_image='sha256:'+'a'*64,host_input_volume='verified-next-input')
+        self.assertFalse(any(detached in arg for arg in next_args))
+        for incorrect in ('verified-paper','verified-oi','/tmp/mutable-file'):
+            with self.subTest(incorrect=incorrect), self.assertRaises(ReadinessError):
+                plan_created_paper_container(app,verified_predecessor_image=image,
+                                final_image='sha256:'+'a'*64,host_input_volume=incorrect)
+        attached['Mounts'][-1]['RW']=True
+        with self.assertRaises(ReadinessError):
+            verify_created_paper_container(attached,final_image=image,original_volume='verified-paper',
+                publication_volume='verified-oi',existing_public_network='public-paper',
+                verified_predecessor_hostconfig=inherited,host_input_volume=detached)
         for patch in ({'Image':'sha256:'+'b'*64},
                       {'Mounts':[dict(Destination='/c11-paper',Type='bind',Source='/somewhere',RW=True)]},
                       {'HostConfig':dict(inherited,NetworkMode='host')}):

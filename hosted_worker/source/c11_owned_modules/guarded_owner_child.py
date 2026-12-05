@@ -1,6 +1,6 @@
 """Only the approved installed parent can start this role in a reviewed release."""
 import os,signal,socket,struct,sys,time
-sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports','/opt/c11_background_review','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
+sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports','/opt/c11_background_review','/opt/c11','/opt/c11/transport','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
 from child_fs_profile import lock_system_reads
 from owner_child_protocol import frame,strict_line,PeerHold,CAP
 from public_history_ccxt import ClosedPage,installed_unsigned,checked_public_one
@@ -8,10 +8,11 @@ from requests.adapters import DEFAULT_CA_BUNDLE_PATH
 import stage_pin
 
 def serve(sock):
-    if stage_pin.AUTH_SHA is None:
-        raise PeerHold('C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE')
     that=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
     if that!=(os.getppid(),1000,2000):raise PeerHold('C11_HISTORY_CHILD_PEER_MISMATCH')
+    if stage_pin.AUTH_SHA is None:
+        from history_startup_receipt import require_docker_paper_child_parent
+        require_docker_paper_child_parent(that)
     # After checking peer/socket, leave only standard FDs for policy and the
     # existing private pipe. The fd is treated as stdout for descriptor audit.
     chan=sock.detach()
@@ -37,6 +38,5 @@ def serve(sock):
         duplex.sendall(frame({'tag':req['tag'],'status':out.status,'used':out.used,'rows':out.rows,'received':sent_at}))
 
 if __name__=='__main__':
-    if stage_pin.AUTH_SHA is None:raise SystemExit(23)
     if sys.argv[1:]!=['--fd','1']:raise SystemExit(24)
     serve(socket.socket(fileno=1))
