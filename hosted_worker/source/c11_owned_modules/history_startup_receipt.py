@@ -28,12 +28,13 @@ class Site:
             raise Hold('HISTORY_INVALID_INODE')
 
 class Receipt:
-    __slots__=('_site','_state','_proof','_owner','_used','_revoked')
-    def __init__(self,token,site,state,consumed_hash):
+    __slots__=('_site','_state','_proof','_owner','_used','_revoked','_docker_paper')
+    def __init__(self,token,site,state,consumed_hash,*,docker_paper=False):
         if token is not _TOKEN or type(site) is not Site or type(consumed_hash) is not str or not _HEX.fullmatch(consumed_hash):
             raise Hold('HISTORY_ONE_SHOT_UNCONSUMED')
         self._site=site;self._state=state;self._proof=consumed_hash
         self._owner=(os.getpid(),get_ident());self._used=False;self._revoked=False
+        self._docker_paper=docker_paper is True
     def __reduce_ex__(self,*_):
         raise TypeError('HISTORY_LOCAL_CAPABILITY_NOT_SERIALIZABLE')
     def _verify(self,site,state):
@@ -105,7 +106,8 @@ def consume_then_publish(one_shot,state,cleanup,history_startup):
     mark=one_shot.consume(state)
     after=trusted_site(state,one_shot)
     if before!=after:raise Hold('HISTORY_CANONICAL_IDENTITY_CHANGED')
-    receipt=Receipt(_TOKEN,after,state,mark)
+    from one_shot import DockerPaperOneShot
+    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) is DockerPaperOneShot)
     t=_publish(receipt,after,state,os.environ)
     cleanup.callback(unpublish,t,receipt)
     # Object binds to verified state; no admission hash/permit passes to child.
@@ -124,3 +126,77 @@ def require_claimed_live_receipt(r):
         raise Hold('HISTORY_BOUND_STARTUP_RECEIPT_REQUIRED')
     r._state.check_locked()
     return r
+
+
+def require_owner_history_receipt(r,baked_authority):
+    require_claimed_live_receipt(r)
+    if (baked_authority is None) != r._docker_paper:
+        raise Hold('C11_HISTORY_OWNER_NO_AUTHORIZED_RELEASE')
+    return r
+
+
+def require_docker_paper_child_parent(peer):
+    """Verify the same launched paper owner before enabling public-only child I/O."""
+    from binding import canonical,load
+    from c11_v4_pin import REVIEWED_SCOPE
+    from one_shot import DockerPaperOneShot,native_ledger_binding
+    from outer_seed_lock import ROOT,private_identity
+    from release_stage import _read_detached_paper_envelope
+    from stage_pin import AUTH_SHA,CATALOG_SHA,RUNTIME_SHA
+    from time import monotonic_ns,time_ns
+
+    denied='C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE'
+    # The Unix peer is the original parent, not an arbitrary process using
+    # the same UID. The detached entry remains an independently trusted,
+    # root-owned read-only host mount and is never taken from a child message.
+    try:
+        if AUTH_SHA is not None or peer!=(1,1000,2000) or os.getppid()!=1:
+            raise Hold(denied)
+        if Path('/proc/1/cmdline').read_bytes()!=b'python\0-B\0/opt/c11_owned_modules/release_stage.py\0':
+            raise Hold(denied)
+        runtime=_RUNTIME.read_bytes()
+        if (sha256(runtime).hexdigest()!=RUNTIME_SHA
+                or json.loads(runtime)['files'].get(str(_ENTRY))!=sha256(_ENTRY.read_bytes()).hexdigest()):
+            raise Hold(denied)
+        e=_read_detached_paper_envelope()
+        if (set(e)!={'schema','paper_record','history_quarantine'}
+                or e['schema']!='C11_DOCKER_PAPER_ENVELOPE_V1'
+                or type(e['history_quarantine']) is not list
+                or any(type(x) is not str or not x for x in e['history_quarantine'])
+                or len(set(e['history_quarantine']))!=len(e['history_quarantine'])):
+            raise Hold(denied)
+        record=canonical(e['paper_record'])
+        candidate=load(record,2048)
+        scope=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,
+                                    history_quarantine=e['history_quarantine']))).hexdigest()
+        nonce=candidate['nonce']
+        if type(nonce) is not str or not _HEX.fullmatch(nonce):
+            raise Hold(denied)
+        marker=ROOT/('c11-compatible-six.review-'+nonce+'.consumed')
+        expected_id=private_identity(marker)
+        fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            st=os.fstat(f.fileno())
+            data=f.read(4097)
+            if ((st.st_dev,st.st_ino)!=expected_id or len(data)!=st.st_size or len(data)>4096
+                    or private_identity(marker)!=expected_id or os.fstat(f.fileno()).st_mtime_ns!=st.st_mtime_ns):
+                raise Hold(denied)
+        m=load(data,4096)
+        instant=m['at_ms']
+        now=time_ns()//1_000_000
+        # A prior process's consumed nonce cannot arm a new container.
+        started_ticks=int(Path('/proc/1/stat').read_text().rsplit(') ',1)[1].split()[19])
+        lifetime=monotonic_ns()//1_000_000-(started_ticks*1000)//os.sysconf('SC_CLK_TCK')
+        if type(instant) is not int or not 0<=now-instant<=lifetime+1000:
+            raise Hold(denied)
+        if (set(m)!={'schema','approval_sha','manifest_sha','catalog_sha','at_ms'}
+                or m['schema']!='c11-compatible-six-consumed-v1'
+                or m['approval_sha']!=sha256(record).hexdigest()
+                or (m['manifest_sha'],m['catalog_sha'])!=(RUNTIME_SHA,CATALOG_SHA)
+                or candidate['ledger_digest']!=native_ledger_binding()):
+            raise Hold(denied)
+        verify=DockerPaperOneShot(None,record,RUNTIME_SHA,CATALOG_SHA,lambda:instant,scope)
+        verify._check_current()
+        verify._check_binding()
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+        raise Hold(denied) from None

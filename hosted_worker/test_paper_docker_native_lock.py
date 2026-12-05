@@ -47,6 +47,82 @@ class DockerPaperNativeLockTest(TestCase):
         self.assertEqual(ledger.read_bytes(),b'isolated paper ledger identity only')
         self.assertEqual(len(list(root.glob('*.consumed'))),2)
 
+    def test_isolated_history_child_imports_pinned_dependencies_before_its_refusal(self):
+        import subprocess
+        import sys
+        for role in ('guarded_owner_child','shared_history_child'):
+            script="import runpy,sys; runpy.run_path(sys.argv[1]); from history_startup_receipt import require_docker_paper_child_parent; require_docker_paper_child_parent((2,1000,2000))"
+            p=subprocess.run([sys.executable,'-I','-B','-c',script,
+                              '/opt/c11_owned_modules/'+role+'.py'],
+                             capture_output=True,check=False,timeout=10)
+            self.assertNotEqual(p.returncode,0)
+            self.assertNotIn(b'ModuleNotFoundError',p.stderr)
+            self.assertIn(b'C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE',p.stderr)
+
+    def test_z_consumed_docker_proof_reaches_the_prepared_history_constructor(self):
+        from hashlib import sha256
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from history_factory_admission import FactoryAdmission
+        from history_startup_receipt import consume_then_publish, require_docker_paper_child_parent
+        import prepared_owner_history as history
+        from c11_v4_pin import REVIEWED_SCOPE
+        from stage_pin import CATALOG_SHA
+        from time import time_ns,monotonic_ns
+
+        root=Path('/c11-paper')
+        self.assertEqual(mode(),'tmpfs')
+        ledger=root/'trades.c11.paper.sqlite'
+        ledger.touch(mode=0o600)
+        (root/'causal-candles.sqlite').touch(mode=0o600)
+        manifest=sha256(Path('/opt/c11_owned_modules/release_stage_runtime.json').read_bytes()).hexdigest()
+        scope=ScopedSeedFactory(review_catalog=Path('/opt/c11-reviewed-seeds'),
+            review_pin=CATALOG_SHA,runtime_manifest_sha=manifest,expected_manifest_sha=manifest,isolated_test=True)
+        scope_hash=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,history_quarantine=[]))).hexdigest()
+        run=SimpleNamespace(worker=SimpleNamespace(freqtrade=object()),wall=lambda:1000,
+                            plan=SimpleNamespace(mono=lambda:0))
+        class HistoryConstructorReached(Exception):
+            pass
+        with PaperState() as writer, ExitStack() as done:
+            done.callback(scope.activate(writer))
+            admission=FactoryAdmission(manifest)
+            record=dict(schema='C11_DOCKER_PAPER_HANDOFF_V1',dry_run=True,
+                candidate_runtime=manifest,catalog_digest=CATALOG_SHA,scope_digest=scope_hash,
+                ledger_digest=native_ledger_binding(),nonce='7'*64,expires_ms=time_ns()//1_000_000+10_000)
+            one=DockerPaperOneShot(scope,canonical(record),manifest,CATALOG_SHA,
+                lambda:time_ns()//1_000_000,scope_hash)
+            receipt=consume_then_publish(one,writer,done,admission)
+            with patch.object(history.stage_pin,'AUTH_SHA',None), patch.object(history,'CurrentHistory',side_effect=HistoryConstructorReached):
+                with self.assertRaises(ValueError):
+                    history.BoundOwnerHistory(run,receipt,verified_quarantine=())
+                self.assertIs(admission.claim(),receipt)
+                with self.assertRaises(HistoryConstructorReached):
+                    history.BoundOwnerHistory(run,receipt,verified_quarantine=())
+            # The child additionally checks live parent identity and the
+            # exact consumed marker, not just that its socket looks local.
+            full=dict(schema='C11_DOCKER_PAPER_ENVELOPE_V1',paper_record=record,
+                      history_quarantine=[])
+            started=monotonic_ns()*os.sysconf('SC_CLK_TCK')//1_000_000_000-os.sysconf('SC_CLK_TCK')*5
+            original_bytes,original_text=Path.read_bytes,Path.read_text
+            def proc_bytes(path):
+                if str(path)=='/proc/1/cmdline':
+                    return b'python\0-B\0/opt/c11_owned_modules/release_stage.py\0'
+                return original_bytes(path)
+            def proc_text(path,*args,**kwargs):
+                if str(path)=='/proc/1/stat':
+                    return '1 (python) '+' '.join(['0']*19+[str(started)])
+                return original_text(path,*args,**kwargs)
+            with patch('os.getppid',return_value=1), patch.object(Path,'read_bytes',proc_bytes), patch.object(Path,'read_text',proc_text), patch('stage_pin.AUTH_SHA',None), patch('release_stage._read_detached_paper_envelope',return_value=full) as detach:
+                require_docker_paper_child_parent((1,1000,2000))
+                with self.assertRaises(ValueError):
+                    require_docker_paper_child_parent((2,1000,2000))
+                detach.return_value=dict(full,paper_record=dict(record,nonce='8'*64))
+                with self.assertRaises(ValueError):
+                    require_docker_paper_child_parent((1,1000,2000))
+                detach.side_effect=PermissionError('untrusted mount')
+                with self.assertRaises(ValueError):
+                    require_docker_paper_child_parent((1,1000,2000))
+
 
 if __name__=='__main__':
     main()

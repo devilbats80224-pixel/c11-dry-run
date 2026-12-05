@@ -1,5 +1,6 @@
 """Verify protected historical coverage while running current handoff cases fresh."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 import re
@@ -26,6 +27,32 @@ MARKERS=('C11_NOV16_INDEPENDENT_TRACE_COUNTS','C11_NOV16_MODELED_ROUTE_TRACE_VER
 OCT='C11_OCT_DAY_ZERO_INDEPENDENT_TRACE_COUNTS'
 FRESH_ANCHOR='1743a8b34a8fa17eae4edce44d74833968067b01'
 FRESH_RUN=47457836669
+
+
+# Exactly reviewed startup-only transitions for the detached paper launcher.
+# Do not grant blanket reuse to these paths. The existing transitive-closure
+# verification below still rejects changes reachable by any archived entry.
+DOCKER_PAPER_STARTUP_ONLY = {
+    'hosted_worker/source/c11_owned_modules/guarded_owner_child.py': (
+        '4cc53b7bffdb7c6bc001d99a9de8ff3ecedf0785af783f573455937cd8552b84',
+        '13818d5b515b9aeef5416a3d8ab3a8b3ef06fde11eaadac0c5e275b3aad65fbe'),
+    'hosted_worker/source/c11_owned_modules/owner_bound_history.py': (
+        '939c22eb68aae44c5c8f6ecee62b7fd3223c12356530ea92d85537f97d3cc9b9',
+        '795d799ab32cc0a2e7c79a4cb27b47128b1b620c65ac3d0f6502d727b5f657ca'),
+    'hosted_worker/source/c11_owned_modules/prepared_owner_history.py': (
+        '77695331ae8356d9a7a151aeba648c44814d60c90f98ce56ab5a3c8f2993bb82',
+        '3c59e44dcff0a9b75eadc3b9c8bf4281db7397bbdbf7ba3b826fe09907fcc0bd'),
+    'hosted_worker/source/c11_owned_modules/shared_history_child.py': (
+        '205dcc25747405de5e2eabe699514eca0837af1133603e6872feaa3e07b1df1a',
+        'b6452cc400187e5117b4e7bdd94f86c13583b0621616bd4cfaa2119c7fc0694e'),
+    'hosted_worker/source/c11_worker/startup_status.py': (
+        '479030d740186628c06629d87eb5dcf1bf2c50306be02463048cafbe52346536',
+        '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf'),
+}
+
+
+def startup_only_transition(path,before,after):
+    return DOCKER_PAPER_STARTUP_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
 
 
 def checked_rows(log, part):
@@ -57,7 +84,9 @@ def verify_scope(base,exact):
     need(recipe(show(base,name))==recipe(show(exact,name)),'ARCHIVE_IMAGE_RECIPE_CHANGED')
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
-    need(set(changed)<=ALLOWED,'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+    for path in set(changed)-ALLOWED:
+        need(path in DOCKER_PAPER_STARTUP_ONLY and startup_only_transition(path,show(base,path),show(exact,path)),
+             'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
     for target in ENTRY:
         result=describe(old,new,target)
