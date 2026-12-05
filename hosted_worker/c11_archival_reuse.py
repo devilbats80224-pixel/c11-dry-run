@@ -5,7 +5,10 @@ import os
 import re
 import sys
 
-from c11_doc_fast_proof import API, REPO, SHA, gh, need, review_remote_base, run
+from c11_doc_fast_proof import (
+    API, BUILD, REPO, REQ, SHA, WORKFLOW, gh, need, parse_checkout_sha,
+    review_remote_base, run,
+)
 from c11_hist_replay_change_audit import checkout, describe
 
 PARTS=('cached-blank','pinned-remote-stale','auto-stale','prepared-return',
@@ -21,6 +24,8 @@ ALLOWED=frozenset('hosted_worker/source/c11_owned_modules/'+p+'.py' for p in (
     'standing_release_gate','standing_release_receipt'))
 MARKERS=('C11_NOV16_INDEPENDENT_TRACE_COUNTS','C11_NOV16_MODELED_ROUTE_TRACE_VERIFIED')
 OCT='C11_OCT_DAY_ZERO_INDEPENDENT_TRACE_COUNTS'
+FRESH_ANCHOR='1743a8b34a8fa17eae4edce44d74833968067b01'
+FRESH_RUN=47457836669
 
 
 def checked_rows(log, part):
@@ -84,6 +89,50 @@ def prior_jobs(proof):
     checked_october(logs('cached-stale'))
 
 
+def anchor_through_protected_lineage(base, current_receipt):
+    """Follow bounded first-parent merges back to fresh evidence; never use a cache as an anchor."""
+    if base==FRESH_ANCHOR:
+        need(current_receipt['baseline_run']==FRESH_RUN,'ARCHIVE_FRESH_ANCHOR_CHANGED')
+        return current_receipt
+    hops=run('git','rev-list','--first-parent','--ancestry-path',
+             FRESH_ANCHOR+'..'+base).decode().splitlines()
+    need(0<len(hops)<=12 and hops[0]==base,'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
+    for new,old in zip(hops,hops[1:]+[FRESH_ANCHOR],strict=True):
+        need(run('git','rev-parse',new+'^1').decode().strip()==old,'ARCHIVE_LINEAGE_PARENT_CHANGED')
+        prs=gh('commits/'+new+'/pulls?per_page=100')
+        matches=[p for p in prs if p.get('merge_commit_sha')==new
+                 and p.get('merged_at') and p.get('base',{}).get('ref')=='main'
+                 and p.get('base',{}).get('repo',{}).get('full_name')==REPO]
+        need(len(matches)==1,'ARCHIVE_LINEAGE_NOT_MERGED_MAIN')
+        verify_scope(old,new)
+    pr=gh('pulls/208')
+    attempt=gh(f'actions/runs/{FRESH_RUN}')
+    jobs=gh(f'actions/runs/{FRESH_RUN}/attempts/1/jobs?per_page=100')
+    need(pr.get('merged') is True and pr.get('merge_commit_sha')==FRESH_ANCHOR
+         and pr.get('base',{}).get('ref')=='main'
+         and pr.get('base',{}).get('repo',{}).get('full_name')==REPO
+         and attempt.get('event')=='pull_request' and attempt.get('path')==WORKFLOW
+         and attempt.get('head_sha')==pr.get('head',{}).get('sha')
+         and attempt.get('head_repository',{}).get('full_name')==REPO
+         and attempt.get('repository',{}).get('full_name')==REPO
+         and attempt.get('status')=='completed' and attempt.get('conclusion')=='success'
+         and attempt.get('run_attempt')==1 and len(jobs['jobs'])==jobs['total_count']<=100,
+         'ARCHIVE_FRESH_ANCHOR_RUN_NOT_TRUSTED')
+    for name in (*REQ,BUILD):
+        matches=[j for j in jobs['jobs'] if j.get('name')==name]
+        need(len(matches)==1 and matches[0].get('status')=='completed'
+             and matches[0].get('conclusion')=='success','ARCHIVE_FRESH_ANCHOR_CHECK_NOT_GREEN')
+    build=next(j for j in jobs['jobs'] if j['name']==BUILD)
+    log=run('gh','api','--allow-escape-sequences',API+'/actions/jobs/'+str(build['id'])+'/logs')
+    tested=parse_checkout_sha(log.decode('utf-8'))
+    test_tree=gh('git/commits/'+tested)
+    need(test_tree.get('sha')==tested
+         and pr['head']['sha'] in [p['sha'] for p in test_tree['parents']]
+         and test_tree['tree']['sha']==gh('git/commits/'+FRESH_ANCHOR)['tree']['sha'],
+         'ARCHIVE_FRESH_ANCHOR_TREE_MISMATCH')
+    return {'baseline_run':FRESH_RUN,'baseline_attempt':1}
+
+
 def main():
     try:
         exact=sys.argv[1]
@@ -100,12 +149,13 @@ def main():
         need(SHA.fullmatch(base) is not None,'ARCHIVE_BAD_BASE')
         verify_scope(base,exact)
         proof=review_remote_base(base)
-        prior_jobs(proof)
+        anchor=anchor_through_protected_lineage(base,proof)
+        prior_jobs(anchor)
         need(gh('branches/main')['commit']['sha']==base,'ARCHIVE_PROTECTED_BASE_MOVED')
         if current:
             with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as f:
                 f.write(f'archived_sha={exact}\n')
-        print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,proof['baseline_run'])
+        print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'])
     except (ValueError,OSError,KeyError,IndexError,TypeError) as error:
         print('C11_NO_VALID_ARCHIVE_RECEIPTS',error,file=sys.stderr)
         return 2
