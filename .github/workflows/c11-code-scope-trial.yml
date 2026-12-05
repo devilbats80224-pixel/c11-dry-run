@@ -1,0 +1,21 @@
+name: C11 real portable code change against historical evidence
+on:
+  push:
+    branches: [perf/c11-formal-verified-reuse]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  code-scope-trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Fetch immutable prior tested tree
+        run: git fetch --no-tags origin 366f029ed6e5612c22f88d6345492c2b64d45fb6
+      - name: Re-run the changed real Freqtrade case and verify independent unchanged proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B hosted_worker/run_c11_code_scope_trial.py
