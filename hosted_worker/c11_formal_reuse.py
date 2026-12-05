@@ -74,6 +74,20 @@ def gate_mode(exact, reused, plan_result, built_result, outcomes, smoke):
     return 'fresh'
 
 
+class SnapshotRequired(ValueError):
+    """This unchanged scope may not silently fall back to an expensive run."""
+
+
+def approved_snapshot_or_stop(prove):
+    try:
+        return prove()
+    except (ValueError,OSError,subprocess.SubprocessError,KeyError,TypeError,IndexError) as error:
+        reason=str(error).splitlines()[0] if str(error) else ''
+        if not re.fullmatch(r'C11_DOC_FAST_[A-Z0-9_]+',reason):
+            reason=type(error).__name__
+        raise SnapshotRequired(reason) from None
+
+
 def plan(exact):
     need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_EVENT_NAME')=='pull_request'
          and os.environ.get('GITHUB_BASE_REF')=='main','FORMAL_NOT_PROTECTED_MAIN_PR')
@@ -82,6 +96,12 @@ def plan(exact):
     need(len(parents)==3 and parents[0]==exact,'FORMAL_NOT_SYNTHETIC_MERGE')
     base=parents[1]
     scope=git_scope(base,exact)
+    # A byte-identical runtime gets either genuine archived proof or an
+    # actionable hold. Never silently kick off its old long tests.
+    return approved_snapshot_or_stop(lambda: prove_snapshot(base,exact,scope))
+
+
+def prove_snapshot(base,exact,scope):
     receipt=review_remote_base(base)
     wf=run('git','show',base+':.github/workflows/c11-ci.yml').decode()
     rows=re.findall(r'(?m)^ +case: \[([^\n]+)\]$',wf)
@@ -115,6 +135,17 @@ def main():
     if sys.argv[1]=='plan':
         try:
             proof=plan(exact)
+        except SnapshotRequired as error:
+            message=('### Required strategy snapshot is unavailable\n'
+                'Step: independently verify the protected, complete original Worker results.\n'
+                'Expected: one unchanged scope and an authentic passing baseline.\n'
+                f'Actual / first confirmed cause: {error}. No repeated strategy tests started.\n')
+            print(message,end='')
+            summary=os.environ.get('GITHUB_STEP_SUMMARY')
+            if summary:
+                with open(summary,'a',encoding='utf-8') as stream:
+                    stream.write(message)
+            raise SystemExit(1) from None
         except (ValueError,OSError,subprocess.SubprocessError,KeyError,TypeError,IndexError) as error:
             cause=str(error)
             if not cause.startswith('C11_DOC_FAST_'):

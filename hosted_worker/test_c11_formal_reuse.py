@@ -97,6 +97,26 @@ class FormalReuse(unittest.TestCase):
         self.assertIn('test "$PACKAGED_RESULT" = skipped',required)
         self.assertIn('test "$GITHUB_SHA" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"',package)
 
+    def test_missing_snapshot_fails_without_slow_fallback_or_private_logs(self):
+        from c11_formal_reuse import SnapshotRequired, approved_snapshot_or_stop
+        from subprocess import CalledProcessError
+        from unittest.mock import Mock, patch
+        from c11_formal_reuse import main
+        self.assertEqual(approved_snapshot_or_stop(lambda:42),42)
+        for exc, outcome in (
+                (ValueError('C11_DOC_FAST_FORMAL_FRESH_PACKAGED_SUITE_MISSING'),'FRESH_PACKAGED_SUITE_MISSING'),
+                (CalledProcessError(3,'not-for-case-report'),'CalledProcessError')):
+            proof=Mock(side_effect=exc)
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(SnapshotRequired,outcome):
+                approved_snapshot_or_stop(proof)
+            proof.assert_called_once()
+        with patch('sys.argv',['plan.py','plan',self.exact]), patch(
+                'c11_formal_reuse.plan',side_effect=SnapshotRequired('missing')), patch('builtins.print') as log:
+            with self.assertRaises(SystemExit) as failure:
+                main()
+            self.assertEqual(failure.exception.code,1)
+            self.assertIn('No repeated strategy tests started',log.call_args.args[0])
+
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]
         check_old_cases(jobs, self.cases)
