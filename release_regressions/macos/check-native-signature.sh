@@ -32,3 +32,12 @@ C11_NATIVE_RELEASE_REVIEW_TEST_BINARY="$tmp/sign-independent-release" python3 -I
 python3 -I -B "$here/../test_mac_enrollment_seal.py"
 
 sh "$here/test-staged-policy-bundle.sh" "$@"
+
+# Keychain lookups require the actual owner Mac. CI proves public pin validation
+# using process-local keys only, and never creates an enrolled key.
+swiftc "$here/read-enrollment-public-roles.swift" -o "$tmp/read-enrollment-public-roles"
+"$tmp/read-enrollment-public-roles" --self-test
+if "$tmp/read-enrollment-public-roles" --arbitrary-label 2>/dev/null; then
+    echo "public role reader accepted a caller-supplied key selector" >&2
+    exit 1
+fi
