@@ -553,6 +553,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: recheck only in its current decision minute, use one native paper market exit, retain native price, and never dispatch a historical touch.' \
                     "- Actual / first mismatch: ${failure:-see isolated packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = test_late_candidate_terminal_data.py ]; then
+                failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                printf '%s\n' '### C11 late same-close native strategy handoff' \
+                    '- Step: original owner reads the packaged late strategy input.' \
+                    '- Case: verified publication changes before the first native read for a complete closed quarter.' \
+                    '- Expected: preserve the explicit refusal; a still-eligible candidate may resume the neutral decision once with fresh authority, never with old or absent authority.' \
+                    "- Actual / first confirmed reason: ${failure:-see isolated fixture traceback above}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_renewed_typed_terminal.py ]; then
                 failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 shared terminal data across a fresh publication' \

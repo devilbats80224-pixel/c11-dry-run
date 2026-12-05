@@ -146,17 +146,16 @@ class StandalonePolicy:
         if late and (type(handoff) is not NativePrimaryHandoff or bot.config.get('dry_run') is not True
                 or not bot.native_paper_exchange()):
             return None
-        stage = 'NATIVE_EVIDENCE_SCOPE_ERROR'
+        stage = 'NATIVE_EVIDENCE_HANDOFF_ERROR'
         try:
-            expiry=handoff.validated_expiry(pair,candidate,end) if late else end+MINUTE
-            if expiry is None:
-                mark_primary('NATIVE_READ_SCOPE_EXPIRED')
-                return None
-            stage = 'NATIVE_EVIDENCE_HANDOFF_ERROR'
+            # This single validated read records typed denial evidence for the
+            # native owner's neutral-only renewal. A separate expiry check
+            # here would hide the precise reason before the read can record it.
             primary,state=native_primary_read(handoff,bot,self,pair,candidate,end,INPUT_ERRORS,readiness)
             if primary is None or state is None:
                 mark_primary('NATIVE_READY_HANDOFF_UNAVAILABLE')
                 return None
+            expiry=handoff.active.expires_ms if late else end+MINUTE
             now=time.time_ns()//1_000_000
             if now>=expiry or not self.slots.ready:
                 mark_primary('NATIVE_READ_SCOPE_EXPIRED' if now>=expiry else 'NATIVE_JOURNAL_NOT_READY')

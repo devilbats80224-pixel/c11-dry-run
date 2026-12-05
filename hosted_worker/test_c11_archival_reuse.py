@@ -55,10 +55,31 @@ class ArchiveEvidence(unittest.TestCase):
             # Current review pins remain independently valid after future edits.
             followup = Path(name).read_bytes()
             with self.subTest(module=module):
+                # Exercise historical hops against immutable historical contents.
+                # The later behavioral change has a separate exact test below.
+                if module=='warm_release_binding':
+                    followup=content('f61469cb9361f94dab5e83c62f0c980c794855b1')
+                    self.assertTrue(mod.late_only_transition(name,anchor,followup))
+                    self.assertFalse(mod.late_only_transition(name,anchor,followup+b'# edited'))
+                    continue
                 for source, target in ((anchor, reviewed), (reviewed, followup), (anchor, followup)):
                     self.assertTrue(mod.late_only_transition(name, source, target))
                     self.assertFalse(mod.late_only_transition(name, source, target+b'# edited'))
                 self.assertFalse(mod.late_only_transition(name, followup, reviewed))
+
+    def test_late_renewal_requires_exact_old_and_new_bytes(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        previous='f61469cb9361f94dab5e83c62f0c980c794855b1'
+        for path in mod.PAPER_LATE_RENEWAL_ONLY:
+            current=Path(path).read_bytes()
+            for ref in (mod.FRESH_ANCHOR,previous):
+                before=subprocess.check_output(['git','show',f'{ref}:{path}'])
+                with self.subTest(path=path,base=ref):
+                    self.assertTrue(mod.late_renewal_transition(path,before,current))
+                    self.assertFalse(mod.late_renewal_transition(path,before+b'# edit',current))
+                    self.assertFalse(mod.late_renewal_transition(path,before,current+b'# edit'))
+                    self.assertFalse(mod.late_renewal_transition('other.py',before,current))
 
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
