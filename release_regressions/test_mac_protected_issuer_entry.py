@@ -61,3 +61,30 @@ class ProtectedReviewEntry(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError,'REQUIRES_INSTALLED_SERVICE'):
                 issue_from_installed_proof(b'c11-paper-main-v1:'+b'a'*40,
                                            configured_release_signer_digest='0'*64)
+
+
+class ProtectedReviewProducer(unittest.TestCase):
+    def test_independent_verification_and_race(self):
+        from copy import deepcopy
+        from mac_protected_issuer_entry import prepare_protected_review
+        from test_independent_release_review import BACKUP, CI, IMAGE, OLD, POLICY
+        commit = CI['merged']
+        policy=deepcopy(POLICY)
+        facts=dict(ci=deepcopy(CI),backup=deepcopy(BACKUP),current=deepcopy(BACKUP),
+                   rollback=OLD,parent=OLD,native_image=IMAGE,candidate_runtime='6'*64,
+                   catalog_digest='7'*64,owner_policy_since_ms=10,finish_checks_ms=100)
+        opts=dict(read_independent_evidence=lambda _: facts,read_policy=lambda: policy,
+                  clock_ms=lambda: 200)
+        ok='GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED'
+        with self.assertRaisesRegex(ValueError,'PROVENANCE_MISSING'):
+            prepare_protected_review(commit,verify_github_artifact=lambda _:True,**opts)
+        result=prepare_protected_review(commit,verify_github_artifact=lambda _:ok,**opts)
+        self.assertTrue(result.endswith(b'\n'))
+        self.assertIn(commit.encode('ascii'),result)
+
+        def changing(_):
+            facts['current']['held_position_fingerprint']='0'*64
+            return ok
+
+        with self.assertRaisesRegex(PermissionError,'INDEPENDENT_EVIDENCE_REFUSED'):
+            prepare_protected_review(commit,verify_github_artifact=changing,**opts)

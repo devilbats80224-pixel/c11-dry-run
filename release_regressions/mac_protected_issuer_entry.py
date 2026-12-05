@@ -11,7 +11,7 @@ import re
 import sys
 import time
 
-from independent_release_review import digest
+from independent_release_review import digest, prepare_review
 from launcher_policy_relay import (
     _assert_darwin_no_extended_acl, _make_native_signature_checker,
     _read_protected_bytes, _read_protected_policy, frame,
@@ -45,6 +45,40 @@ def read_review_record(root, commit, *, owner_uid, check_acl, clock_ms):
             and 0 <= checked <= current < expiry <= checked+900_000):
         raise PermissionError('C11_HOST_ISSUER_VERIFIED_EVIDENCE_EXPIRED')
     return row
+
+
+def prepare_protected_review(commit, *, read_independent_evidence, read_policy,
+                             verify_github_artifact, clock_ms):
+    """Build only a proposed record after running the actual independent proof.
+
+    The caller must be the reviewed producer, not an untrusted socket peer.
+    This function has no access to the signing key and never installs a file.
+    """
+    from copy import deepcopy
+
+    denied = 'C11_HOST_ISSUER_INDEPENDENT_EVIDENCE_REFUSED'
+    if type(commit) is not str or not re.fullmatch('[a-f0-9]{40}', commit):
+        raise PermissionError(denied)
+    evidence = deepcopy(read_independent_evidence(commit))
+    policy = deepcopy(read_policy())
+    if (type(evidence) is not dict or set(evidence) != {
+        'ci','backup','current','rollback','parent','native_image','candidate_runtime',
+        'catalog_digest','owner_policy_since_ms','finish_checks_ms',
+    } or type(evidence['ci']) is not dict or evidence['ci'].get('merged') != commit):
+        raise PermissionError(denied)
+    prepare_review(**{k:deepcopy(v) for k,v in evidence.items()
+                      if k not in ('finish_checks_ms','owner_policy_since_ms')},
+                   policy=policy,verify_artifact=verify_github_artifact)
+    now = clock_ms()
+    approved = evidence['owner_policy_since_ms']
+    checked = evidence['finish_checks_ms']
+    if not (type(now) is int and type(approved) is int and type(checked) is int
+            and 0 <= approved <= checked <= now < checked+900_000
+            and read_independent_evidence(commit) == evidence and read_policy() == policy):
+        raise PermissionError(denied)
+    return frame(dict(schema='C11_PROTECTED_RELEASE_EVIDENCE_V1',commit=commit,
+                      ci_digest=digest(evidence['ci']),evidence=evidence,
+                      expires_ms=checked+900_000))
 
 
 def issue_from_installed_proof(raw, *, configured_release_signer_digest):
