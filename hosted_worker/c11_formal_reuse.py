@@ -61,6 +61,45 @@ def gate_mode(exact, reused, plan_result, built_result, outcomes, smoke):
     return 'fresh'
 
 
+def first_parent(revision):
+    result=run('git','rev-list','--parents','-n','1',revision).decode('ascii').split()
+    need(2<=len(result)<=3 and result[0]==revision and SHA.fullmatch(result[1]),
+         'FORMAL_PROTECTED_PARENT_INVALID')
+    return result[1]
+
+
+def find_fresh_baseline(tip, *, review, is_fresh, parent, prove_unchanged, max_hops=3):
+    """Only cross authenticated protected merges, checking each diff, never net diff."""
+    current=tip
+    for hop in range(max_hops+1):
+        receipt=review(current,tip)
+        if is_fresh(receipt):
+            return receipt,hop
+        if hop<max_hops:
+            earlier=parent(current)
+            prove_unchanged(earlier,current)
+            current=earlier
+    need(False,'FORMAL_LINEAGE_NO_FRESH_PROOF')
+
+
+def has_independent_fresh_cases(receipt, cases):
+    path=f"actions/runs/{receipt['baseline_run']}/attempts/{receipt['baseline_attempt']}/jobs?per_page=100"
+    page=gh(path)
+    need(len(page['jobs'])==page['total_count']<=100,'FORMAL_CASE_LIST_INCOMPLETE')
+    try:
+        check_old_cases(page['jobs'],cases)
+    except ValueError as reason:
+        if str(reason)!='C11_DOC_FAST_FORMAL_FRESH_BASELINE_CASES_MISSING':
+            raise
+        # An authenticated green required run may intentionally have reused.
+        # Its own result never qualifies as independently fresh.
+        return False
+    builder=next(j for j in page['jobs'] if j['name']==BUILD)
+    raw=run('gh','api','--allow-escape-sequences',
+            f'repos/{REPO}/actions/jobs/{builder["id"]}/logs').decode()
+    return re.search(r'(?m)^\S+ +C11_KAVA_RECENT_GAP_AND_ORIGINAL_LISTING_PROOF\s*$',raw) is not None
+
+
 def plan(exact):
     need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_EVENT_NAME')=='pull_request'
          and os.environ.get('GITHUB_BASE_REF')=='main','FORMAL_NOT_PROTECTED_MAIN_PR')
@@ -69,26 +108,16 @@ def plan(exact):
     need(len(parents)==3 and parents[0]==exact,'FORMAL_NOT_SYNTHETIC_MERGE')
     base=parents[1]
     scope=git_scope(base,exact)
-    receipt=review_remote_base(base)
     wf=run('git','show',base+':.github/workflows/c11-ci.yml').decode()
     rows=re.findall(r'(?m)^ +case: \[([^\n]+)\]$',wf)
     need(len(rows)==1,'FORMAL_CASE_LIST_NOT_CLOSED')
     cases=tuple(x.strip() for x in rows[0].split(','))
-    path=f"actions/runs/{receipt['baseline_run']}/attempts/{receipt['baseline_attempt']}/jobs?per_page=100"
-    page=gh(path)
-    need(len(page['jobs'])==page['total_count']<=100,'FORMAL_CASE_LIST_INCOMPLETE')
-    check_old_cases(page['jobs'],cases)
-    builder=next(j for j in page['jobs'] if j['name']==BUILD)
-    raw=run('gh','api','--allow-escape-sequences',
-            f'repos/{REPO}/actions/jobs/{builder["id"]}/logs').decode()
-    # The protected base uses the combined builder; its original full suite
-    # must have actually reached its last native case. Snapshot-only builds do
-    # not seed evidence for the next PR.
-    need(re.search(r'(?m)^\S+ +C11_KAVA_RECENT_GAP_AND_ORIGINAL_LISTING_PROOF\s*$',raw)
-         is not None,'FORMAL_BASE_COMBINED_SUITE_NOT_FRESH')
-    # Only independently fresh evidence seeds reuse, never another skip.
+    receipt,hops=find_fresh_baseline(
+        base,review=review_remote_base,is_fresh=lambda proof:has_independent_fresh_cases(proof,cases),
+        parent=first_parent,prove_unchanged=git_scope)
     need(gh('branches/main')['commit']['sha']==base,'FORMAL_BASE_MOVED')
-    return receipt | scope | {'candidate':exact, 'activation_authorized':False,
+    return receipt | scope | {'candidate':exact, 'protected_tip':base,
+                              'protected_reuse_hops':hops, 'activation_authorized':False,
                               'independent_fresh_cases':len(cases)+len(SAVED_JOBS)}
 
 

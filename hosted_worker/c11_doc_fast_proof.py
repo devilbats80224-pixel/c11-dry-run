@@ -33,8 +33,9 @@ def parse_checkout_sha(log):
     return result[1]
 
 
-def verify_baseline(*,base,branch,pr,run,jobs,required,main_tree,tested_tree):
-    need(branch.get('protected') is True and branch.get('commit',{}).get('sha')==base,
+def verify_baseline(*,base,branch,pr,run,jobs,required,main_tree,tested_tree,protected_tip=None):
+    need(branch.get('protected') is True
+         and branch.get('commit',{}).get('sha')==(protected_tip or base),
          'CURRENT_PROTECTED_MAIN_REQUIRED')
     need(pr.get('merged') is True and pr.get('merge_commit_sha')==base
          and pr.get('base',{}).get('ref')=='main'
@@ -81,9 +82,13 @@ def required_from_branch(branch):
     return contexts
 
 
-def review_remote_base(base):
+def review_remote_base(base, protected_tip=None):
+    tip=protected_tip or base
+    if base!=tip:
+        history=run('git','rev-list','--first-parent','--max-count=4',tip).decode('ascii').split()
+        need(base in history,'BASELINE_NOT_PROTECTED_FIRST_PARENT')
     branch=gh('branches/main')
-    need(branch.get('protected') is True and branch['commit']['sha']==base,
+    need(branch.get('protected') is True and branch['commit']['sha']==tip,
          'CURRENT_PROTECTED_MAIN_REQUIRED')
     candidates=[p for p in gh('commits/'+base+'/pulls?per_page=100')
                 if p.get('merge_commit_sha')==base and p.get('merged_at')]
@@ -109,9 +114,9 @@ def review_remote_base(base):
     merged_tree=gh('git/commits/'+base)['tree']['sha']
     names=required_from_branch(branch)
     verify_baseline(base=base,branch=branch,pr=pr,run=latest,jobs=jobs,required=names,
-                    main_tree=merged_tree,tested_tree=tested_commit['tree']['sha'])
+                    main_tree=merged_tree,tested_tree=tested_commit['tree']['sha'],protected_tip=tip)
     after=gh('branches/main')
-    need(after['commit']['sha']==base and required_from_branch(after)==names,'PROTECTED_BASE_MOVED')
+    need(after['commit']['sha']==tip and required_from_branch(after)==names,'PROTECTED_BASE_MOVED')
     return dict(base=base,baseline_run=latest['id'],baseline_attempt=latest['run_attempt'],
                 tested_source=tested,baseline_tree=merged_tree,required=sorted(names))
 
