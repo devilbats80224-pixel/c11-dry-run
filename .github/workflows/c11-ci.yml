@@ -359,6 +359,7 @@ jobs:
     outputs:
       merge_sha: ${{ steps.exact_commit.outputs.merge_sha }}
       startup_sha: ${{ steps.local_startup.outputs.startup_sha }}
+      launch_snapshot: ${{ steps.exact_commit.outputs.launch_snapshot }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -396,6 +397,8 @@ jobs:
         run: python3 -I -B hosted_worker/test_package_proof_overlap.py
       - name: Verify bounded package-proof parallelism and failed case reporting
         run: python3 -I -B hosted_worker/test_packaged_proof_pool.py
+      - name: Verify the exact launch snapshot and changed receipt refusal
+        run: python3 -I -B hosted_worker/test_exact_launch_snapshot.py
       - name: Build and seal the exact package once
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
       - name: Verify current sealed startup before replay reuse
@@ -413,6 +416,9 @@ jobs:
           exact="$(git rev-parse HEAD)"
           test "$exact" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"
           echo "merge_sha=$exact" >> "$GITHUB_OUTPUT"
+          manifest=$(sha256sum "$RUNNER_TEMP/c11-artifact/SHA256SUMS" | awk '{print $1}')
+          printf '%s\n' "$manifest" | grep -Ex '[0-9a-f]{64}'
+          echo "launch_snapshot=$exact:$manifest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: c11-arm64-replay-image
@@ -470,8 +476,11 @@ jobs:
           name: c11-arm64-replay-image
           path: ${{ runner.temp }}/c11-artifact
       - name: Run the former builder suite on the exact immutable package
+        env:
+          C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
         run: |
           test "$GITHUB_SHA" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"
+          test -n "$C11_LAUNCH_SNAPSHOT"
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-packaged-proof" build-proof "$RUNNER_TEMP/c11-artifact"
   hosted-case:
     needs: [build-image, verified-snapshot, archival-market-proof]
@@ -495,15 +504,20 @@ jobs:
       - name: Replay the same verified C11 artifact
         env:
           REPLAY_CASE: ${{ matrix.case }}
+          C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
           C11_ARCHIVED_MARKET_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
         run: |
           test "$GITHUB_SHA" = "$C11_ARCHIVED_MARKET_SHA"
+          test -n "$C11_LAUNCH_SNAPSHOT"
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
       - name: Prove restart handling for a durable simulated fill before acknowledgement
         if: ${{ matrix.case == 'warm' }}
         env:
           C11_CI_DURABLE_FILL_RESTART: 'yes'
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
+          C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
+        run: |
+          test -n "$C11_LAUNCH_SNAPSHOT"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
     needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof]

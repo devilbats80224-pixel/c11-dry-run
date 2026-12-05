@@ -138,6 +138,19 @@ printf '%s\n' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$'
 test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$image arm64"
 runtime_pin=$(cat "$artifact/runtime.sha")
 echo "C11_EXACT_REPLAY_IMAGE $image $runtime_pin"
+# Artifact authentication and Docker identity checks above always run on
+# this runner. Reuse only the build job's same-merge, same-envelope probes.
+. "$d/exact_launch_snapshot.sh"
+snapshot_source=$(cat "$artifact/source.sha")
+snapshot_digest=$(sha256sum "$artifact/SHA256SUMS" | awk '{print $1}')
+if ! launch_mode=$(package_launch_check "$2" "${C11_LAUNCH_SNAPSHOT:-}" "$snapshot_source" "$snapshot_digest"); then
+    printf '%s\n' '### Packaged launch snapshot mismatch' \
+        "- Case: $2; expected: startup tests passed for this exact merge and envelope." \
+        '- Actual: C11_EXACT_LAUNCH_SNAPSHOT_MISMATCH; runner verified a different receipt.' \
+        >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit 2
+fi
+if [ "$launch_mode" = fresh ]; then
 # Closed market fixtures must remain reproducible after their archival review
 # dates; only this network-disabled test sets the review clock. The default
 # image entry below still has no activation authorization and checks real time.
@@ -170,6 +183,9 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
     exit 2
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
+else
+    printf 'C11_CURRENT_PACKAGE_LAUNCH_SNAPSHOT %s:%s\n' "$snapshot_source" "$snapshot_digest"
+fi
 if [ "$2" = build-only ]; then exit 0; fi
 if [ "$2" = build-proof ]; then prepare_full_history; fi
 if [ "$2" = build ] || [ "$2" = build-proof ]; then
