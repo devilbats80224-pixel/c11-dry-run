@@ -154,3 +154,22 @@ class DockerPaperHandoffTests(unittest.TestCase):
                 final_image=image,read_verified_configuration=lambda:deepcopy(prev),
                 verified_ledger=restored,read_verified_ledger=read,
                 list_writers=writers,create_container=create,inspect_container=observe)
+
+    def test_final_image_proofs_keep_isolated_and_incumbent_ledgers_separate(self):
+        from paper_docker_handoff import verify_final_image_proofs
+        image='sha256:'+'c'*64
+        scope='d'*64
+        isolated=dict(state='NATIVE_ISOLATED_ORIGINAL_DECISION', image=image, scope_digest=scope,
+                      dry_run=True, ledger_binding='e'*64, decision_count=1)
+        incumbent=dict(state='NATIVE_CANONICAL_READONLY', image=image, scope_digest=scope,
+                       dry_run=True, ledger_binding='f'*64, orders_open=0, unconfirmed=0)
+        receipt=verify_final_image_proofs(image, scope, 'f'*64, isolated, incumbent)
+        self.assertEqual(receipt['state'],'PAPER_FINAL_IMAGE_PROOFS_MATCH_NOT_STARTED')
+        for patch in (dict(ledger_binding='f'*64),dict(image='sha256:'+'a'*64),
+                      dict(scope_digest='0'*64),dict(dry_run=False),dict(decision_count=0)):
+            with self.subTest(patch=patch),self.assertRaises(ReadinessError):
+                verify_final_image_proofs(image,scope,'f'*64,dict(isolated,**patch),incumbent)
+        for patch in (dict(ledger_binding='e'*64),dict(orders_open=1),dict(unconfirmed=1),
+                      dict(state='NATIVE_ISOLATED_ORIGINAL_DECISION')):
+            with self.subTest(patch=patch),self.assertRaises(ReadinessError):
+                verify_final_image_proofs(image,scope,'f'*64,isolated,dict(incumbent,**patch))
