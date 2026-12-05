@@ -65,6 +65,22 @@ class FormalReuse(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate_mode(self.exact,self.exact,'success','success',self.all_red,self.old)
 
+    def test_split_suite_reuses_one_exact_archive_but_is_still_required(self):
+        from pathlib import Path
+        root=Path(__file__).resolve().parents[1]
+        wf=(root/'.github/workflows/c11-ci.yml').read_text()
+        builder=wf.split('  build-image:\n',1)[1].split('  archival-market-proof:\n',1)[0]
+        package=wf.split('  packaged-proof:\n',1)[1].split('  hosted-case:\n',1)[0]
+        matrix=wf.split('  hosted-case:\n',1)[1].split('  hosted-worker:\n',1)[0]
+        required=wf.split('  hosted-worker:\n',1)[1]
+        self.assertIn(' build-only "$RUNNER_TEMP/c11-artifact"',builder)
+        self.assertIn(' build-proof "$RUNNER_TEMP/c11-artifact"',package)
+        self.assertNotIn('packaged-proof',matrix)
+        self.assertIn('packaged-proof, hosted-case',required)
+        self.assertIn('test "$PACKAGED_RESULT" = success',required)
+        self.assertIn('test "$PACKAGED_RESULT" = skipped',required)
+        self.assertIn('test "$GITHUB_SHA" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"',package)
+
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]
         check_old_cases(jobs, self.cases)

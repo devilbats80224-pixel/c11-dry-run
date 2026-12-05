@@ -1,13 +1,26 @@
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] || exit 64
-case "$2" in build|build-only|package-entry|standing-handoff|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
+case "$2" in build|build-only|build-proof|package-entry|standing-handoff|warm|warm-clean-restart|warm-missing-analysis|warm-renewed-custody|warm-renewed-custody-held|warm-primary-renewal-race|warm-unicode|warm-ready-basis|warm-terminal-gap|warm-divergent-fallback|warm-mixed-history-pressure|early-roster-return|auto-stale|reviewed-partial|reviewed-opg|cached-blank|cached-stale|pinned-remote-blank|pinned-remote-stale|pinned-remote-no-listing|prepared-blank|prepared-stale|prepared-return|unseeded-on-demand|archive-source-outage|background-blank|mixed-blank|mixed-unusable|mixed-retained-blank|mixed-advanced|mixed-retained-thin-classifier|mixed-advanced-direct-conflict|mixed-adaptive-partial) ;; *) exit 64;; esac
 out=$1
 artifact=$3
 base=sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c
 fixture_sha=566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a
 warm_sha=078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+prepare_full_history() {
+    # The archive is public data only. Its full digest and every ZIP are pinned.
+    snapshot="$out/full-official-history.tar.gz"
+    if ! python3 -I -B "$d/fetch_release_fixture.py" \
+        "https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-full-official-history-v1.tar.gz" \
+        4a2eb23b6c3ec0f3e0a17e7ca2c6319721c22814897f1a62fa9e45dcafab2c57 "$snapshot"; then
+        echo C11_HISTORY_SNAPSHOT_FALLBACK_TO_PINNED_PUBLIC_FILES >&2
+    fi
+    python3 -I -B "$d/full_history_snapshot.py" "$out" "$snapshot"
+    python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
+    PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public" --verify-only
+    python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
+}
 standing_handoff() {
     if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
         --security-opt=no-new-privileges --user 1000:2000 \
@@ -81,19 +94,7 @@ done
 if [ "$2" = build ] || [ "$2" = build-only ]; then
     # These directories are inputs to full-build cases, not to the sealed
     # candidate or its package-entry and clean-handoff checks.
-    if [ "$2" = build ]; then
-        # The archive is public data only. Its full digest and every ZIP are pinned.
-        snapshot="$out/full-official-history.tar.gz"
-        if ! python3 -I -B "$d/fetch_release_fixture.py" \
-            "https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1/c11-full-official-history-v1.tar.gz" \
-            4a2eb23b6c3ec0f3e0a17e7ca2c6319721c22814897f1a62fa9e45dcafab2c57 "$snapshot"; then
-            echo C11_HISTORY_SNAPSHOT_FALLBACK_TO_PINNED_PUBLIC_FILES >&2
-        fi
-        python3 -I -B "$d/full_history_snapshot.py" "$out" "$snapshot"
-        python3 -B "$d/../release_regressions/verify_public_archive_transport.py" "$out/c11-history-public"
-        PYTHONPATH="$d/../release_regressions" python3 -B "$d/nov01_public_archive_fixture.py" "$out/nov01-public" --verify-only
-        python3 -I -B "$d/native_history_scheduler/lista_public_tape.py" "$out/lista-public"
-    fi
+    if [ "$2" = build ]; then prepare_full_history; fi
     mkdir -p "$artifact"
     docker pull --platform linux/arm64 "docker.io/freqtradeorg/freqtrade@$base"
     python3 -I -B "$d/stage.py" "$d/source" "$out/prepare-input" "$base" "$out/warm/baked_catalog" "$out/fixture/jct"
@@ -170,7 +171,8 @@ if docker run --rm --pull never --network none --read-only --cap-drop ALL \
 fi
 grep -Fx 'C11_NO_NEW_BAKED_OWNER_AUTHORIZATION_NO_OPERATIONAL_ENTRY' "$out/activation.log"
 if [ "$2" = build-only ]; then exit 0; fi
-if [ "$2" = build ]; then
+if [ "$2" = build-proof ]; then prepare_full_history; fi
+if [ "$2" = build ] || [ "$2" = build-proof ]; then
     oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
     python3 -I -B "$d/fetch_release_fixture.py" "$oct_root/october-opening-public-tape.json.gz" \
         0c0df7eb05fec6f724747ad18abd2440a396309d1a68852100e3f484c220abb9 "$out/october-opening.json.gz"

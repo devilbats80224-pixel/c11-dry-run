@@ -377,16 +377,8 @@ jobs:
         run: python3 -B hosted_worker/test_full_history_snapshot.py
       - name: Verify package replay overlap and failure propagation
         run: python3 -I -B hosted_worker/test_package_proof_overlap.py
-      - name: Build the exact image and run required fresh package checks
-        env:
-          REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
-        run: |
-          mode=build
-          if [ -n "$REUSE_SHA" ]; then
-            test "$REUSE_SHA" = "$(git rev-parse HEAD)"
-            mode=build-only
-          fi
-          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$mode" "$RUNNER_TEMP/c11-artifact"
+      - name: Build and seal the exact package once
+        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" build-only "$RUNNER_TEMP/c11-artifact"
       - name: Verify current sealed startup before replay reuse
         if: needs.verified-snapshot.outputs.reused != ''
         id: local_startup
@@ -444,6 +436,24 @@ jobs:
             exit 1
           fi
           cat "$log"
+  packaged-proof:
+    name: C11 packaged Worker proof
+    needs: [verified-snapshot, build-image]
+    if: github.event_name == 'pull_request' && needs.verified-snapshot.outputs.reused == ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-arm64-replay-image
+          path: ${{ runner.temp }}/c11-artifact
+      - name: Run the former builder suite on the exact immutable package
+        run: |
+          test "$GITHUB_SHA" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-packaged-proof" build-proof "$RUNNER_TEMP/c11-artifact"
   hosted-case:
     needs: [build-image, verified-snapshot, archival-market-proof]
     if: needs.verified-snapshot.outputs.reused == '' && needs.archival-market-proof.result == 'success'
@@ -477,7 +487,7 @@ jobs:
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case, verified-snapshot, archival-market-proof]
+    needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -490,6 +500,7 @@ jobs:
         id: verified
         env:
           CASE_RESULT: ${{ needs.hosted-case.result }}
+          PACKAGED_RESULT: ${{ needs.packaged-proof.result }}
           PLAN_RESULT: ${{ needs.verified-snapshot.result }}
           BUILD_RESULT: ${{ needs.build-image.result }}
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
@@ -497,11 +508,13 @@ jobs:
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
           ARCHIVED_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
         run: |
-          if ! (test "$ARCHIVED_SHA" = "$GITHUB_SHA" && python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"); then
+          if ! (test "$ARCHIVED_SHA" = "$GITHUB_SHA" &&
+                if [ -n "$REUSE_SHA" ]; then test "$PACKAGED_RESULT" = skipped; else test "$PACKAGED_RESULT" = success; fi &&
+                python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"); then
             {
               echo '### C11 exact snapshot or fresh checks were not accepted'
               echo 'Expected: current sealed image and either all fresh cases or audited prior evidence with fresh startup.'
-              printf 'Actual: case=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_SHA"
+              printf 'Actual: matrix=%s packaged=%s proof=%s build=%s startup=%s. See the first failed job.\n' "$CASE_RESULT" "$PACKAGED_RESULT" "$PLAN_RESULT" "$BUILD_RESULT" "$SMOKE_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
