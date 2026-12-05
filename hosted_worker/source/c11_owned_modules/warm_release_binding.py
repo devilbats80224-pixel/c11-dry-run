@@ -85,20 +85,24 @@ class WarmReleaseBinding:
             return False
         minutes=store.range(fact.symbol,MINUTE,end-QUARTER,end,now)
         fives=store.range(fact.symbol,FIVE,end-QUARTER,end,now)
-        quarters=store.strategy_quarters(fact.symbol,end-260*QUARTER,end,now,terminal_end=end)
+        prefix=store.strategy_quarters(fact.symbol,end-260*QUARTER,end-QUARTER,now,terminal_end=end)
         if (tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE))
                 or tuple(r.open_ms for r in fives)!=tuple(range(end-QUARTER,end,FIVE))
-                or len(quarters)!=260):
+                or len(prefix)!=259):
             return False
         from closed_minute_basis import project_closed_minutes
         terminal=project_closed_minutes(store,fact.symbol,QUARTER,end-QUARTER,end,now)
-        formed=project_closed_minutes(store,fact.symbol,FIVE,end-QUARTER,end,now)
-        if (not terminal or not formed or len(terminal)!=1 or len(formed)!=len(fives)
-                or quarters[-1].payload()!=terminal[0].payload()
-                or any(a.payload()!=b.payload() for a,b in zip(fives,formed,strict=True))):
+        if not terminal:
             return False
+        quarters=(*prefix,*terminal)
         state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
         if state is None or (state.symbol,state.origin,state.next_open)!=(fact.symbol,origin.open_ms,end):
+            return False
+        # RPD owns its verified closed 5m stream. Prove what this checkpoint
+        # actually consumed, not equality to another market source or quote
+        # rounding. The strategy frame independently uses the exact 1m tail.
+        used=[(b.high,b.low,b.close,b.volume) for b in fives]
+        if [tuple(row) for row in state.bars[-len(used):]]!=used:
             return False
         closed=state.closed()
         if closed.known is not True:
@@ -119,7 +123,7 @@ class WarmReleaseBinding:
                                      (fact.symbol,)).fetchone()==(payload,)
                 and store.range(fact.symbol,MINUTE,end-QUARTER,end,now)==minutes
                 and store.range(fact.symbol,FIVE,end-QUARTER,end,now)==fives
-                and store.strategy_quarters(fact.symbol,end-260*QUARTER,end,now,terminal_end=end)==quarters)
+                and store.strategy_quarters(fact.symbol,end-260*QUARTER,end-QUARTER,now,terminal_end=end)==prefix)
         at=sc.wall()
         latest=max(state.observed,*(r.received_ms for r in (*minutes,*fives,*quarters)))
         if not end<=latest<=at or not still_ranked() or not durable():
@@ -831,3 +835,74 @@ class WarmReleaseBinding:
                     self.typed_consumed[dedupe]=receipt
                 return 'ORIGINAL_NATIVE_CALLBACK',output
         finally:del bot._c11_native_primary_handoff
+
+
+
+def bind_held_clock_features(original):
+    """Protected Worker only; ordinary archived and entry features stay unchanged."""
+    from copy import copy
+    from native_protection import FeatureSpan
+    if type(original) is not FeatureSpan:
+        return original
+
+    from atr_er_checkpoint import AtrErCheckpoint, PAGE, VERSION
+    from atr_er_state import advance
+    from closed_minute_basis import project_closed_minutes
+    from bridge_protocol import need
+    from json import dumps
+
+    class HeldCloseCheckpoint(AtrErCheckpoint):
+        def extend(self,symbol,width,proof,target,as_of,*,authority=None):
+            if width!=QUARTER:
+                return super().extend(symbol,width,proof,target,as_of,authority=authority)
+            need(proof.symbol==symbol and proof.open_ms%width==target%width==0
+                 and proof.open_ms<=target<=as_of and proof.proven_at_ms<=as_of,'C11_ATR_ER_SCOPE')
+            need(authority is None or authority() is True,'C11_ATR_PREP_AUTHORITY')
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                need(authority is None or authority() is True,'C11_ATR_PREP_AUTHORITY')
+                start,observed,state=self._state(symbol,width,proof)
+                if start>=target or observed>as_of:
+                    return start
+                stop=min(target,start+PAGE*width)
+                pending=[]
+                next_open=start
+                for opened in range(start,stop,width):
+                    rows=self.store.range(symbol,width,opened,opened+width,as_of)
+                    if not rows:
+                        rows=project_closed_minutes(self.store,symbol,width,opened,opened+width,as_of)
+                    if not rows:break
+                    bar,=rows
+                    need(bar.open_ms==opened and bar.valid(width),'C11_ATR_ER_CANDLE')
+                    if opened>=target-QUARTER:
+                        self.db.execute('INSERT OR IGNORE INTO atr_er_quarter_anchor VALUES (?,?,?,?,?,?,?)',
+                            (symbol,width,proof.open_ms,proof.proven_at_ms,opened,observed,
+                             dumps(state,allow_nan=False,sort_keys=True)))
+                    result=advance(state,bar,width)
+                    next_open=opened+width
+                    observed=max(observed,bar.received_ms)
+                    pending.append((symbol,width,next_open,observed,int(result['known']),
+                                    result['consecutive_bars'],result['atr'],result['multiplier'],result['signed']))
+                if pending:
+                    self.db.executemany('INSERT INTO atr_er_sample VALUES (?,?,?,?,?,?,?,?,?)',pending)
+                    self.db.execute('INSERT INTO atr_er_checkpoint VALUES (?,?,?,?,?,?,?,?) '
+                                    'ON CONFLICT(symbol,width) DO UPDATE SET observed=excluded.observed,'
+                                    'next_open=excluded.next_open,payload=excluded.payload',
+                                    (symbol,width,VERSION,proof.open_ms,proof.proven_at_ms,observed,next_open,
+                                     dumps(state,allow_nan=False,sort_keys=True)))
+                need(authority is None or authority() is True,'C11_ATR_PREP_AUTHORITY')
+                return next_open
+
+    held=copy(original)
+    held.checkpoint=HeldCloseCheckpoint.__new__(HeldCloseCheckpoint)
+    held.checkpoint.store=original.checkpoint.store
+    held.checkpoint.db=original.checkpoint.db
+
+    class HeldClockFeatures:
+        def __getattr__(self,name):
+            return getattr(original,name)
+
+        def read_original_clock(self,*args,**kwargs):
+            return held.read_original_clock(*args,**kwargs)
+
+    return HeldClockFeatures()
