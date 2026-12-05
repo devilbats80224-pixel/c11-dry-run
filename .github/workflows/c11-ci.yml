@@ -11,7 +11,24 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  focused-snapshot:
+    name: Focused snapshot checks (no replay)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify requested commit and focused snapshot regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B hosted_worker/test_c11_formal_reuse.py
+          python3 -B hosted_worker/test_c11_reuse_lineage.py
+          python3 -I -B release_regressions/check_c11_recovery_ci_union.py
   portable-eager:
+    if: github.event_name != 'workflow_dispatch'
+
     name: Run unchanged portable checks alongside ARM64
     outputs:
       merge_sha: ${{ steps.portable_source.outputs.merge_sha }}
@@ -113,7 +130,7 @@ jobs:
   portable-checks:
     name: Portable checks (no full Worker replay)
     needs: [portable-eager, hosted-worker]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
