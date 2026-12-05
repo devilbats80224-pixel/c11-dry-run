@@ -88,3 +88,28 @@ class ProtectedReviewProducer(unittest.TestCase):
 
         with self.assertRaisesRegex(PermissionError,'INDEPENDENT_EVIDENCE_REFUSED'):
             prepare_protected_review(commit,verify_github_artifact=changing,**opts)
+
+
+class IssuerPeer(unittest.TestCase):
+    def test_local_socket_rejects_foreign_peer_and_oversize_before_issue(self):
+        from socket import SHUT_WR, socketpair
+        from unittest.mock import Mock
+        from mac_protected_issuer_entry import serve_issuance_request
+        exact=b'c11-paper-main-v1:'+b'a'*40
+        result=dict(state='C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED',staged_sha256='c'*64)
+        for uid, request, error in ((502,exact,PermissionError), (501,exact+b'X',ValueError),
+                                   (501,exact,None)):
+            left,right=socketpair()
+            with left,right,self.subTest(uid=uid,request=request):
+                left.sendall(request)
+                left.shutdown(SHUT_WR)
+                issue=Mock(return_value=result)
+                opts=dict(enrolled_uid=501,peer_ids=lambda _:(uid,20),issue=issue)
+                if error:
+                    with self.assertRaises(error):
+                        serve_issuance_request(right,**opts)
+                    issue.assert_not_called()
+                else:
+                    serve_issuance_request(right,**opts)
+                    issue.assert_called_once_with(exact)
+                    self.assertEqual(left.recv(256),frame(result))

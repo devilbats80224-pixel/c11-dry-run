@@ -124,3 +124,37 @@ def issue_from_installed_proof(raw, *, configured_release_signer_digest):
             verify_ticket=verify_ticket,clock_ms=clock)
     finally:
         os.close(root)
+
+
+def serve_issuance_request(client, *, enrolled_uid, peer_ids, issue):
+    """Serve one exact release identity on the dedicated local peer channel.
+
+    The caller half-closes its write side. There is no default port, shell, or
+    signer fallback. Only fixed public results are sent over the connection.
+    """
+    import time
+
+    if type(enrolled_uid) is not int or enrolled_uid <= 0 or peer_ids(client)[0] != enrolled_uid:
+        raise PermissionError('C11_HOST_ISSUER_PEER_DENIED')
+    limit = len(b'c11-paper-main-v1:')+40
+    deadline = time.monotonic()+2
+    raw = bytearray()
+    while len(raw) <= limit:
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('C11_HOST_ISSUER_REQUEST_DEADLINE')
+        client.settimeout(remaining)
+        part = client.recv(limit+1-len(raw))
+        if not part:
+            break
+        raw.extend(part)
+    if not re.fullmatch(rb'c11-paper-main-v1:[0-9a-f]{40}', raw):
+        raise ValueError('C11_HOST_ISSUER_MALFORMED_REQUEST')
+    result = issue(bytes(raw))
+    if (type(result) is not dict or set(result) != {'state','staged_sha256'}
+            or result['state'] != 'C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED'
+            or type(result['staged_sha256']) is not str
+            or not re.fullmatch('[a-f0-9]{64}', result['staged_sha256'])):
+        raise ValueError('C11_HOST_ISSUER_RESULT_INVALID')
+    client.settimeout(2)
+    client.sendall(frame(result))
