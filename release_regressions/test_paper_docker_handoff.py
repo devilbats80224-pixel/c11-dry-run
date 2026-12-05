@@ -97,6 +97,10 @@ class DockerPaperHandoffTests(unittest.TestCase):
             with self.subTest(predecessor=patch),self.assertRaises(ReadinessError):
                 plan_created_paper_container(dict(app,**patch),verified_predecessor_image=image,
                                              final_image='sha256:'+'a'*64)
+        for malformed in (None, [], 'not-a-config'):
+            with self.subTest(malformed=malformed),self.assertRaisesRegex(ReadinessError,'PREDECESSOR_NOT_PINNED'):
+                plan_created_paper_container(dict(app,Config=malformed),verified_predecessor_image=image,
+                                             final_image='sha256:'+'a'*64)
         default_oom=deepcopy(app)
         default_oom['HostConfig']['OomKillDisable']=False
         self.assertEqual(check(default_oom),'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED')
