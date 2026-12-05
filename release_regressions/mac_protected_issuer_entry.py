@@ -184,3 +184,49 @@ def serve_issuance_request(client, *, enrolled_uid, peer_ids, issue):
         raise ValueError('C11_HOST_ISSUER_RESULT_INVALID')
     client.settimeout(2)
     client.sendall(frame(result))
+
+
+def request_issuance_from_local_service(commit):
+    """The owner-side client asks only for an exact merged release; never signs."""
+    import socket
+    from launcher_policy_relay import _MAC_SOCKET_PATH, _darwin_peer_ids
+
+    if sys.platform != 'darwin' or type(commit) is not str or not re.fullmatch('[a-f0-9]{40}',commit):
+        raise ValueError('C11_HOST_ISSUER_CLIENT_RELEASE_ID_INVALID')
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(_MAC_SOCKET_PATH)
+        return _request_issuance(client,commit,peer_ids=_darwin_peer_ids)
+
+
+def _request_issuance(client, commit, *, peer_ids):
+    import socket
+
+    if peer_ids(client)[0] != 0:
+        raise PermissionError('C11_HOST_ISSUER_CLIENT_WRONG_SERVICE')
+    deadline = time.monotonic()+12
+    client.settimeout(2)
+    client.sendall(b'c11-paper-main-v1:'+commit.encode('ascii'))
+    client.shutdown(socket.SHUT_WR)
+    raw=bytearray()
+    while len(raw)<=256:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError('C11_HOST_ISSUER_CLIENT_TIMEOUT')
+        client.settimeout(remaining)
+        part=client.recv(257-len(raw))
+        if not part:
+            break
+        raw.extend(part)
+    if not raw:
+        raise PermissionError('C11_HOST_ISSUER_NO_SIGNED_STAGE_RECEIPT')
+    if len(raw)>256:
+        raise ValueError('C11_HOST_ISSUER_CLIENT_RESULT_INVALID')
+    result=json.loads(raw)
+    if (type(result) is not dict or set(result) != {'state','staged_sha256'}
+            or frame(result) != bytes(raw)
+            or result['state'] != 'C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED'
+            or type(result['staged_sha256']) is not str
+            or not re.fullmatch('[0-9a-f]{64}',result['staged_sha256'])):
+        raise ValueError('C11_HOST_ISSUER_CLIENT_RESULT_INVALID')
+    return result

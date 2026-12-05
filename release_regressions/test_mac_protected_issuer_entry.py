@@ -162,3 +162,23 @@ class ExistingStageRetirement(unittest.TestCase):
         assert not signed_stage_has_expired(old,release_key=b'foreign',verify_ticket=verify,now_ms=201)
         assert not signed_stage_has_expired(old.replace(b'signature',b'corrupted',1),
             release_key=b'pinned',verify_ticket=verify,now_ms=201)
+
+
+class OwnerIssuanceClient(unittest.TestCase):
+    def test_only_native_peer_and_unambiguous_result(self):
+        from socket import SHUT_WR, socketpair
+        from mac_protected_issuer_entry import _request_issuance
+        result=dict(state='C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED',staged_sha256='c'*64)
+        for uid, response, error in ((501,frame(result),PermissionError),
+                                      (0,b'',PermissionError),(0,frame(result)+b'{}\n',ValueError),
+                                      (0,frame(result),None)):
+            left,right=socketpair()
+            with left,right,self.subTest(uid=uid,response=response):
+                right.sendall(response)
+                right.shutdown(SHUT_WR)
+                if error is not None:
+                    with self.assertRaises(error):
+                        _request_issuance(left,'a'*40,peer_ids=lambda _:(uid,0))
+                else:
+                    self.assertEqual(_request_issuance(left,'a'*40,peer_ids=lambda _:(uid,0)),result)
+                    self.assertEqual(right.recv(128),b'c11-paper-main-v1:'+b'a'*40)
