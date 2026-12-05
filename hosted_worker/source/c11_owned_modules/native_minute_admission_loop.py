@@ -306,16 +306,6 @@ class MinuteAdmissionLoop:
                 if rpd.observed>now:
                     self.reason[f.symbol]='RPD_OBSERVATION_AFTER_CYCLE_CLOCK'
                     continue
-                if f.boundary+M<=now<f.boundary+Q and rpd.next_open>=f.boundary-Q:
-                    # Do not compete with the prerequisite cold repair. Its
-                    # exact cursor, not the number of rows, enables the tail.
-                    waiting=tuple((a.start,a.stop) for a,_,_ in self.granted.values() if a.symbol==f.symbol)
-                    busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol),*waiting)
-                    late=self.late_terminal_jobs(f,cursor,now,busy)
-                    pending_terminal=next(late,None)
-                    if pending_terminal is not None:
-                        from itertools import chain
-                        ready.append((f,chain((pending_terminal,),late)))
                 floor,cutoff=f.boundary-MAX_ANALYZER_QUARTERS*Q,f.boundary-Q
                 if not repairable_checkpoint(f,rpd.next_open,causal_origin=cursor.open_ms):
                     self.reason[f.symbol]=self.offer_reviewed_repair(f)
@@ -330,6 +320,13 @@ class MinuteAdmissionLoop:
                 planned=iter_jobs(f,rpd.next_open,missing,now,(),lambda:token_hex(16),
                                   causal_origin=cursor.open_ms)
                 ready.append((f,self.uncovered_continuation(planned,blocked)))
+                if (not missing and not any(a<cutoff for a,_ in blocked()) and
+                        f.boundary+M<=now<f.boundary+Q and rpd.next_open==cutoff):
+                    # Only once the native prefix is stable. Do not request
+                    # the tail while existing pages are still repairing it;
+                    # the ordinary repair will be drained and rechecked.
+                    busy=tuple(occupied_ranges(f.symbol))
+                    ready.append((f,self.late_terminal_jobs(f,cursor,now,busy)))
             except (Refused,ValueError):
                 self.reason[f.symbol]='NATIVE_PREPARATION_REFUSED'
         # One round per candidate, then cycle again while the same shared

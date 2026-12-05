@@ -48,9 +48,11 @@ try:
         return ClosedBar(t,t+Q,v,v+2.,v-1.,v+1.,150.,15450.)
     quarters=tuple(quarter(t) for t in range(E-260*Q,E-Q,Q))
     store.record(symbol,Q,quarters[:-1])
+    lane.tick((fact,))
+    assert not any(getattr(j,"late_terminal",False) for j,_ in out)
+    out.clear()
+    store.record(symbol,Q,quarters[-1:])
     lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
-    # Complete the otherwise irrelevant historical gap through the existing
-    # retained source before exercising decision readiness.
     out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
     assert out,'C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED'
     assert [(j.start,j.stop) for j,_ in out]==[(start+M,start+3*M),(start+11*M,start+14*M)]
@@ -101,8 +103,6 @@ try:
                              commit_and_decide=N(remaining=lambda:1000)))
     plan.verified_readiness_at=warm.readiness_at
     assert plan.confirmed_readable_scope(fact.pair,E) is None
-    assert not warm.prepare_late_close(owner,fact)
-    store.record(symbol,Q,quarters[-1:])
     active[0]=False
     assert not warm.prepare_late_close(owner,fact)
     assert plan.confirmed_readable_scope(fact.pair,E) is None

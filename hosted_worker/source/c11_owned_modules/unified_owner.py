@@ -209,11 +209,12 @@ class UnifiedScheduler:
         return result
 
     def _prepare_late_closes(self,bot):
-        now=self.wall()
-        end=now//900_000*900_000
         history=self.isolated_history
         from native_minute_admission_loop import MinuteAdmissionLoop
-        if (now<end+60_000 or type(getattr(history,'minute_admission',None)) is not MinuteAdmissionLoop or
+        if type(getattr(history,'minute_admission',None)) is not MinuteAdmissionLoop:return
+        now=self.wall()
+        end=now//900_000*900_000
+        if (now<end+60_000 or
                 getattr(bot,'_owned_revisit_reconciled',False) is not True or
                 not (getattr(bot,'_owned_revisit_no_positions',False) is True or
                      getattr(bot,'_owned_revisit_protection_completed',False) is True)):
