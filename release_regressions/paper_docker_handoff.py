@@ -70,3 +70,37 @@ def prepare_seal(ci, backup, current, rollback, offline, *, read_scope, authoriz
                           history_quarantine=held_scope['history_quarantine']))
     require(len(record)<=8192 and len(canonical(proof))<=2048,'C11_DOCKER_HANDOFF_SEAL_TOO_BIG')
     return plan,record,hashlib.sha256(record).hexdigest()
+
+
+def overlay_files(observed_config, verified_config, local_alias, stage_source, envelope, pin):
+    """Produce a two-file seal for an already inspected local OCI base."""
+    import hashlib
+    import json
+    import re
+    from pin_postmerge_parent import _load_stage_pins
+
+    reason='C11_DOCKER_HANDOFF_SEAL_NOT_VERIFIED'
+    require(type(verified_config) is str and re.fullmatch('sha256:[0-9a-f]{64}',verified_config)
+            and observed_config==verified_config and type(local_alias) is str
+            and re.fullmatch('c11-reviewed-overlay:'+verified_config[7:19]+'-[0-9a-f]{16}',local_alias)
+            and type(stage_source) is bytes and 0<len(stage_source)<=8192
+            and type(envelope) is bytes and 0<len(envelope)<=8192
+            and type(pin) is str and hashlib.sha256(envelope).hexdigest()==pin,reason)
+    pins=_load_stage_pins(stage_source.decode('ascii'))
+    data=json.loads(envelope)
+    require(type(data) is dict and data.get('schema')=='C11_DOCKER_PAPER_ENVELOPE_V1'
+            and type(data.get('paper_record')) is dict,reason)
+    proof=data['paper_record']
+    require(proof.get('dry_run') is True and 'AUTH_SHA' in pins and pins['AUTH_SHA'] is None
+            and not {'STANDING_ENTRY_REQUIRED','STANDING_TRUST_SHA','DOCKER_PAPER_HANDOFF_SHA'}&pins.keys()
+            and all(type(pins.get(k)) is str and re.fullmatch('[0-9a-f]{64}',pins[k])
+                    for k in ('RUNTIME_SHA','CATALOG_SHA'))
+            and (pins['RUNTIME_SHA'],pins['CATALOG_SHA'])==
+                (proof.get('candidate_runtime'),proof.get('catalog_digest')),reason)
+    pins['DOCKER_PAPER_HANDOFF_SHA']=pin
+    rendered=''.join(f'{k}={v!r}\n' for k,v in pins.items()).encode('ascii')
+    dockerfile=(f'FROM {local_alias}\n'
+                'COPY --chown=0:0 --chmod=0444 stage_pin.py /opt/c11_owned_modules/stage_pin.py\n'
+                'COPY --chown=0:0 --chmod=0444 docker_paper_handoff.json /opt/c11_owned_modules/docker_paper_handoff.json\n')
+    return {'Dockerfile':dockerfile.encode('ascii'),'stage_pin.py':rendered,
+            'docker_paper_handoff.json':envelope}

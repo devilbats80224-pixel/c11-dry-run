@@ -6,7 +6,7 @@ from host_release_readiness import ReadinessError
 
 class DockerPaperHandoffTests(unittest.TestCase):
     def test_two_approved_paper_images_use_same_docker_path_without_signing(self):
-        from paper_docker_handoff import prepare_seal, verified_handoff
+        from paper_docker_handoff import overlay_files, prepare_seal, verified_handoff
         scope = {'runtime_scope': {'publication_binding': 'fixture'}, 'history_quarantine': []}
         before = {'state': 'EXACT_READONLY_RESTORE', 'source_db_versions_stable': True,
                   'open': 1, 'orders_open': 0, 'unconfirmed': 0, 'ledger_binding': 'a'*64,
@@ -35,6 +35,16 @@ class DockerPaperHandoffTests(unittest.TestCase):
         self.assertEqual(pin,sha256(blob).hexdigest())
         self.assertTrue(proof['dry_run'])
         self.assertEqual((plan['image'],proof['ledger_digest']),(known('f'),'a'*64))
+        stage=f"AUTH_SHA=None\nRUNTIME_SHA={'1'*64!r}\nCATALOG_SHA={'2'*64!r}\n".encode('ascii')
+        alias='c11-reviewed-overlay:'+'f'*12+'-'+'a'*16
+        bundle=overlay_files(known('f'),known('f'),alias,stage,blob,pin)
+        self.assertEqual(set(bundle),{'Dockerfile','stage_pin.py','docker_paper_handoff.json'})
+        self.assertIn(pin.encode('ascii'),bundle['stage_pin.py'])
+        with self.assertRaises(ReadinessError):
+            overlay_files(known('e'),known('f'),alias,stage,blob,pin)
+        with self.assertRaises(ReadinessError):
+            overlay_files(known('f'),known('f'),alias,stage,blob+b' ',pin)
+
         with self.assertRaisesRegex(ReadinessError, 'C11_HOST_PAPER_CHANGED_BEFORE_START'):
             verified_handoff(ci, before, dict(before,ledger_binding='0'*64), known('d'),
                              dict(offline,image=known('f')), read_scope=verify_scope,
