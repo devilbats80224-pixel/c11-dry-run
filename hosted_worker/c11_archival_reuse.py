@@ -72,8 +72,24 @@ PAPER_LATE_ONLY = {
 }
 
 
+# Separately reviewed owner-only follow-up. Keep the protected predecessor
+# pin: CI verifies both the candidate transition and the protected lineage.
+PAPER_HELD_QUARTER_ONLY = {
+    'hosted_worker/source/c11_owned_modules/owner_wrapper.py':
+        '8eaa55d15033362e47c97a3a1ad3a99b909ec80363563d6357503f221d72664f',
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py':
+        'd278f874197d9a6412ab91d8b740d4d21fd73f39afd97fbccbd84fe8061d3dc2',
+}
+
+
 def late_only_transition(path,before,after):
-    return PAPER_LATE_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
+    reviewed=PAPER_LATE_ONLY.get(path)
+    transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
+    if reviewed==transition:
+        return True
+    followup=PAPER_HELD_QUARTER_ONLY.get(path)
+    return reviewed is not None and followup is not None and (
+        transition[0] in reviewed and transition[1]==followup)
 
 
 def startup_only_transition(path,before,after):

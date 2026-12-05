@@ -43,6 +43,23 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.late_only_transition(name,b'old-and-edit',b'new'))
             self.assertFalse(mod.late_only_transition('different.py',b'old',b'new'))
 
+    def test_paper_followup_preserves_prior_review_and_exact_candidate_hops(self):
+        import subprocess
+        import c11_archival_reuse as mod
+
+        previous = 'a3f7cc9a838aaf1bf589ae8f39ab72b1717e1a2f'
+        for module in ('owner_wrapper', 'warm_release_binding'):
+            name = f'hosted_worker/source/c11_owned_modules/{module}.py'
+            content = lambda ref: subprocess.check_output(['git', 'show', f'{ref}:{name}'])
+            anchor, reviewed = content(mod.FRESH_ANCHOR), content(previous)
+            # Current review pins remain independently valid after future edits.
+            followup = Path(name).read_bytes()
+            with self.subTest(module=module):
+                for source, target in ((anchor, reviewed), (reviewed, followup), (anchor, followup)):
+                    self.assertTrue(mod.late_only_transition(name, source, target))
+                    self.assertFalse(mod.late_only_transition(name, source, target+b'# edited'))
+                self.assertFalse(mod.late_only_transition(name, followup, reviewed))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)

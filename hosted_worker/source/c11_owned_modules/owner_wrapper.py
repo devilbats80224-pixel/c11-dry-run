@@ -31,6 +31,7 @@ class OwnedWrapper:
             if not callable(getattr(self.scheduler,name,None)):
                 raise ValueError('NATIVE_EXISTING_SCHEDULER_CONTRACT')
         self.yielded=False
+        self._feature_binding=None
 
     def install(self, record):
         if get_ident()!=self.owner or self.yielded or hasattr(self.bot.strategy,'_c11_native_entry_owner'):
@@ -52,6 +53,14 @@ class OwnedWrapper:
             discard_revisit_frame=self.scheduler.discard_revisit_frame if enabled else None,
             requires_staged_revisit_frame=self.scheduler.requires_staged_revisit_frame if enabled else None)
         self.bot._c11_owned_data_lane=self
+        if enabled:
+            facts=getattr(self.bot.policy,'facts',None)
+            features=getattr(facts,'features',None)
+            from warm_release_binding import bind_held_clock_features
+            bound=bind_held_clock_features(features)
+            if bound is not features:
+                facts.features=bound
+                self._feature_binding=(facts,features,bound)
         self.yielded=True
 
     def before_protection(self):
@@ -137,6 +146,11 @@ class OwnedWrapper:
             if self.fence is not None:self.fence.close()
             del self.bot.strategy._c11_native_entry_owner
             del self.bot._c11_owned_data_lane
+            binding=getattr(self,'_feature_binding',None)
+            if binding is not None:
+                facts,original,bound=binding
+                if facts.features is bound:facts.features=original
+                self._feature_binding=None
             self.yielded=False
             # No detached owner tasks may survive native worker exit.
             self.scheduler.stop_and_join()

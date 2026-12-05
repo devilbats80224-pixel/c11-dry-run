@@ -51,6 +51,53 @@ def case(mode):
         assert actual['known'] and actual['source_end_ms']==E
     bars.db.close()
 
+
+def held_without_wider_close(timely):
+    # Live-shaped ACT case: authenticated 15m recurrence stops at the
+    # quarter start, the terminal wide row/anchor is absent, and all raw
+    # minutes (or one late minute) are present. Independently captured 5m
+    # remains the source of the entry/holding recurrence.
+    from atr_er_checkpoint import VERSION
+    from causal_bars import FIVE
+    from native_protection import FeatureSpan
+    from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
+    bars=CausalBars(':memory:')
+    proof=SegmentStart(SYMBOL,origin,origin)
+    bars.set_segment(proof)
+    ck=AtrErCheckpoint(bars)
+    for width,target in ((FIVE,E),(Q,start)):
+        state=new_atr()
+        observed=origin
+        for t in range(origin,target,width):
+            bar=ClosedBar(t,t+width,101.,103.,98.,100.+(t//width)%3,5.,500.)
+            result=advance(state,bar,width)
+            observed=bar.received_ms
+        with bars.db:
+            bars.db.execute('INSERT INTO atr_er_checkpoint VALUES (?,?,?,?,?,?,?,?)',
+                            (SYMBOL,width,VERSION,origin,origin,observed,target,json.dumps(state)))
+            bars.db.execute('INSERT INTO atr_er_sample VALUES (?,?,?,?,?,?,?,?,?)',
+                            (SYMBOL,width,target,observed,int(result['known']),
+                             result['consecutive_bars'],result['atr'],result['multiplier'],result['signed']))
+    minute=tuple(ClosedBar(t,t+M+1 if timely or i!=6 else as_of+1,101.,103.,98.,102.,5.,500.)
+                 for i,t in enumerate(range(start,E,M)))
+    bars.record(SYMBOL,M,minute)
+    pair='SYNTH/USDT:USDT'
+    bot=N(exchange=N(markets={pair:{'id':SYMBOL,'info':{'onboardDate':origin}}}))
+    import warm_release_binding as owner
+    features=FeatureSpan(bars,None)
+    # With the released code there is no owner-specific feature binding.
+    create=getattr(owner,'bind_held_clock_features',lambda x:x)
+    actual=create(features).read_original_clock(bot,pair,E,as_of)
+    if timely:
+        assert actual and actual['source_at15']==E,'C11_HELD_QUARTER_LOST_DESPITE_COMPLETE_TIMELY_MINUTES'
+        assert ck.cursor(SYMBOL,Q,proof)==E
+        assert not bars.range(SYMBOL,Q,start,E,as_of),'C11_DERIVATION_OVERWROTE_VENUE_ROWS'
+    else:
+        assert actual is None and ck.cursor(SYMBOL,Q,proof)==start,'C11_HELD_QUARTER_BACKDATED_SOURCE'
+    bars.db.close()
+
 for scenario in ('late-direct','missing','late','missing-anchor','on-time-direct'):
     case(scenario)
+held_without_wider_close(True)
+held_without_wider_close(False)
 print('C11_MATURE_ATR_EXACT_ORIGINAL_1M_PROJECTION_LATE_DIRECT_IGNORED')
