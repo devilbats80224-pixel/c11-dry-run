@@ -6,14 +6,15 @@ from host_release_readiness import ReadinessError
 
 class DockerPaperHandoffTests(unittest.TestCase):
     def test_two_approved_paper_images_use_same_docker_path_without_signing(self):
-        from paper_docker_handoff import verified_handoff
-        scope = {'publication_binding': 'fixture'}
+        from paper_docker_handoff import prepare_seal, verified_handoff
+        scope = {'runtime_scope': {'publication_binding': 'fixture'}, 'history_quarantine': []}
         before = {'state': 'EXACT_READONLY_RESTORE', 'source_db_versions_stable': True,
                   'open': 1, 'orders_open': 0, 'unconfirmed': 0, 'ledger_binding': 'a'*64,
                   'held_position_fingerprint': 'b'*64,
                   'restored_full_logical_hashes': dict.fromkeys(('trades.c11.paper.sqlite','intents.sqlite'),'c'*64)}
         known = lambda c: 'sha256:'+c*64
-        offline = {'state': 'NATIVE_OFFLINE_STARTUP_VERIFIED', 'scope': scope, 'dry_run': True}
+        offline = {'state': 'NATIVE_OFFLINE_STARTUP_VERIFIED', 'scope': scope, 'dry_run': True,
+                   'candidate_runtime': '1'*64, 'catalog_digest': '2'*64}
         confirm_authority = Mock(return_value=True)
         verify_scope = Mock(return_value=scope)
         for candidate, parent in (('d','e'),('f','d')):
@@ -25,6 +26,15 @@ class DockerPaperHandoffTests(unittest.TestCase):
             self.assertEqual(outcome['image'],known(candidate))
             self.assertEqual(outcome['open'],1)
         self.assertEqual(confirm_authority.call_count,2)
+        from hashlib import sha256
+        import json
+        plan, blob, pin = prepare_seal(ci,before,before,known('d'),dict(offline,image=known('f')),
+            read_scope=verify_scope,authorizes=confirm_authority,verified_runtime='1'*64,
+            verified_catalog='2'*64,now_ms=1000)
+        proof=json.loads(blob)['paper_record']
+        self.assertEqual(pin,sha256(blob).hexdigest())
+        self.assertTrue(proof['dry_run'])
+        self.assertEqual((plan['image'],proof['ledger_digest']),(known('f'),'a'*64))
         with self.assertRaisesRegex(ReadinessError, 'C11_HOST_PAPER_CHANGED_BEFORE_START'):
             verified_handoff(ci, before, dict(before,ledger_binding='0'*64), known('d'),
                              dict(offline,image=known('f')), read_scope=verify_scope,
