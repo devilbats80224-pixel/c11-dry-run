@@ -120,7 +120,7 @@ def plan_created_paper_container(predecessor, *, verified_predecessor_image, fin
         raise ValueError(reason) from exc
     require(old_image==verified_predecessor_image and type(final_image) is str
             and re.fullmatch('sha256:[0-9a-f]{64}',final_image) and final_image!=old_image
-            and type(host) is dict and config.get('User')=='1000:2000'
+            and type(host) is dict and type(config) is dict and config.get('User')=='1000:2000'
             and startup_environment(config.get('Env'))=='pinned',reason)
     require([(d,t,rw) for d,t,_,rw in mounts]==[
         ('/c11-paper','volume',True),('/oi20-docker-publication','volume',False)]
