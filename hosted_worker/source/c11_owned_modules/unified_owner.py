@@ -59,8 +59,38 @@ class UnifiedScheduler:
         if self.first_gate is not None:
             self.first_gate.note(scope.generation,scope.symbol,'transition',label,self.wall() if at is None else at)
 
+    def note_late_phase(self,symbol,generation,end,at,stage):
+        # Separate from first-minute gate counters. Log only bounded enum
+        # metadata, once per stage/pair per close, independent of authority.
+        from diagnostic_schema import PATTERN
+        gate=getattr(self,'first_gate',None)
+        if (gate is None or get_ident()!=self.thread
+                or type(end) is not int or end%900_000
+                or type(at) is not int or not end+60_000<=at<end+900_000
+                or type(generation) is not int or generation<=0
+                or type(symbol) is not str or not PATTERN.fullmatch(symbol)
+                or stage not in {'SOURCE_NOT_CURRENT','ORIGIN_UNAVAILABLE','MINUTES_MISSING',
+                    'FIVES_MISSING','QUARTER_PREFIX_MISSING','TERMINAL_PROJECTION_UNAVAILABLE',
+                    'RPD_NOT_AT_CLOSE','RPD_LINEAGE_MISMATCH','RPD_NOT_KNOWN',
+                    'PRIMARY_NOT_READY','EVIDENCE_NOT_DURABLE','READABLE','READABLE_SCOPE_NOT_CURRENT',
+                    'REVISIT_ARMED','REVISIT_FT_FRAME_END_MISMATCH','REVISIT_FT_FRAME_UNAVAILABLE',
+                    'REVISIT_STAGED_FRAME_PENDING'}):
+            return
+        if getattr(self,'_late_diagnostic_end',None)!=end:
+            self._late_diagnostic_end=end
+            self._late_diagnostic_seen=set()
+        token=(symbol,stage)
+        if token in self._late_diagnostic_seen:
+            return
+        self._late_diagnostic_seen.add(token)
+        gate._emit(dict(schema='c11-late-handoff-v1',symbol=symbol,generation=generation,
+                        end_ms=end,observed_ms=at,stage=stage))
+
     def explain_public_revisit(self,proof,label):
-        if type(proof) is Scope:self._transition(proof,label)
+        if type(proof) is Scope:
+            now=self.wall()
+            self._transition(proof,label,now)
+            self.note_late_phase(proof.symbol,proof.generation,proof.end,now,label)
 
     def observe_original_analysis(self,pair,frame_end,label):
         # Diagnostic-only: inspect the already-owned candidate, no source

@@ -90,14 +90,28 @@ PAPER_ARCHIVE_SIZING_ONLY = {
 }
 
 
+# Exact late observability follow-up. Native reachability is still checked
+# independently below; an altered byte invalidates historical reuse.
+PAPER_LATE_DIAGNOSTICS_ONLY = {
+    'hosted_worker/source/c11_owned_modules/unified_owner.py':
+        ('4892cfbfcea59a580490a432c235855a076cf490687a1a7a2b30133572af9ffb', 'ac70b3918287bc2c228ed113df5791b8b1ebba8fd72e9d51a35a0957ae0f6f83'),
+    'hosted_worker/source/c11_owned_modules/warm_release_binding.py':
+        ('d278f874197d9a6412ab91d8b740d4d21fd73f39afd97fbccbd84fe8061d3dc2', '5b6ec4f95ab311ae778bbf7110ceb5aff2cc5a61eadade1795dd1e3ca6da0c95'),
+}
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
     if reviewed==transition:
         return True
     followup=PAPER_HELD_QUARTER_ONLY.get(path)
-    return reviewed is not None and followup is not None and (
-        transition[0] in reviewed and transition[1]==followup)
+    if reviewed is not None and followup is not None and (
+            transition[0] in reviewed and transition[1]==followup):
+        return True
+    diagnostics=PAPER_LATE_DIAGNOSTICS_ONLY.get(path)
+    return (reviewed is not None and diagnostics is not None
+            and transition[1]==diagnostics[1]
+            and (transition[0] in reviewed or transition[0]==diagnostics[0]))
 
 
 def startup_only_transition(path,before,after):
