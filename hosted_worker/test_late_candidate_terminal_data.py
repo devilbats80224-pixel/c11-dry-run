@@ -27,7 +27,31 @@ try:
     def minute(t):return ClosedBar(t,clock[0],100.,102.,99.,101.,10.,1030.)
     start=E-Q
     store.record(symbol,M,tuple(minute(start+i*M) for i in range(15) if i not in gaps))
+    # An uninitialized checkpoint must not lose its active recovery lane
+    # to an optional terminal page, even after the normal foreground minute.
+    lane.offer_reviewed_repair=lambda f:'FIXTURE_PREREQUISITE_PENDING'
+    lane.tick((fact,))
+    assert not out,'C11_TERMINAL_COMPETES_WITH_COLD_RECOVERY'
+    from rpd_checkpoint import RpdState
+    F=5*M
+    st=RpdState.start(proof)
+    for t in range(proof.open_ms,E-Q,F):
+        v=float(100+(t//F)%7)
+        st.advance(ClosedBar(t,max(proof.proven_at_ms,t+F),v,v+2,v-1,v+1,50.,5100.),
+                   max(proof.proven_at_ms,t+F))
+    predecessor=st.pack()
+    with store.db:
+        store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,predecessor))
+    from math import sin
+    def quarter(t):
+        v=100.+4.*sin((t//Q)/9.)
+        return ClosedBar(t,t+Q,v,v+2.,v-1.,v+1.,150.,15450.)
+    quarters=tuple(quarter(t) for t in range(E-260*Q,E-Q,Q))
+    store.record(symbol,Q,quarters[:-1])
     lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
+    # Complete the otherwise irrelevant historical gap through the existing
+    # retained source before exercising decision readiness.
+    out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
     assert out,'C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED'
     assert [(j.start,j.stop) for j,_ in out]==[(start+M,start+3*M),(start+11*M,start+14*M)]
     for j,f in out:
@@ -44,6 +68,7 @@ try:
     assert not store.range(symbol,Q,start,E,clock[0])
     out.clear()
     lane.tick((fact,))
+    out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
     assert [(j.start,j.stop) for j,_ in out]==[(start+6*M,start+7*M)]
     j,f=out[0]
     t=start+6*M
@@ -51,10 +76,10 @@ try:
     lane.flush_granted()
     assert len(store.range(symbol,M,start,E,clock[0]))==15
     assert len(store.range(symbol,Q,start,E,clock[0]))==1
-    assert not store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()
+    assert store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()==[(predecessor,)]
     out.clear()
     lane.tick((fact,))
-    assert not out
+    assert not any(j.late_terminal for j,_ in out)
 
     # The same real store must unlock the existing original publisher,
     # without an artificial early request or a second strategy callback.
@@ -77,19 +102,7 @@ try:
     plan.verified_readiness_at=warm.readiness_at
     assert plan.confirmed_readable_scope(fact.pair,E) is None
     assert not warm.prepare_late_close(owner,fact)
-    from math import sin
-    def quarter(t):
-        v=100.+4.*sin((t//Q)/9.)
-        return ClosedBar(t,t+Q,v,v+2.,v-1.,v+1.,150.,15450.)
-    store.record(symbol,Q,tuple(quarter(t) for t in range(E-260*Q,E-Q,Q)))
-    F=5*M
-    st=RpdState.start(proof)
-    for t in range(proof.open_ms,E-Q,F):
-        v=float(100+(t//F)%7)
-        st.advance(ClosedBar(t,max(proof.proven_at_ms,t+F),v,v+2,v-1,v+1,50.,5100.),
-                   max(proof.proven_at_ms,t+F))
-    with store.db:
-        store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,st.pack()))
+    store.record(symbol,Q,quarters[-1:])
     active[0]=False
     assert not warm.prepare_late_close(owner,fact)
     assert plan.confirmed_readable_scope(fact.pair,E) is None

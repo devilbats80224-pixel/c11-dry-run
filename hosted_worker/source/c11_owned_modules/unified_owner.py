@@ -212,7 +212,8 @@ class UnifiedScheduler:
         now=self.wall()
         end=now//900_000*900_000
         history=self.isolated_history
-        if (now<end+60_000 or
+        from native_minute_admission_loop import MinuteAdmissionLoop
+        if (now<end+60_000 or type(getattr(history,'minute_admission',None)) is not MinuteAdmissionLoop or
                 getattr(bot,'_owned_revisit_reconciled',False) is not True or
                 not (getattr(bot,'_owned_revisit_no_positions',False) is True or
                      getattr(bot,'_owned_revisit_protection_completed',False) is True)):
@@ -490,6 +491,7 @@ class UnifiedScheduler:
                 or getattr(bot,'_owned_revisit_reconciled',False) is not True):
             return 0
         end,rows=self.plan.entries()
+        if late_only and self.wall()<end+60_000:return 0
         offered=0
         for row in rows:
             now=self.wall()

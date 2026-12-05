@@ -268,15 +268,6 @@ class MinuteAdmissionLoop:
             try:
                 cursor=o.store.segment(f.symbol)
                 now=o.run.wall()
-                if f.boundary+M<=now<f.boundary+Q:
-                    segment=o.store.contract_segment(f.symbol,f.origin,now)
-                    waiting=tuple((j.start,j.stop) for j,_,_ in self.granted.values() if j.symbol==f.symbol)
-                    busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol),*waiting)
-                    late=self.late_terminal_jobs(f,segment,now,busy)
-                    pending_terminal=next(late,None)
-                    if pending_terminal is not None:
-                        from itertools import chain
-                        ready.append((f,chain((pending_terminal,),late)))
                 stored=o.store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(f.symbol,)).fetchone()
                 use_bootstrap=self.blank_bootstrap(f)
                 if (cursor is None and not stored) or use_bootstrap:
@@ -315,6 +306,16 @@ class MinuteAdmissionLoop:
                 if rpd.observed>now:
                     self.reason[f.symbol]='RPD_OBSERVATION_AFTER_CYCLE_CLOCK'
                     continue
+                if f.boundary+M<=now<f.boundary+Q and rpd.next_open>=f.boundary-Q:
+                    # Do not compete with the prerequisite cold repair. Its
+                    # exact cursor, not the number of rows, enables the tail.
+                    waiting=tuple((a.start,a.stop) for a,_,_ in self.granted.values() if a.symbol==f.symbol)
+                    busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol),*waiting)
+                    late=self.late_terminal_jobs(f,cursor,now,busy)
+                    pending_terminal=next(late,None)
+                    if pending_terminal is not None:
+                        from itertools import chain
+                        ready.append((f,chain((pending_terminal,),late)))
                 floor,cutoff=f.boundary-MAX_ANALYZER_QUARTERS*Q,f.boundary-Q
                 if not repairable_checkpoint(f,rpd.next_open,causal_origin=cursor.open_ms):
                     self.reason[f.symbol]=self.offer_reviewed_repair(f)
