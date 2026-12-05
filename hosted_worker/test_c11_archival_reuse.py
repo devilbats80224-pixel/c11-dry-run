@@ -28,3 +28,12 @@ class ArchiveEvidence(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class HistoricalFreshAnchor(unittest.TestCase):
+    def test_latest_merged_receipt_cannot_replace_pinned_fresh_evidence(self):
+        from c11_archival_reuse import FRESH_ANCHOR, FRESH_RUN, anchor_through_protected_lineage
+        self.assertEqual(anchor_through_protected_lineage(FRESH_ANCHOR,{'baseline_run':FRESH_RUN}),
+                         {'baseline_run':FRESH_RUN})
+        with self.assertRaises(ValueError):
+            anchor_through_protected_lineage(FRESH_ANCHOR,{'baseline_run':111})
