@@ -1,6 +1,6 @@
 import unittest
 
-from c11_formal_reuse import check_old_cases, gate_mode
+from c11_formal_reuse import check_old_cases, compare_replay_scope, gate_mode
 
 
 class FormalReuse(unittest.TestCase):
@@ -24,6 +24,17 @@ class FormalReuse(unittest.TestCase):
                          'verified-snapshot')
         self.assertEqual(gate_mode(self.exact,'','success','success',('success',)*3),
                          'fresh')
+
+    def test_a_portable_program_change_keeps_only_unaffected_worker_evidence(self):
+        doc=b'docs/version-records/portable-real-code.md'
+        code=b'release_regressions/public_freqtrade_replay.py'
+        for changes in ([(b'A',doc),(b'M',code)],[(b'A',doc)]):
+            self.assertEqual(compare_replay_scope(changes),doc)
+        for changes in ([(b'A',doc),(b'M',b'hosted_worker/source/c11_worker/native_worker.py')],
+                        [(b'A',doc),(b'M',b'.github/workflows/c11-ci.yml')],
+                        [(b'A',doc),(b'D',code)], [(b'A',doc),(b'M',code),(b'M',b'unknown')]):
+            with self.assertRaises(ValueError):
+                compare_replay_scope(changes)
 
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]

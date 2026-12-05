@@ -5,10 +5,40 @@ import re
 import subprocess
 import sys
 
-from c11_doc_fast_proof import REPO, SHA, gh, need, prove, run
+from c11_doc_fast_proof import DOC, REPO, SHA, gh, need, review_remote_base, run
 
 SAVED_JOBS = ('C11 packaged ARM64 Worker regression suite',
               'Diff every row against independently frozen reference')
+
+
+# This single standalone fixture is run by fresh portable CI against its
+# pinned Freqtrade image, and is not a packaged Worker or archive input.
+PORTABLE_ONLY = b'release_regressions/public_freqtrade_replay.py'
+
+
+def compare_replay_scope(changes):
+    notes = [p for flag,p in changes if flag==b'A' and DOC.fullmatch(p)]
+    need(len(notes)==1 and len(changes) in (1,2),'FORMAL_SCOPE_NOT_CLOSED')
+    for flag,path in changes:
+        need((flag,path) in ((b'A',notes[0]),(b'M',PORTABLE_ONLY)),
+             'FORMAL_SCOPE_NOT_CLOSED')
+    need(len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
+    return notes[0]
+
+
+def git_scope(base, exact):
+    raw=run('git','diff','--name-status','-z','--no-renames',base,exact,'--')
+    rows=raw.split(b'\0')[:-1]
+    need(len(rows)%2==0,'FORMAL_SCOPE_NOT_CLOSED')
+    changes=list(zip(rows[::2],rows[1::2]))
+    note=compare_replay_scope(changes)
+    for flag,path in changes:
+        for revision in ((exact,) if flag==b'A' else (base,exact)):
+            row=run('git','ls-tree','-z',revision,'--',path.decode('ascii'))
+            need(row.startswith(b'100644 blob '),'FORMAL_SCOPE_MODE_CHANGED')
+    run(sys.executable,'-I','-B','release_regressions/check_version_record.py',base,exact)
+    return {'changed_note':note.decode('ascii'),
+            'fresh_portable_fixture':(b'M',PORTABLE_ONLY) in changes}
 
 
 def check_old_cases(jobs, cases):
@@ -39,7 +69,8 @@ def plan(exact):
     parents=run('git','rev-list','--parents','-n','1',exact).decode('ascii').split()
     need(len(parents)==3 and parents[0]==exact,'FORMAL_NOT_SYNTHETIC_MERGE')
     base=parents[1]
-    receipt=prove(base,exact)
+    scope=git_scope(base,exact)
+    receipt=review_remote_base(base)
     wf=run('git','show',base+':.github/workflows/c11-ci.yml').decode()
     rows=re.findall(r'(?m)^ +case: \[([^\n]+)\]$',wf)
     need(len(rows)==1,'FORMAL_CASE_LIST_NOT_CLOSED')
@@ -50,7 +81,8 @@ def plan(exact):
     check_old_cases(page['jobs'],cases)
     # Only independently fresh evidence seeds reuse, never another skip.
     need(gh('branches/main')['commit']['sha']==base,'FORMAL_BASE_MOVED')
-    return receipt | {'independent_fresh_cases':len(cases)+len(SAVED_JOBS)}
+    return receipt | scope | {'candidate':exact, 'activation_authorized':False,
+                              'independent_fresh_cases':len(cases)+len(SAVED_JOBS)}
 
 
 def main():
