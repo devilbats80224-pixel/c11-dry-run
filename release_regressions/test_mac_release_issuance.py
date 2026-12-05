@@ -94,3 +94,14 @@ class ProtectedFileTransaction(unittest.TestCase):
                 self.assertFalse((root/'issuance-review.json').exists())
             finally:
                 os.close(fd)
+
+
+class InstalledMacEntry(unittest.TestCase):
+    def test_no_authorized_service_no_operation(self):
+        from unittest.mock import Mock, patch
+        from mac_release_issuance import installed_native_transaction
+        operation=Mock()
+        with patch('sys.platform','darwin'),patch('os.geteuid',return_value=501):
+            with self.assertRaisesRegex(PermissionError,'REQUIRES_AUTHORIZED_SERVICE'):
+                installed_native_transaction(operation=operation,approved_release_signer_sha256='0'*64)
+        operation.assert_not_called()

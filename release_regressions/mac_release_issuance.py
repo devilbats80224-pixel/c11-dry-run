@@ -153,3 +153,55 @@ def protected_issuance_transaction(state_fd, *, owner_uid, check_directory_acl,
         return operation(sign,publish)
     finally:
         fcntl.flock(state_fd,fcntl.LOCK_UN)
+
+
+def installed_native_transaction(*, operation, approved_release_signer_sha256,
+                                 retire_previous=None):
+    """The fixed privileged broker's default: reuse enrollment, never prompt or re-enroll.
+
+    The signer pin must come from the administrator's protected broker review,
+    not the candidate, process environment, or worktree. Nothing is signed if
+    macOS did not launch this in the authorized privileged service context.
+    """
+    import os
+    import re
+    import subprocess
+    import sys
+    from launcher_policy_relay import _assert_darwin_no_extended_acl, _read_protected_bytes
+    from mac_policy_boot import _BASE, read_boot_enrollment
+
+    if (sys.platform!='darwin' or os.geteuid()!=0 or type(approved_release_signer_sha256) is not str
+            or not re.fullmatch(r'[a-f0-9]{64}',approved_release_signer_sha256)):
+        raise PermissionError('C11_MAC_INSTALLED_ISSUER_REQUIRES_AUTHORIZED_SERVICE')
+    path=_BASE+('bin','sign-independent-release')
+    root=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+    state=os.dup(root)
+    try:
+        def check():
+            read_boot_enrollment(root,_assert_darwin_no_extended_acl)
+            signer=_read_protected_bytes(root,path,0,_assert_darwin_no_extended_acl,limit=4*1024*1024)
+            if sha256(signer).hexdigest()!=approved_release_signer_sha256:
+                raise PermissionError('C11_MAC_PROTECTED_RELEASE_SIGNER_CHANGED')
+
+        check()
+        for part in _BASE:
+            child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=state)
+            os.close(state)
+            state=child
+
+        def native():
+            check()
+            result=subprocess.run(['/'+'/'.join(path)],stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False,timeout=8,cwd='/',
+                env={'PATH':'/usr/bin:/bin'})
+            if result.returncode!=0 or not re.fullmatch(rb'(?:[0-9a-f]{2}){8,72}\n',result.stdout):
+                raise PermissionError('C11_MAC_INDEPENDENT_RELEASE_SIGNER_REFUSED')
+            check()
+            return bytes.fromhex(result.stdout.decode('ascii').rstrip())
+
+        return protected_issuance_transaction(state,owner_uid=0,
+            check_directory_acl=_assert_darwin_no_extended_acl,operation=operation,
+            sign_installed=native,retire_previous=retire_previous)
+    finally:
+        os.close(state)
+        os.close(root)
