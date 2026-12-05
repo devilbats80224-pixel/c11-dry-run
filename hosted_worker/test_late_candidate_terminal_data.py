@@ -106,13 +106,28 @@ def case(kind,advance_fives=0):
         worker=N(freqtrade=bot)
         wall=lambda:clock[0]
         plan=OriginalPlan(worker,wall,lambda:wall()*1_000_000,lambda *_:None)
-        warm=WarmReleaseBinding(N(worker=worker,wall=wall,plan=plan,adapter=N(ready=N(store=store,latency_budget=100)),
-                                 commit_and_decide=N(remaining=lambda:1000)))
+        from threading import get_ident
+        from first_gate import FirstGate
+        from unified_owner import UnifiedScheduler
+        import json
+        observed=[]
+        scheduler=object.__new__(UnifiedScheduler)
+        scheduler.thread=get_ident()
+        scheduler.worker=worker
+        scheduler.wall=wall
+        scheduler.plan=plan
+        scheduler.adapter=N(ready=N(store=store,latency_budget=100))
+        scheduler.commit_and_decide=N(remaining=lambda:1000)
+        scheduler.first_gate=FirstGate(observed.append)
+        warm=WarmReleaseBinding(scheduler)
+
         plan.verified_readiness_at=warm.readiness_at
         assert plan.confirmed_readable_scope(fact.pair,E) is None
         active[0]=False
         assert not warm.prepare_late_close(owner,fact)
         assert plan.confirmed_readable_scope(fact.pair,E) is None
+        assert not warm.prepare_late_close(owner,fact)
+        assert [json.loads(p)['stage'] for p in observed]==['SOURCE_NOT_CURRENT'], 'C11_LATE_HANDOFF_UNEXPLAINED_SOURCE_REFUSAL'
         active[0]=True
         # Verified 23:45 CKB and USUAL: identical OHLCV, with one
         # binary representational ULP only in independently summed quote.
@@ -132,6 +147,11 @@ def case(kind,advance_fives=0):
         assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
+        assert not warm.prepare_late_close(owner,fact)
+        packets=[json.loads(p) for p in observed]
+        assert [x['stage'] for x in packets]==['SOURCE_NOT_CURRENT','READABLE']
+        assert all(set(x)=={'schema','symbol','generation','end_ms','observed_ms','stage'}
+                   for x in packets), 'C11_LATE_DIAGNOSTIC_UNEXPECTED_FIELDS'
         assert store.range(symbol,F,start,start+F,wall())[0].quote==verified_quote
         if kind=='independent-5m':
             assert not store.range(symbol,Q,start,E,wall())

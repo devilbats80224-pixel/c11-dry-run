@@ -71,6 +71,14 @@ class WarmReleaseBinding:
         store=sc.adapter.ready.store
         bot=sc.worker.freqtrade
         key=(fact.pair,fact.symbol,end)
+        def note(stage):
+            sink=getattr(sc,'note_late_phase',None)
+            if callable(sink):
+                try:
+                    sink(fact.symbol,fact.generation,end,now,stage)
+                except Exception:
+                    pass  # Diagnostics cannot defer or authorize a decision.
+            return False
         if (get_ident()!=self.owner or not end+MINUTE<=now<end+QUARTER
                 or key in self.readable or (fact.pair,end) in self.claimed
                 or history.store is not store or store.db.in_transaction
@@ -79,37 +87,39 @@ class WarmReleaseBinding:
         def still_ranked():
             return sc.wall()//QUARTER*QUARTER==end and history.tap.current(fact)
         if not still_ranked():
-            return False
+            return note('SOURCE_NOT_CURRENT')
         origin=store.contract_segment(fact.symbol,fact.origin,now)
         if origin is None:
-            return False
+            return note('ORIGIN_UNAVAILABLE')
         minutes=store.range(fact.symbol,MINUTE,end-QUARTER,end,now)
         fives=store.range(fact.symbol,FIVE,end-QUARTER,end,now)
         prefix=store.strategy_quarters(fact.symbol,end-260*QUARTER,end-QUARTER,now,terminal_end=end)
-        if (tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE))
-                or tuple(r.open_ms for r in fives)!=tuple(range(end-QUARTER,end,FIVE))
-                or len(prefix)!=259):
-            return False
+        if tuple(r.open_ms for r in minutes)!=tuple(range(end-QUARTER,end,MINUTE)):
+            return note('MINUTES_MISSING')
+        if tuple(r.open_ms for r in fives)!=tuple(range(end-QUARTER,end,FIVE)):
+            return note('FIVES_MISSING')
+        if len(prefix)!=259:
+            return note('QUARTER_PREFIX_MISSING')
         from closed_minute_basis import project_closed_minutes
         terminal=project_closed_minutes(store,fact.symbol,QUARTER,end-QUARTER,end,now)
         if not terminal:
-            return False
+            return note('TERMINAL_PROJECTION_UNAVAILABLE')
         quarters=(*prefix,*terminal)
         state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
         if state is None or (state.symbol,state.origin,state.next_open)!=(fact.symbol,origin.open_ms,end):
-            return False
+            return note('RPD_NOT_AT_CLOSE')
         # RPD owns its verified closed 5m stream. Prove what this checkpoint
         # actually consumed, not equality to another market source or quote
         # rounding. The strategy frame independently uses the exact 1m tail.
         used=[(b.high,b.low,b.close,b.volume) for b in fives]
         if [tuple(row) for row in state.bars[-len(used):]]!=used:
-            return False
+            return note('RPD_LINEAGE_MISMATCH')
         closed=state.closed()
         if closed.known is not True:
-            return False
+            return note('RPD_NOT_KNOWN')
         material=store.recent_primary(fact.symbol,end,now,scoped_quarters=quarters,scoped_minutes=minutes)
         if material[2] is None or material[2].status=='UNKNOWN':
-            return False
+            return note('PRIMARY_NOT_READY')
         from pandas import DataFrame,to_datetime
         frame=DataFrame(((b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in quarters),
                         columns=('date','open','high','low','close','volume'))
@@ -127,11 +137,12 @@ class WarmReleaseBinding:
         at=sc.wall()
         latest=max(state.observed,*(r.received_ms for r in (*minutes,*fives,*quarters)))
         if not end<=latest<=at or not still_ranked() or not durable():
-            return False
+            return note('EVIDENCE_NOT_DURABLE')
         source=canonical(('DURABLE_SAME_CLOSE_NATIVE_MINUTES',key,minutes,fives,quarters))
         rpd=canonical((source,payload,origin.open_ms,origin.proven_at_ms))
         self.readable[key]=ReadableWarmInput(*key,at,identity,material,closed,source,rpd,
                                              latest,durable,quarters,quarters,late_acquisition=True)
+        note('READABLE')
         return True
 
     def late_acquisition(self,pair,symbol,end):
@@ -172,11 +183,20 @@ class WarmReleaseBinding:
         now=self.sc.wall()
         if (first.pair,first.end)!=(pair,end):
             return False
+        def emit(stage):
+            if (pair,first.symbol,end) not in self.readable:
+                return
+            sink=getattr(self.sc,'note_late_phase',None)
+            if callable(sink):
+                try:
+                    sink(first.symbol,first.generation,end,now,stage)
+                except Exception:pass
         fresh=self.sc.plan.confirmed_readable_scope(pair,end)
         if (fresh is None or (fresh.pair,fresh.symbol,fresh.end)!=(pair,first.symbol,end)
                 or fresh.generation<first.generation
                 or (minimum_generation is not None and
                     fresh.generation<minimum_generation)):
+            emit('READABLE_SCOPE_NOT_CURRENT')
             return False
         if minimum_generation is None and (pair,end) in self.renewal_only:return False
         if minimum_generation is not None and ((pair,end) not in self.renewal_only or minimum_generation<=first.generation):return False
@@ -187,6 +207,7 @@ class WarmReleaseBinding:
         if not self.late_current(first):
             self.late=None
             return False
+        emit('REVISIT_ARMED')
         return True
 
     def publish_late(self,pair,end,frame,callback):
