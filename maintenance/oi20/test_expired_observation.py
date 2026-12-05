@@ -1,5 +1,5 @@
 import unittest
-from expired_observation import evaluate_observation
+from expired_observation import evaluate_observation, recover_confirmed_legacy_hold
 
 class Refused(ValueError):
     pass
@@ -50,6 +50,18 @@ class ExpiredObservation(unittest.TestCase):
         p=reject("PROVIDER_CREDENTIAL_UNAVAILABLE",True)
         self.assertEqual(self.run_frame(p),p)
         self.assertEqual(self.run_frame(frame(0,status=429))["retry_delay_seconds"],113)
+
+
+    def test_operator_recovery_preserves_identity_and_refuses_other_holds(self):
+        s=dict(seq=42,terminal=True,next_ms=43123,next_mono_ns=444222,clock_domain="test")
+        p=dict(generation=40,observation_only=True,entry_authorized=False,orders_enabled=False,provider_ingestion=reject("BROKER_CONTRACT_REFUSED",True))
+        recover=lambda s,p:recover_confirmed_legacy_hold(s,p,expected_attempt=42,expected_generation=40)
+        self.assertEqual(recover(s,p),s|{"terminal":False})
+        self.assertTrue(s["terminal"])
+        for a,b in ((s|{"seq":43},p),(s,p|{"generation":41}),(s,p|{"orders_enabled":True}),
+                    (s,p|{"provider_ingestion":reject("PROVIDER_CREDENTIAL_UNAVAILABLE",True)})):
+            with self.assertRaisesRegex(ValueError,"LEGACY_HOLD_NOT_CONFIRMED"):
+                recover(a,b)
 
 if __name__=="__main__":
     unittest.main()
