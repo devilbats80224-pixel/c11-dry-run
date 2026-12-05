@@ -19,6 +19,18 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checked_october(bad)
 
+    def test_startup_only_exception_requires_exact_before_and_after_bytes(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        f='hosted_worker/source/c11_worker/startup_status.py'
+        H=lambda x:sha256(x).hexdigest()
+        with patch.dict(mod.DOCKER_PAPER_STARTUP_ONLY,{f:(H(b'old'),H(b'new'))},clear=True):
+            self.assertTrue(mod.startup_only_transition(f,b'old',b'new'))
+            self.assertFalse(mod.startup_only_transition(f,b'Old',b'new'))
+            self.assertFalse(mod.startup_only_transition(f,b'old',b'New'))
+            self.assertFalse(mod.startup_only_transition('different.py',b'old',b'new'))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)
