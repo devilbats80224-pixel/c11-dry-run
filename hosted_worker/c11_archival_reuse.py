@@ -82,6 +82,12 @@ PAPER_HELD_QUARTER_ONLY = {
 }
 
 
+# Entry sourcing only; preserve the immutable historical source-closure check.
+PAPER_ARCHIVE_SIZING_ONLY = {
+    'hosted_worker/source/c11_worker/standalone_policy.py': ('dd33b7921d7290775216c4e8b6b33b92a1d7bb805db7f8a71e651b4a19b72ffc', 'f2c909e196b3820437ef66106575ca1d095b56d0adeb536c5f6c9fe35de09626'),
+}
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -127,7 +133,8 @@ def verify_scope(base,exact):
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
         before,after=show(base,path),show(exact,path)
-        need(startup_only_transition(path,before,after) or late_only_transition(path,before,after),
+        need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
+             or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
     for target in ENTRY:
