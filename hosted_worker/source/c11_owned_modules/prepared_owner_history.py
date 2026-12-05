@@ -18,7 +18,7 @@ from archive_prep_lane import ArchivePrepLane
 from atr_er_checkpoint import AtrErCheckpoint
 from rpd_checkpoint import RpdState
 from causal_bars import FIVE, QUARTER
-from history_startup_receipt import require_claimed_live_receipt,Hold
+from history_startup_receipt import require_claimed_live_receipt,require_owner_history_receipt,Hold
 from owner_child_protocol import frame,strict_line,PeerHold,CAP
 from shared_native_budget import SharedNativeBudget
 from native_minute_admission_loop import MinuteAdmissionLoop
@@ -137,8 +137,7 @@ class BoundForwarder:
 
 class BoundOwnerHistory:
     def __init__(self,run,receipt,*,verified_quarantine,archive_prep=None,reviewed_opg_selector=None,diagnostic_sink=None):
-        if stage_pin.AUTH_SHA is None:raise Hold('C11_HISTORY_OWNER_NO_AUTHORIZED_RELEASE')
-        require_claimed_live_receipt(receipt)
+        require_owner_history_receipt(receipt,stage_pin.AUTH_SHA)
         self.run=run;self.receipt=receipt;self.tap=CurrentHistory(run.worker.freqtrade,run.wall,run.plan.mono,verified_quarantine);self.worker=run.worker
         self.owner=get_ident();self.store=self.worker.freqtrade.policy.bars
         if type(self.store) is not CausalBars:raise Hold('HISTORY_CANONICAL_OWNER_STORE')

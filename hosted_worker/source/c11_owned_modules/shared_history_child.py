@@ -118,11 +118,13 @@ def guarded_main():
     with socket.socket(fileno=1) as sock:
         peer=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
         if peer!=(os.getppid(),1000,2000):raise PeerHold('C11_SHARED_CHILD_PEER_MISMATCH')
+        if stage_pin.AUTH_SHA is None:
+            from history_startup_receipt import require_docker_paper_child_parent
+            require_docker_paper_child_parent(peer)
         abi,_=lock_system_reads(DEFAULT_CA_BUNDLE_PATH)
         sock.setblocking(False)
         asyncio.run(main(sock,abi))
 
 if __name__=='__main__':
-    if stage_pin.AUTH_SHA is None:raise SystemExit(23)
     if sys.argv[1:]!=['--fd','1']:raise SystemExit(24)
     guarded_main()

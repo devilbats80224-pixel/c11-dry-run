@@ -8,10 +8,11 @@ from requests.adapters import DEFAULT_CA_BUNDLE_PATH
 import stage_pin
 
 def serve(sock):
-    if stage_pin.AUTH_SHA is None:
-        raise PeerHold('C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE')
     that=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
     if that!=(os.getppid(),1000,2000):raise PeerHold('C11_HISTORY_CHILD_PEER_MISMATCH')
+    if stage_pin.AUTH_SHA is None:
+        from history_startup_receipt import require_docker_paper_child_parent
+        require_docker_paper_child_parent(that)
     # After checking peer/socket, leave only standard FDs for policy and the
     # existing private pipe. The fd is treated as stdout for descriptor audit.
     chan=sock.detach()
@@ -37,6 +38,5 @@ def serve(sock):
         duplex.sendall(frame({'tag':req['tag'],'status':out.status,'used':out.used,'rows':out.rows,'received':sent_at}))
 
 if __name__=='__main__':
-    if stage_pin.AUTH_SHA is None:raise SystemExit(23)
     if sys.argv[1:]!=['--fd','1']:raise SystemExit(24)
     serve(socket.socket(fileno=1))

@@ -11,7 +11,7 @@ from binder import Tap
 from causal_bars import ClosedBar,CausalBars
 from history_paging import bind_rows,persist_checked,plan
 from history_wire import Page
-from history_startup_receipt import require_claimed_live_receipt,Hold
+from history_startup_receipt import require_claimed_live_receipt,require_owner_history_receipt,Hold
 from owner_child_protocol import frame,strict_line,PeerHold,CAP
 from shared_native_budget import SharedNativeBudget
 import stage_pin
@@ -119,8 +119,7 @@ class BoundForwarder:
 
 class BoundOwnerHistory:
     def __init__(self,run,receipt):
-        if stage_pin.AUTH_SHA is None:raise Hold('C11_HISTORY_OWNER_NO_AUTHORIZED_RELEASE')
-        require_claimed_live_receipt(receipt)
+        require_owner_history_receipt(receipt,stage_pin.AUTH_SHA)
         self.run=run;self.receipt=receipt;self.tap=Tap(run.plan);self.worker=run.worker
         self.owner=get_ident();self.store=self.worker.freqtrade.policy.bars
         if type(self.store) is not CausalBars:raise Hold('HISTORY_CANONICAL_OWNER_STORE')
