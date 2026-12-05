@@ -147,3 +147,18 @@ class SharedMacListener(unittest.TestCase):
                             self.assertEqual(c.recv(256),expected)
                 issue.assert_called_once_with(exact)
                 stage.assert_called_once()
+
+
+class ExistingStageRetirement(unittest.TestCase):
+    def test_only_expired_enrolled_signature_may_retire(self):
+        from mac_protected_issuer_entry import signed_stage_has_expired
+        old=frame(dict(schema='C11_MAC_STAGED_RELEASE_V1',
+            ticket=b'{"expires_ms":200}'.hex(), signature=b'signature'.hex(),expected={'fix':1}))
+        def verify(body, signature, key, expected, at):
+            return (body==b'{"expires_ms":200}' and signature==b'signature' and key==b'pinned'
+                    and expected=={'fix':1} and at==199)
+        assert signed_stage_has_expired(old,release_key=b'pinned',verify_ticket=verify,now_ms=200)
+        assert not signed_stage_has_expired(old,release_key=b'pinned',verify_ticket=verify,now_ms=199)
+        assert not signed_stage_has_expired(old,release_key=b'foreign',verify_ticket=verify,now_ms=201)
+        assert not signed_stage_has_expired(old.replace(b'signature',b'corrupted',1),
+            release_key=b'pinned',verify_ticket=verify,now_ms=201)

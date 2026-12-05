@@ -81,6 +81,29 @@ def prepare_protected_review(commit, *, read_independent_evidence, read_policy,
                       expires_ms=checked+900_000))
 
 
+def signed_stage_has_expired(raw, *, release_key, verify_ticket, now_ms):
+    """An authentic expired ticket can be replaced but can never be used again."""
+    try:
+        doc = json.loads(raw)
+        if (type(raw) is not bytes or len(raw)>18_000 or type(doc) is not dict
+                or frame(doc) != raw or set(doc) != {'schema','ticket','signature','expected'}
+                or doc['schema'] != 'C11_MAC_STAGED_RELEASE_V1'
+                or type(doc['ticket']) is not str or type(doc['signature']) is not str
+                or not re.fullmatch(r'(?:[0-9a-f]{2}){1,8192}',doc['ticket'])
+                or not re.fullmatch(r'(?:[0-9a-f]{2}){8,72}',doc['signature'])):
+            return False
+        ticket = bytes.fromhex(doc['ticket'])
+        expiry = json.loads(ticket)['expires_ms']
+        if type(expiry) is not int or type(now_ms) is not int or not 0 < expiry <= now_ms:
+            return False
+        # Authenticate all the existing bindings with the enrolled key at its
+        # last valid instant. This check never authorizes current execution.
+        return verify_ticket(ticket,bytes.fromhex(doc['signature']),release_key,
+                             doc['expected'],expiry-1) is True
+    except (TypeError,ValueError,KeyError,UnicodeError,OSError,RecursionError):
+        return False
+
+
 def issue_from_installed_proof(raw, *, configured_release_signer_digest):
     """Called only inside a root-owned, reviewed bridge, never the CLI client."""
     if sys.platform != 'darwin' or os.geteuid() != 0:
@@ -118,7 +141,10 @@ def issue_from_installed_proof(raw, *, configured_release_signer_digest):
 
         return issue_requested_release(raw, read_protected_evidence=lambda c:record(c)['evidence'],
             transaction=lambda op:installed_native_transaction(operation=op,
-                approved_release_signer_sha256=configured_release_signer_digest),
+                approved_release_signer_sha256=configured_release_signer_digest,
+                retire_previous=lambda old:signed_stage_has_expired(old,
+                    release_key=bytes.fromhex(enrollment()['release_pin']),
+                    verify_ticket=verify_ticket,now_ms=clock())),
             read_policy=lambda:_read_protected_policy(root,_BASE+('standing.json',),0,acl),
             read_enrollment=enrollment, verify_artifact=verify,
             verify_ticket=verify_ticket,clock_ms=clock)
