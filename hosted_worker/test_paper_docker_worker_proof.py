@@ -92,6 +92,18 @@ class DockerWorkerProofTest(TestCase):
             get.assert_called_once_with(path,'docker_paper_handoff.json',8192,must_be_root=True)
 
 
+    def test_optional_opg_review_absent_in_normal_packaged_worker(self):
+        import release_stage
+        from types import SimpleNamespace
+        self.assertIsNone(release_stage._installed_optional_opg_review(SimpleNamespace(),1000))
+        with patch('reviewed_opg_selector.installed_review') as check:
+            pin='d'*64
+            provided=SimpleNamespace(OPG_REVISION_REVIEW_SHA=pin)
+            self.assertIs(release_stage._installed_optional_opg_review(provided,1000),
+                          check.return_value)
+            check.assert_called_once_with(pin,release_stage.RUNTIME_SHA,1000)
+
+
 if __name__=='__main__':
     from unittest import main
     main()

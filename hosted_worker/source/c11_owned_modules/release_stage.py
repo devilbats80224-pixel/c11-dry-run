@@ -185,6 +185,13 @@ def _emit_reviewed_run_phase(label, status):
        status(label)
 
 
+def _installed_optional_opg_review(pins, now_ms):
+    from reviewed_opg_selector import installed_review
+    # The ordinary package deliberately does not emit an exceptional OPG
+    # authorization. A supplied pin still goes through the original verifier.
+    return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
+
+
 def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
@@ -204,9 +211,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from outer_seed_lock import private_identity,LEDGER,GUARD_PATH,LOCK
     for p in (LEDGER,GUARD_PATH,LOCK):private_identity(p)
     seed=c11_locked_scope()
-    from stage_pin import OPG_REVISION_REVIEW_SHA
-    from reviewed_opg_selector import installed_review
-    revision=installed_review(OPG_REVISION_REVIEW_SHA,RUNTIME_SHA,now())
+    import stage_pin
+    revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
