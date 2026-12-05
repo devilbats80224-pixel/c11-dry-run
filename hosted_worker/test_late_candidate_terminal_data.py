@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False):
+def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -163,6 +163,22 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False):
             with store.db:
                 store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',(symbol,Q,start))
                 store.db.execute('UPDATE candle SET close=100.5 WHERE symbol=? AND width=? AND open_ms=?',(symbol,F,start))
+        if prior_minute_only:
+            # Field shape: current quarter and RPD are complete. The immediately
+            # preceding quarter has all 15 durable minutes, but no standalone
+            # 15m row until the following boundary, so no new fetch is needed.
+            prior=quarters[-1].open_ms
+            with store.db:
+                store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
+                                 (symbol,Q,prior))
+            body=tuple(ClosedBar(t,prior+Q,100.,102.,99.,101.,10.,1030.)
+                       for t in range(prior,prior+Q,M))
+            store.record(symbol,M,body[:-1])
+            assert not warm.prepare_late_close(owner,fact),'C11_INCOMPLETE_PREFIX_USED'
+            assert not store.range(symbol,Q,prior,prior+Q,wall())
+            store.record(symbol,M,body[-1:])
+            assert warm.prepare_late_close(owner,fact),'C11_COMPLETE_PRIOR_MINUTES_NOT_USED'
+            assert not store.range(symbol,Q,prior,prior+Q,wall()),'C11_RAW_WIDE_ROW_FABRICATED'
         if early_rebind:
             # Old authority and absent current source both fail closed.
             bot.feed.latest_owner_observation=()
@@ -179,13 +195,13 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False):
             bot.strategy.analyze_pair=lambda pair:offered.append(pair)
             assert scheduler.advise_managed_after_protection(bot,late_only=True)==1
             assert offered==[fact.pair]
-        else:
+        elif not prior_minute_only:
             assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
         assert not warm.prepare_late_close(owner,fact)
         packets=[json.loads(p) for p in observed]
-        assert [x['stage'] for x in packets]==([] if early_rebind else ['SOURCE_NOT_CURRENT','READABLE'])
+        assert [x['stage'] for x in packets]==([] if early_rebind else ['SOURCE_NOT_CURRENT','QUARTER_PREFIX_MISSING','READABLE'] if prior_minute_only else ['SOURCE_NOT_CURRENT','READABLE'])
         assert all(set(x)=={'schema','symbol','generation','end_ms','observed_ms','stage'}
                    for x in packets), 'C11_LATE_DIAGNOSTIC_UNEXPECTED_FIELDS'
         assert store.range(symbol,F,start,start+F,wall())[0].quote==verified_quote
@@ -273,4 +289,5 @@ for n in (1,2):
     case("quote-ulp",n)
 case('quote-ulp',rotate_during_read=True)
 case('quote-ulp',early_rebind=True)
+case('quote-ulp',prior_minute_only=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')
