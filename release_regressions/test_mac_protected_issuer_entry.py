@@ -113,3 +113,37 @@ class IssuerPeer(unittest.TestCase):
                     serve_issuance_request(right,**opts)
                     issue.assert_called_once_with(exact)
                     self.assertEqual(left.recv(256),frame(result))
+
+
+class SharedMacListener(unittest.TestCase):
+    def test_one_existing_listener_routes_both_protocols_without_reenrollment(self):
+        import socket
+        from unittest.mock import Mock
+        from mac_policy_boot import serve_installed_listener_once
+        exact=b'c11-paper-main-v1:'+b'a'*40
+        result=dict(state='C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED',staged_sha256='c'*64)
+        with TemporaryDirectory(prefix='c11-sock-',dir='/tmp') as tmp:
+            path=str(Path(tmp)/'test.sock')
+            address=path
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(path)
+                listener.listen()
+                issue=Mock(return_value=result)
+                stage=Mock(side_effect=lambda c: c.sendall(c.recv(16)))
+                for uid,request,expected in ((501,exact,frame(result)),
+                                             (501,b'{}\n',b'{}\n'),(502,exact,None)):
+                    with socket.socket(socket.AF_UNIX) as c:
+                        c.settimeout(2)
+                        c.connect(path)
+                        c.sendall(request)
+                        c.shutdown(socket.SHUT_WR)
+                        args=dict(expected_address=address,allowed_uid=501,
+                                  peer_ids=lambda _:(uid,20),issue=issue,stage=stage)
+                        if expected is None:
+                            with self.assertRaisesRegex(PermissionError,'PEER_DENIED'):
+                                serve_installed_listener_once(listener,**args)
+                        else:
+                            serve_installed_listener_once(listener,**args)
+                            self.assertEqual(c.recv(256),expected)
+                issue.assert_called_once_with(exact)
+                stage.assert_called_once()

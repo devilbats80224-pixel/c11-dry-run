@@ -310,7 +310,7 @@ def serve_policy_listener_once(listener, *, expected_address, allowed_uid,
             verified_receipt=verified_receipt, issue=issue, peer_ids=peer_ids)
 
 
-def serve_mac_launchd_policy_once(*, allowed_uid, verified_receipt, issue):
+def _mac_activated_policy_listener():
     """Serve a request on the fixed socket supplied by launchd, never bind it ourselves.
 
     The installed executable must supply independent protected capabilities.
@@ -351,7 +351,11 @@ def serve_mac_launchd_policy_once(*, allowed_uid, verified_receipt, issue):
     except BaseException:
         os.close(fd)
         raise
-    with listener:
+    return listener
+
+
+def serve_mac_launchd_policy_once(*, allowed_uid, verified_receipt, issue):
+    with _mac_activated_policy_listener() as listener:
         serve_policy_listener_once(listener, expected_address=_MAC_SOCKET_PATH,
             allowed_uid=allowed_uid, verified_receipt=verified_receipt, issue=issue)
 
@@ -508,7 +512,7 @@ def _make_native_ticket_verifier(executable):
 
 
 def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_policy,
-                                           expected_verifier_sha256):
+                                           expected_verifier_sha256, accepted_client=None):
     """Start only the authorization socket handler using independently supplied enrollment."""
     import sys
     from hashlib import sha256
@@ -528,9 +532,18 @@ def serve_mac_protected_staged_release_once(*, release_key, allowed_uid, sign_po
         verify_ticket = _make_native_ticket_verifier('/' + '/'.join(verifier_parts))
     finally:
         os.close(fd)
-    serve_enrolled_mac_paper_release_once(receipt, signature, expected=expected,
-        release_key=release_key, allowed_uid=allowed_uid,
-        verify_ticket=verify_ticket, sign_policy=sign_policy)
+    if accepted_client is None:
+        serve_enrolled_mac_paper_release_once(receipt, signature, expected=expected,
+            release_key=release_key, allowed_uid=allowed_uid,
+            verify_ticket=verify_ticket, sign_policy=sign_policy)
+        return
+    import time
+    digest = sha256(receipt).hexdigest()
+    respond = bind_verified_policy_responder(receipt,signature,expected=expected,
+        release_key=release_key,read_policy=read_mac_admin_paper_policy,verify_ticket=verify_ticket,
+        sign_policy=sign_policy,now_ms=lambda:time.time_ns()//1_000_000)
+    serve_policy_connection(accepted_client,allowed_uid=allowed_uid,
+        verified_receipt=lambda request_digest: request_digest==digest,issue=respond)
 
 
 def read_mac_admin_paper_policy():

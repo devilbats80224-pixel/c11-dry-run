@@ -12,7 +12,8 @@ import sys
 import time
 
 from launcher_policy_relay import (
-    _assert_darwin_no_extended_acl, _make_native_signature_checker,
+    _assert_darwin_no_extended_acl, _make_native_signature_checker, _darwin_peer_ids,
+    _mac_activated_policy_listener, _MAC_SOCKET_PATH,
     _read_protected_bytes, _read_protected_staged_release, connect_mac_policy, frame,
     serve_mac_protected_staged_release_once,
 )
@@ -167,13 +168,52 @@ def run_service():
             raise PermissionError('C11_MAC_PAPER_POLICY_SIGNER_REFUSED')
         return bytes.fromhex(r.stdout[:-1].decode('ascii'))
 
-    # No fallback signer and no changes to macOS, credentials, Docker, or ledger.
-    # The protected service verifies the same native binary against this enrollment.
-    serve_mac_protected_staged_release_once(
-        release_key=bytes.fromhex(d['release_pin']), allowed_uid=d['client_uid'],
-        expected_verifier_sha256=d['verifier_sha256'],
-        sign_policy=checked_signer(sign, _make_native_signature_checker('/'+'/'.join(_VERIFIER)),
-                                   bytes.fromhex(d['policy_pin'])))
+    def stage(client):
+        serve_mac_protected_staged_release_once(
+            release_key=bytes.fromhex(d['release_pin']), allowed_uid=d['client_uid'],
+            expected_verifier_sha256=d['verifier_sha256'], accepted_client=client,
+            sign_policy=checked_signer(sign, _make_native_signature_checker('/'+'/'.join(_VERIFIER)),
+                                       bytes.fromhex(d['policy_pin'])))
+
+    def issue(raw):
+        from mac_protected_issuer_entry import issue_from_installed_proof
+        fd=os.open('/',os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            pin=_read_protected_bytes(fd,_BASE+('release-signer.sha256',),0,
+                                    _assert_darwin_no_extended_acl,limit=65)
+        finally:
+            os.close(fd)
+        if not re.fullmatch(rb'[0-9a-f]{64}\n',pin):
+            raise PermissionError('C11_HOST_ISSUER_PIN_INVALID')
+        return issue_from_installed_proof(raw,configured_release_signer_digest=pin[:-1].decode('ascii'))
+
+    with _mac_activated_policy_listener() as listener:
+        serve_installed_listener_once(listener,expected_address=_MAC_SOCKET_PATH,
+            allowed_uid=d['client_uid'],peer_ids=_darwin_peer_ids,issue=issue,stage=stage)
+
+
+def serve_installed_listener_once(listener, *, expected_address, allowed_uid, peer_ids, issue, stage):
+    """Use the same launchd socket and owner identity; leave the old witness path intact."""
+    import socket
+    from mac_protected_issuer_entry import serve_issuance_request
+
+    if (listener.family != socket.AF_UNIX
+            or listener.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE) != socket.SOCK_STREAM
+            or os.path.realpath(listener.getsockname()) != os.path.realpath(expected_address)):
+        raise PermissionError('C11_HOST_POLICY_LISTENER_MISMATCH')
+    listener.settimeout(2)
+    client,_=listener.accept()
+    with client:
+        if peer_ids(client)[0] != allowed_uid:
+            raise PermissionError('C11_HOST_POLICY_PEER_DENIED')
+        client.settimeout(2)
+        lead=client.recv(1,socket.MSG_PEEK)
+        if lead==b'{':
+            stage(client)
+        elif lead==b'c':
+            serve_issuance_request(client,enrolled_uid=allowed_uid,peer_ids=peer_ids,issue=issue)
+        else:
+            raise ValueError('C11_HOST_POLICY_UNKNOWN_REQUEST')
 
 
 if __name__ == '__main__':

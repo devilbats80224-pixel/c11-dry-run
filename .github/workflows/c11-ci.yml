@@ -151,7 +151,7 @@ jobs:
           PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
         run: |
           log="$RUNNER_TEMP/c11-issuer-regression.log"
-          if ! python3 -B -m unittest -v release_regressions/test_mac_release_issuance.py >"$log" 2>&1; then
+          if ! python3 -B -m unittest -v release_regressions/test_mac_release_issuance.py release_regressions/test_mac_protected_issuer_entry.py >"$log" 2>&1; then
             {
               echo '### C11 automatic issuance regression failed'
               echo 'Step: verify version-only request, current enrolled policy and protected issuer boundary.'
