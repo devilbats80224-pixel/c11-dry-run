@@ -1,0 +1,204 @@
+"""Review a paper-only Docker handoff without minting a per-release Mac ticket.
+
+This module has no CLI and no Docker start, signing, or state-writing capability.
+Only the trusted host caller supplies the original scope, the approved paper
+authorization, and actual independent verification results.
+"""
+from copy import deepcopy
+
+from host_release_readiness import plan_paper_launch, require
+
+
+def verified_handoff(ci, backup, current, rollback, offline, *, read_scope, authorizes):
+    """Bind an inspected image to offline startup and same-account handoff."""
+    ci, backup, current, offline = map(deepcopy, (ci, backup, current, offline))
+    plan = plan_paper_launch(ci, backup, current, rollback)
+    require(ci.get('attestation') == 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED',
+            'C11_DOCKER_HANDOFF_PROVENANCE_REQUIRED')
+    require(all(doc.get('state') == 'EXACT_READONLY_RESTORE' for doc in (backup, current)),
+            'C11_DOCKER_HANDOFF_RESTORE_REQUIRED')
+    observed = deepcopy(read_scope())
+    require(type(observed) is dict and bool(observed) and type(offline) is dict
+            and offline.get('state') == 'NATIVE_OFFLINE_STARTUP_VERIFIED'
+            and offline.get('dry_run') is True and offline.get('image') == plan['image']
+            and offline.get('scope') == observed,
+            'C11_DOCKER_HANDOFF_OFFLINE_PAPER_BINDING')
+    request = dict(merged=plan['merged'], image=plan['image'], scope=observed,
+                   ledger=current['ledger_binding'], dry_run=True)
+    require(authorizes(deepcopy(request)) is True,
+            'C11_DOCKER_HANDOFF_OWNER_AUTHORITY_REQUIRED')
+    require(read_scope() == observed, 'C11_DOCKER_HANDOFF_SCOPE_CHANGED')
+    return dict(plan, state='PAPER_DOCKER_HANDOFF_PLAN_NOT_STARTED')
+
+
+def prepare_seal(ci, backup, current, rollback, offline, *, read_scope, authorizes,
+                 verified_runtime, verified_catalog, now_ms):
+    """Render bytes for a small read-only image layer after holder approval.
+
+    The Docker operator must recheck the same verified image and authenticated
+    authority before using any returned bytes. The artifact is not an OS
+    authorization or a substitute for isolated final-image verification.
+    """
+    import hashlib
+    import json
+    import re
+    import secrets
+
+    held_scope = deepcopy(read_scope())
+    plan = verified_handoff(ci,backup,current,rollback,offline,
+                            read_scope=read_scope,authorizes=authorizes)
+    require(type(held_scope) is dict and set(held_scope)=={'runtime_scope','history_quarantine'}
+            and type(held_scope['runtime_scope']) is dict and bool(held_scope['runtime_scope'])
+            and type(held_scope['history_quarantine']) is list
+            and all(type(s) is str and s for s in held_scope['history_quarantine'])
+            and len(set(held_scope['history_quarantine']))==len(held_scope['history_quarantine'])
+            and held_scope==offline['scope']==read_scope(),
+            'C11_DOCKER_HANDOFF_SCOPE_CHANGED')
+    require(all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v)
+                for v in (verified_runtime,verified_catalog))
+            and (verified_runtime,verified_catalog)==(offline.get('candidate_runtime'),offline.get('catalog_digest'))
+            and type(now_ms) is int and now_ms>0,
+            'C11_DOCKER_HANDOFF_BUILD_OR_CLOCK_MISMATCH')
+    def canonical(value):
+        return json.dumps(value,allow_nan=False,sort_keys=True,separators=(',',':')).encode('ascii')
+    scope_hash=hashlib.sha256(canonical(held_scope)).hexdigest()
+    proof=dict(schema='C11_DOCKER_PAPER_HANDOFF_V1',dry_run=True,
+               candidate_runtime=verified_runtime,catalog_digest=verified_catalog,
+               scope_digest=scope_hash,ledger_digest=current['ledger_binding'],
+               nonce=secrets.token_hex(32),expires_ms=now_ms+120_000)
+    record=canonical(dict(schema='C11_DOCKER_PAPER_ENVELOPE_V1',paper_record=proof,
+                          history_quarantine=held_scope['history_quarantine']))
+    require(len(record)<=8192 and len(canonical(proof))<=2048,'C11_DOCKER_HANDOFF_SEAL_TOO_BIG')
+    return plan,record,hashlib.sha256(record).hexdigest()
+
+
+def overlay_files(observed_config, verified_config, local_alias, stage_source, envelope, pin):
+    """Produce a two-file seal for an already inspected local OCI base."""
+    import hashlib
+    import json
+    import re
+    from pin_postmerge_parent import _load_stage_pins
+
+    reason='C11_DOCKER_HANDOFF_SEAL_NOT_VERIFIED'
+    require(type(verified_config) is str and re.fullmatch('sha256:[0-9a-f]{64}',verified_config)
+            and observed_config==verified_config and type(local_alias) is str
+            and re.fullmatch('c11-reviewed-overlay:'+verified_config[7:19]+'-[0-9a-f]{16}',local_alias)
+            and type(stage_source) is bytes and 0<len(stage_source)<=8192
+            and type(envelope) is bytes and 0<len(envelope)<=8192
+            and type(pin) is str and hashlib.sha256(envelope).hexdigest()==pin,reason)
+    pins=_load_stage_pins(stage_source.decode('ascii'))
+    data=json.loads(envelope)
+    require(type(data) is dict and data.get('schema')=='C11_DOCKER_PAPER_ENVELOPE_V1'
+            and type(data.get('paper_record')) is dict,reason)
+    proof=data['paper_record']
+    require(proof.get('dry_run') is True and 'AUTH_SHA' in pins and pins['AUTH_SHA'] is None
+            and not {'STANDING_ENTRY_REQUIRED','STANDING_TRUST_SHA','DOCKER_PAPER_HANDOFF_SHA'}&pins.keys()
+            and all(type(pins.get(k)) is str and re.fullmatch('[0-9a-f]{64}',pins[k])
+                    for k in ('RUNTIME_SHA','CATALOG_SHA'))
+            and (pins['RUNTIME_SHA'],pins['CATALOG_SHA'])==
+                (proof.get('candidate_runtime'),proof.get('catalog_digest')),reason)
+    pins['DOCKER_PAPER_HANDOFF_SHA']=pin
+    rendered=''.join(f'{k}={v!r}\n' for k,v in pins.items()).encode('ascii')
+    dockerfile=(f'FROM {local_alias}\n'
+                'COPY --chown=0:0 --chmod=0444 stage_pin.py /opt/c11_owned_modules/stage_pin.py\n'
+                'COPY --chown=0:0 --chmod=0444 docker_paper_handoff.json /opt/c11_owned_modules/docker_paper_handoff.json\n')
+    return {'Dockerfile':dockerfile.encode('ascii'),'stage_pin.py':rendered,
+            'docker_paper_handoff.json':envelope}
+
+
+def plan_created_paper_container(predecessor, *, verified_predecessor_image, final_image):
+    """Render numeric, paper-only create arguments; never start a container."""
+    from decimal import Decimal
+    import re
+    from check_effective_launch import launch, startup_environment
+    reason='C11_DOCKER_HANDOFF_PREDECESSOR_NOT_PINNED'
+    try:
+        old_image, _, _, mounts=launch(predecessor)
+        host=predecessor['HostConfig']
+        config=predecessor['Config']
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise ValueError(reason) from exc
+    require(old_image==verified_predecessor_image and type(final_image) is str
+            and re.fullmatch('sha256:[0-9a-f]{64}',final_image) and final_image!=old_image
+            and type(host) is dict and config.get('User')=='1000:2000'
+            and startup_environment(config.get('Env'))=='pinned',reason)
+    require([(d,t,rw) for d,t,_,rw in mounts]==[
+        ('/c11-paper','volume',True),('/oi20-docker-publication','volume',False)]
+        and all(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',name) for _,_,name,_ in mounts),
+        'C11_DOCKER_HANDOFF_PREDECESSOR_MOUNTS')
+    network=host.get('NetworkMode')
+    require(type(network) is str and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',network)
+            and network not in {'host','default','bridge'},'C11_DOCKER_HANDOFF_PREDECESSOR_NETWORK')
+    require(host.get('ReadonlyRootfs') is True and host.get('Privileged') is False
+            and not host.get('CapAdd') and host.get('CapDrop')==['ALL']
+            and host.get('SecurityOpt')==['no-new-privileges']
+            and not any(host.get(k) for k in ('Devices','DeviceRequests','DeviceCgroupRules',
+                                             'CpuQuota','CpuPeriod','CpusetCpus','OomKillDisable')),
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    dimensions=('Memory','MemorySwap','NanoCpus','PidsLimit')
+    require(all(type(host.get(k)) is int and host[k]>0 for k in dimensions)
+            and host['MemorySwap']>=host['Memory'] and host.get('CgroupnsMode')=='private',
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    tmpfs=host.get('Tmpfs')
+    require(type(tmpfs) is dict and set(tmpfs)=={'/tmp'} and type(tmpfs['/tmp']) is str
+            and re.fullmatch('[a-zA-Z0-9,=]+',tmpfs['/tmp'])
+            and {'rw','nosuid','nodev','noexec'}<=set(tmpfs['/tmp'].split(',')),
+            'C11_DOCKER_HANDOFF_PREDECESSOR_SANDBOX')
+    args=('docker','create','--pull=never','--read-only','--user=1000:2000',
+          '--cap-drop=ALL','--security-opt=no-new-privileges','--restart=no',
+          '--cgroupns=private','--network='+network,
+          f"--memory={host['Memory']}",f"--memory-swap={host['MemorySwap']}",
+          f"--cpus={Decimal(host['NanoCpus']) / Decimal(1000000000):f}",
+          f"--pids-limit={host['PidsLimit']}",'--tmpfs=/tmp:'+tmpfs['/tmp'])
+    for dest,_,name,writable in mounts:
+        args+=(f'--mount=type=volume,src={name},dst={dest}'+('' if writable else ',readonly'),)
+    return args+(final_image,)
+
+
+def verify_created_paper_container(inspect, *, final_image, original_volume, publication_volume,
+                                   existing_public_network, verified_predecessor_hostconfig):
+    """Inspect the exact stopped container before authorizing docker start."""
+    from check_effective_launch import launch, startup_environment
+    reason='C11_DOCKER_HANDOFF_EFFECTIVE_CONFIG_REFUSED'
+    require(type(inspect) is dict,reason)
+    config, host, state=(inspect.get(k) for k in ('Config','HostConfig','State'))
+    require(all(type(x) is dict for x in (config,host,state)),reason)
+    try:
+        profile=launch(inspect)
+    except (ValueError,TypeError,KeyError) as exc:
+        raise ValueError(reason) from exc
+    # Inherit measured limits from the verified previous runtime, not
+    # defaults or the test fixture. Exact equality is deliberate: a new
+    # release cannot quietly expand or shrink its established sandbox.
+    limit_keys=('Memory','MemorySwap','NanoCpus','PidsLimit',
+                'CpuQuota','CpuPeriod','CpusetCpus','CgroupnsMode','Tmpfs')
+    previous=verified_predecessor_hostconfig
+    require(type(previous) is dict and
+            all(type(previous.get(k)) is int and previous[k]>0
+                for k in ('Memory','NanoCpus','PidsLimit')) and
+            previous.get('CgroupnsMode')=='private' and
+            all(x.get('OomKillDisable') is None or x['OomKillDisable'] is False
+                for x in (previous,host)) and
+            all(type(previous.get(k)) is type(host.get(k)) and previous.get(k)==host.get(k)
+                for k in limit_keys) and
+            not any(host.get(k) for k in ('Devices','DeviceRequests','DeviceCgroupRules')),
+            'C11_DOCKER_HANDOFF_INHERITED_SANDBOX_MISMATCH')
+    tmpfs=host.get('Tmpfs')
+    require(type(tmpfs) is dict and set(tmpfs)=={'/tmp'} and type(tmpfs['/tmp']) is str
+            and {'rw','nosuid','nodev','noexec'}<=set(tmpfs['/tmp'].split(',')),
+            'C11_DOCKER_HANDOFF_INHERITED_SANDBOX_MISMATCH')
+    expected=sorted([
+        ('/c11-paper','volume',original_volume,True),
+        ('/oi20-docker-publication','volume',publication_volume,False),
+    ])
+    require(profile==(final_image,'python',('-B','/opt/c11_owned_modules/release_stage.py'),expected)
+            and state.get('Status')=='created' and state.get('Running') is False
+            and config.get('User')=='1000:2000' and config.get('Tty') is False
+            and startup_environment(config.get('Env'))=='pinned'
+            and host.get('Privileged') is False and host.get('ReadonlyRootfs') is True
+            and host.get('NetworkMode')==existing_public_network
+            and host.get('CapDrop')==['ALL'] and not host.get('CapAdd')
+            and host.get('SecurityOpt')==['no-new-privileges']
+            and host.get('RestartPolicy',{}).get('Name')=='no'
+            and host.get('PublishAllPorts') is False and not host.get('PortBindings'),reason)
+    return 'C11_DOCKER_PRESTART_CONFIG_VERIFIED_NOT_STARTED'

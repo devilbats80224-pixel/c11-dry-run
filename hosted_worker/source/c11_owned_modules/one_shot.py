@@ -100,3 +100,43 @@ class StandingOneShot(OneShot):
         if (d['candidate_runtime'], d['catalog_digest'], d['scope_digest'], d['ledger_digest']) != (
                 self.manifest, self.catalog, self._scope_digest, native_ledger_binding()):
             raise Hold('C11_STANDING_CANONICAL_BINDING_MISMATCH')
+
+
+class DockerPaperOneShot(OneShot):
+    """Consume a fixed, narrowly scoped handoff in the existing paper writer.
+
+    Only the checked image entry can select this type. The external authorized
+    Docker operator has already verified actual OCI identity and protected-main
+    provenance; this type independently binds the installed runtime, scope and
+    canonical ledger. It neither grants Docker access nor enables live orders.
+    """
+    _FIELDS={'schema','dry_run','candidate_runtime','catalog_digest',
+             'scope_digest','ledger_digest','nonce','expires_ms'}
+
+    def __init__(self,scope,record,manifest,catalog,wall_ms,scope_digest):
+        from binding import canonical,load
+        import re
+        doc=load(record,2048)
+        digests=self._FIELDS-{'schema','dry_run','expires_ms'}
+        if (record!=canonical(doc) or set(doc)!=self._FIELDS
+                or doc['schema']!='C11_DOCKER_PAPER_HANDOFF_V1' or doc['dry_run'] is not True
+                or type(doc['expires_ms']) is not int
+                or not all(type(doc[k]) is str and re.fullmatch('[a-f0-9]{64}',doc[k]) for k in digests)):
+            raise Hold('C11_DOCKER_PAPER_HANDOFF_RECORD_REFUSED')
+        self.scope=scope
+        self.manifest,self.catalog=manifest,catalog
+        self.clock,self.owner=wall_ms,get_ident()
+        self.doc,self.pin=record,sha256(record).hexdigest()
+        self._scope_digest=scope_digest
+
+    def _check_current(self):
+        d=json.loads(self.doc)
+        now=self.clock()
+        if (get_ident()!=self.owner or type(now) is not int or not 0<d['expires_ms']-now<=120_000
+                or (d['candidate_runtime'],d['catalog_digest'],d['scope_digest'])
+                    !=(self.manifest,self.catalog,self._scope_digest)):
+            raise Hold('C11_DOCKER_PAPER_HANDOFF_NOT_CURRENT')
+
+    def _check_binding(self):
+        if json.loads(self.doc)['ledger_digest']!=native_ledger_binding():
+            raise Hold('C11_DOCKER_PAPER_HANDOFF_LEDGER_MISMATCH')

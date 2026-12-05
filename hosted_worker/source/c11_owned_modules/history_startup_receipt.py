@@ -74,11 +74,11 @@ def unpublish(ctx,receipt):
     receipt.revoke();_AUTH.reset(ctx)
 
 def _native_proof_kind(one_shot):
-    from one_shot import OneShot,StandingOneShot
+    from one_shot import DockerPaperOneShot,OneShot,StandingOneShot
     proof_type=type(one_shot)
-    if proof_type not in (OneShot,StandingOneShot):
+    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot):
         raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
-    return proof_type is StandingOneShot
+    return proof_type in (StandingOneShot,DockerPaperOneShot)
 
 def trusted_site(state,one_shot):
     _native_proof_kind(one_shot)
