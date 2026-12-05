@@ -23,20 +23,26 @@ class MinuteHistoryJob:
     stop:int
     bootstrap:bool=False
     exact_fragment:bool=False
+    late_terminal:bool=False
     @property
     def n(self):return (self.stop-self.start)//M
     @property
     def weight(self):return 2 if self.n>=100 else 1
     def valid(self,now):
         if (type(self.bootstrap) is not bool or type(self.exact_fragment) is not bool
+                or type(self.late_terminal) is not bool
                 or (self.bootstrap and self.exact_fragment) or type(now) is not int
                 or any(type(x) is not int for x in (self.end,self.origin,self.start,self.stop,self.generation))
                 or not self.end<=now<self.end+Q
-                or self.end%Q or not 0<self.origin<=self.start<self.stop<=self.end-Q
+                or self.end%Q or not 0<self.origin<=self.start<self.stop<=self.end
                 or self.stop-self.start>PAGE
                 or self.generation<=0 or type(self.symbol) is not str or not self.symbol.endswith('USDT')
                 or type(self.ticket) is not str or not re.fullmatch('[0-9a-f]{32}',self.ticket)):
             return False
+        if self.late_terminal:
+            return (self.end+M<=now and self.exact_fragment and not self.bootstrap
+                    and self.end-Q<=self.start and self.start%M==self.stop%M==0)
+        if self.stop>self.end-Q:return False
         if self.bootstrap:
             bounds=bootstrap_bounds(self.origin,self.end)
             return bounds is not None and bounds[0]<=self.start<self.stop<=bounds[1] and self.start%M==self.stop%M==0

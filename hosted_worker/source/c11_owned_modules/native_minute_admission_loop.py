@@ -232,6 +232,21 @@ class MinuteAdmissionLoop:
                 yield replace(original,start=start,stop=stop,ticket=token_hex(16),
                               exact_fragment=bool(start%Q or stop%Q))
 
+    def late_terminal_jobs(self,f,segment,now,occupied):
+        # First-minute foreground stays unchanged. After that minute, this
+        # job owns only missing closed rows for a still-qualified symbol,
+        # never a strategy publication or an expired foreground grant.
+        if (segment is None or not f.boundary+M<=now<f.boundary+Q
+                or segment.open_ms>f.boundary-Q):
+            return
+        start=f.boundary-Q
+        have=tuple(r[0] for r in self.owner.store.db.execute(
+            'SELECT open_ms FROM candle WHERE symbol=? AND width=? AND open_ms>=? '
+            'AND open_ms<? AND received_ms<=?',(f.symbol,M,start,f.boundary,now)))
+        for left,right in sweep_missing_minute_ranges(start,f.boundary,have,occupied):
+            yield MinuteHistoryJob(f.symbol,f.generation,f.boundary,segment.open_ms,
+                                   token_hex(16),left,right,exact_fragment=True,late_terminal=True)
+
     def tick(self,facts,*,skip=lambda _:False,has_headroom=lambda:True,occupied_ranges=lambda _:()):
         if get_ident()!=self.thread:return
         self.reason={}
@@ -253,6 +268,15 @@ class MinuteAdmissionLoop:
             try:
                 cursor=o.store.segment(f.symbol)
                 now=o.run.wall()
+                if f.boundary+M<=now<f.boundary+Q:
+                    segment=o.store.contract_segment(f.symbol,f.origin,now)
+                    waiting=tuple((j.start,j.stop) for j,_,_ in self.granted.values() if j.symbol==f.symbol)
+                    busy=(*self.pending.inflight_ranges(f.symbol),*occupied_ranges(f.symbol),*waiting)
+                    late=self.late_terminal_jobs(f,segment,now,busy)
+                    pending_terminal=next(late,None)
+                    if pending_terminal is not None:
+                        from itertools import chain
+                        ready.append((f,chain((pending_terminal,),late)))
                 stored=o.store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(f.symbol,)).fetchone()
                 use_bootstrap=self.blank_bootstrap(f)
                 if (cursor is None and not stored) or use_bootstrap:
@@ -380,7 +404,7 @@ class MinuteAdmissionLoop:
             # the exact accepted payload pending so its next cycle can commit.
             self.granted.pop(key)
             try:
-                if not j.bootstrap:self.advance_verified_state(j,f)
+                if not j.bootstrap and not j.late_terminal:self.advance_verified_state(j,f)
             except (Refused,ValueError):
                 self.reason[j.symbol]='NATIVE_MINUTES_REFUSED'
 

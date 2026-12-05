@@ -1,0 +1,127 @@
+"""The exact closed quarter must be repaired for a first-seen late candidate."""
+from types import SimpleNamespace as N
+
+from admission_minute_job import MinuteHistoryJob
+from causal_bars import CausalBars, ClosedBar
+from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
+from native_cold_minute_page import M,Q
+from native_minute_admission_loop import MinuteAdmissionLoop
+
+E=Q*800
+clock=[E+81_026]
+symbol='LATEUSDT'
+proof=SegmentStart(symbol,E-300*Q,E-Q)
+fact=N(symbol=symbol,pair='LATE/USDT:USDT',origin=proof.open_ms,generation=14271,
+       boundary=E,expires_ns=10**16)
+store=CausalBars(':memory:')
+store.set_segment(proof)
+active=[True]
+owner=N(run=N(wall=lambda:clock[0],closed=False,queue=N(inflight={})),store=store,
+        tap=N(current=lambda f:f is fact and active[0]),check_store=lambda:None)
+lane=MinuteAdmissionLoop(owner,lambda _:None)
+lane.cycle_headroom=lambda: True
+out=[]
+lane.pending.offer=lambda j,f: (out.append((j,f)) is None)
+try:
+    gaps={1,2,6,11,12,13}
+    def minute(t):return ClosedBar(t,clock[0],100.,102.,99.,101.,10.,1030.)
+    start=E-Q
+    store.record(symbol,M,tuple(minute(start+i*M) for i in range(15) if i not in gaps))
+    lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
+    assert out,'C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED'
+    assert [(j.start,j.stop) for j,_ in out]==[(start+M,start+3*M),(start+11*M,start+14*M)]
+    for j,f in out:
+        assert type(j) is MinuteHistoryJob and j.child().get('terminal_wire') is not True
+        assert lane.authority(j,f)
+        active[0]=False
+        assert not lane.authority(j,f)
+        active[0]=True
+        jtimes=list(range(j.start,j.stop,M))
+        rows=[[t,'100','102','99','101','10',t+M-1,'1030',1,'0','0','0'] for t in jtimes]
+        lane.complete(j,f,(clock[0]-1,clock[0],rows))
+    lane.flush_granted()
+    assert len(list(store.db.execute('select open_ms from candle where width=?',(M,))))==14
+    assert not store.range(symbol,Q,start,E,clock[0])
+    out.clear()
+    lane.tick((fact,))
+    assert [(j.start,j.stop) for j,_ in out]==[(start+6*M,start+7*M)]
+    j,f=out[0]
+    t=start+6*M
+    lane.complete(j,f,(clock[0]-1,clock[0],[[t,'100','102','99','101','10',t+M-1,'1030',1,'0','0','0']]))
+    lane.flush_granted()
+    assert len(store.range(symbol,M,start,E,clock[0]))==15
+    assert len(store.range(symbol,Q,start,E,clock[0]))==1
+    assert not store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()
+    out.clear()
+    lane.tick((fact,))
+    assert not out
+
+    # The same real store must unlock the existing original publisher,
+    # without an artificial early request or a second strategy callback.
+    from decimal import Decimal
+    from compiled_candidate_factory import OriginalPlan
+    from rpd_checkpoint import RpdState
+    from warm_release_binding import WarmReleaseBinding
+    from pandas import DataFrame,to_datetime
+    row=N(symbol=symbol,pair=fact.pair,generation=fact.generation,rank=1,
+          ratio=Decimal('.20119646'),received_at=1,classification_seen_ns=1,
+          expires_ns=(E+146_046)*1_000_000)
+    bot=N(feed=N(latest_owner_observation=(row,)),observed_ranked=lambda r:r is row,
+          config={'dry_run':True},native_paper_exchange=lambda:True,
+          _owned_revisit_protection_completed=True,_owned_revisit_reconciled=True)
+    worker=N(freqtrade=bot)
+    wall=lambda:clock[0]
+    plan=OriginalPlan(worker,wall,lambda:wall()*1_000_000,lambda *_:None)
+    warm=WarmReleaseBinding(N(worker=worker,wall=wall,plan=plan,adapter=N(ready=N(store=store,latency_budget=100)),
+                             commit_and_decide=N(remaining=lambda:1000)))
+    plan.verified_readiness_at=warm.readiness_at
+    assert plan.confirmed_readable_scope(fact.pair,E) is None
+    assert not warm.prepare_late_close(owner,fact)
+    from math import sin
+    def quarter(t):
+        v=100.+4.*sin((t//Q)/9.)
+        return ClosedBar(t,t+Q,v,v+2.,v-1.,v+1.,150.,15450.)
+    store.record(symbol,Q,tuple(quarter(t) for t in range(E-260*Q,E-Q,Q)))
+    F=5*M
+    st=RpdState.start(proof)
+    for t in range(proof.open_ms,E-Q,F):
+        v=float(100+(t//F)%7)
+        st.advance(ClosedBar(t,max(proof.proven_at_ms,t+F),v,v+2,v-1,v+1,50.,5100.),
+                   max(proof.proven_at_ms,t+F))
+    with store.db:
+        store.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(symbol,st.pack()))
+    active[0]=False
+    assert not warm.prepare_late_close(owner,fact)
+    assert plan.confirmed_readable_scope(fact.pair,E) is None
+    active[0]=True
+    assert warm.prepare_late_close(owner,fact),'C11_COMPLETE_LATE_INPUT_NOT_PUBLISHED'
+    orig=plan.provisional_scope(fact.pair,E)
+    assert orig is not None
+    assert warm.arm_late(orig,fact.pair,E)
+    p=warm.late[2]
+    frame=DataFrame(((b.open_ms,b.op,b.high,b.low,b.close,b.volume) for b in p.quarters),
+                    columns=('date','open','high','low','close','volume'))
+    frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
+    from unittest.mock import patch
+    from standalone_policy import StandalonePolicy
+    from entry_verdict_receipt import ACTIVE
+    callbacks=[]
+    def strategy():
+        assert bot._c11_native_primary_handoff.resolve(fact.pair,row,E) is not None
+        # Execute the real installed policy read and record its native reason.
+        verdict=[None]
+        token=ACTIVE.set(verdict)
+        try:
+            with patch('standalone_policy.time.time_ns',lambda:wall()*1_000_000):
+                features=StandalonePolicy.primary_inputs(N(bars=store,slots=N(ready=True)),bot,fact.pair,row)
+        finally:
+            ACTIVE.reset(token)
+        callbacks.append((E,verdict[0]))
+        return features
+    assert warm.publish_late(fact.pair,E,lambda:frame,strategy)==('ORIGINAL_NATIVE_CALLBACK',None)
+    assert callbacks==[(E,'NO_PRIMARY_SIGNAL')] and not warm.arm_late(orig,fact.pair,E)
+    clock[0]=E+Q
+    assert not j.valid(clock[0])
+finally:
+    lane.close()
+print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')
