@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_focus:
+        description: "Only run the isolated C11 enrollment and issuance checks (not merge evidence)"
+        default: false
+        type: boolean
 permissions:
   contents: read
   statuses: read
@@ -11,7 +16,39 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  release-focused:
+    name: C11 focused enrollment and issuance checks
+    if: github.event_name == 'workflow_dispatch' && inputs.release_focus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test exact commit without Worker replay or deployment
+        env:
+          PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          log="$RUNNER_TEMP/c11-release-focused.log"
+          if ! {
+            python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py' &&
+            python3 -B -m unittest release_regressions/test_independent_release_review.py release_regressions/test_mac_admin_registration.py release_regressions/test_mac_policy_boot.py release_regressions/test_mac_first_enrollment_apply.py
+          } >"$log" 2>&1; then
+            {
+              echo '### C11 focused release validation failed'
+              echo 'Step: exact public enrollment and independent release authorization tests.'
+              echo 'Expected: approved exact bindings pass; changes, foreign scope and missing approval are refused.'
+              echo 'Actual and first confirmed failing case:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          echo 'This manual result does not count as PR merge evidence or authorize deployment.' >> "$GITHUB_STEP_SUMMARY"
   macos-native-signature:
+    if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
     runs-on: macos-15
     timeout-minutes: 8
@@ -82,6 +119,7 @@ jobs:
           path: ${{ runner.temp }}/c11-mac-policy-staging
           if-no-files-found: error
   portable-eager:
+    if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: Run unchanged portable checks alongside ARM64
     outputs:
       merge_sha: ${{ steps.portable_source.outputs.merge_sha }}
@@ -185,7 +223,7 @@ jobs:
   portable-checks:
     name: Portable checks (no full Worker replay)
     needs: [portable-eager, hosted-worker, macos-native-signature]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.release_focus) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
