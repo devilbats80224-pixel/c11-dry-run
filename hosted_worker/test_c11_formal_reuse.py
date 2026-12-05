@@ -44,9 +44,11 @@ class FormalReuse(unittest.TestCase):
         self.assertNotIn('needs:',early)
         self.assertIn('Run offline OI20 handoff and native Freqtrade together',early)
         required=wf.split('  portable-checks:\n',1)[1].split('  verified-snapshot:\n',1)[0]
-        self.assertIn('needs: [portable-eager, hosted-worker]',required)
+        self.assertIn('needs: [portable-eager, hosted-worker, macos-native-signature]',required)
         self.assertIn('test "$PORTABLE_RESULT" = success',required)
         self.assertIn('test "$PORTABLE_SHA" = "$GITHUB_SHA"',required)
+        self.assertIn('test "$MAC_RESULT" = success',required)
+        self.assertIn('test "$MAC_SHA" = "$GITHUB_SHA"',required)
         self.assertIn('Block runtime changes without native Worker evidence',required)
 
     def test_same_runner_boot_receipt_after_real_entry_pass(self):
