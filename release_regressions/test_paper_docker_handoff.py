@@ -118,3 +118,39 @@ class DockerPaperHandoffTests(unittest.TestCase):
         bad['Mounts'][0]['Name']='wrong-ledger'
         with self.assertRaises(ReadinessError):
             check(bad)
+        from paper_docker_handoff import stage_verified_paper_container
+        cid='9'*64
+        prev=deepcopy(app)
+        prev['Image']='sha256:'+'6'*64
+        restored={'state':'EXACT_READONLY_RESTORE','source_db_versions_stable':True,'ledger_binding':'a'*64,'orders_open':0,'unconfirmed':0}
+        actual=dict(app,Id=cid)
+        create=Mock(return_value=cid)
+        observe=Mock(return_value=actual)
+        read=Mock(return_value=restored)
+        writers=Mock(return_value=())
+        # Exercise a second distinct image through the identical path and ledger.
+        for new_image in (image,'sha256:'+'8'*64):
+            actual['Image']=new_image
+            self.assertEqual(stage_verified_paper_container(prev,
+                verified_predecessor_image=prev['Image'],final_image=new_image,
+                read_verified_configuration=lambda:deepcopy(prev),
+                verified_ledger=restored,read_verified_ledger=read,
+                list_writers=writers,create_container=create,inspect_container=observe)['container'],cid)
+            self.assertEqual(create.call_args.args[0][-1],new_image)
+            prev['Image']=new_image
+        create.reset_mock()
+        writers.return_value=('1'*64,)
+        with self.assertRaisesRegex(ReadinessError,'ACTIVE_WRITER'):
+            stage_verified_paper_container(prev,verified_predecessor_image=prev['Image'],
+                final_image=image,read_verified_configuration=lambda:deepcopy(prev),
+                verified_ledger=restored,read_verified_ledger=read,
+                list_writers=writers,create_container=create,inspect_container=observe)
+        create.assert_not_called()
+        writers.return_value=()
+        read.side_effect=[restored,dict(restored,unconfirmed=1)]
+        actual['Image']=image
+        with self.assertRaisesRegex(ReadinessError,'LEDGER_CHANGED'):
+            stage_verified_paper_container(prev,verified_predecessor_image=prev['Image'],
+                final_image=image,read_verified_configuration=lambda:deepcopy(prev),
+                verified_ledger=restored,read_verified_ledger=read,
+                list_writers=writers,create_container=create,inspect_container=observe)
