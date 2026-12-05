@@ -219,8 +219,12 @@ class UnifiedScheduler:
             return
         from bridge_protocol import Refused
         from no_sqlite_busy import optional_observation
+        self.warm.readable={k:v for k,v in self.warm.readable.items() if k[-1]==end}
+        owner=getattr(bot.strategy,'_c11_native_entry_owner',None)
         for fact in history.tap.facts():
             if self.commit_and_decide.remaining()<=self.adapter.ready.latency_budget:break
+            if (fact.pair,end) in getattr(owner,'spent',()):
+                continue
             try:
                 optional_observation(lambda:self.warm.prepare_late_close(history,fact),(history.store.db,))
             except (Refused,ValueError):

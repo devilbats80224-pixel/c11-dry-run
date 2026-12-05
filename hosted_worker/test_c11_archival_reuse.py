@@ -31,6 +31,18 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.startup_only_transition(f,b'old',b'New'))
             self.assertFalse(mod.startup_only_transition('different.py',b'old',b'new'))
 
+    def test_paper_late_reuse_is_not_a_path_allowlist(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        name=next(iter(mod.PAPER_LATE_ONLY))
+        H=lambda x:sha256(x).hexdigest()
+        with patch.dict(mod.PAPER_LATE_ONLY,{name:(H(b'old'),H(b'new'))},clear=True):
+            self.assertTrue(mod.late_only_transition(name,b'old',b'new'))
+            self.assertFalse(mod.late_only_transition(name,b'old',b'new-and-edit'))
+            self.assertFalse(mod.late_only_transition(name,b'old-and-edit',b'new'))
+            self.assertFalse(mod.late_only_transition('different.py',b'old',b'new'))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)
