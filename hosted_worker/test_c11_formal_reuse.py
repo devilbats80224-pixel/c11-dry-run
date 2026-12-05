@@ -14,16 +14,16 @@ class FormalReuse(unittest.TestCase):
     def test_requires_fresh_exact_check_and_a_clean_trusted_snapshot_branch(self):
         for changed in (self.old, '', self.exact + 'x'):
             with self.assertRaises(ValueError):
-                gate_mode(self.exact, changed, 'success', 'success', self.all_red)
+                gate_mode(self.exact, changed, 'success', 'success', self.all_red, self.exact)
         with self.assertRaises(ValueError):
-            gate_mode(self.exact, self.exact, 'failure', 'success', self.all_red)
+            gate_mode(self.exact, self.exact, 'failure', 'success', self.all_red, self.exact)
         with self.assertRaises(ValueError):
-            gate_mode(self.exact, self.exact, 'success', 'success', ('failure',))
+            gate_mode(self.exact, self.exact, 'success', 'success', ('failure',), self.exact)
         with self.assertRaises(ValueError):
             gate_mode(self.exact,self.exact,'success','success',self.all_red,'skipped')
-        self.assertEqual(gate_mode(self.exact,self.exact,'success','success',self.all_red),
+        self.assertEqual(gate_mode(self.exact,self.exact,'success','success',self.all_red,self.exact),
                          'verified-snapshot')
-        self.assertEqual(gate_mode(self.exact,'','success','success',('success',)),
+        self.assertEqual(gate_mode(self.exact,'','success','success',('success',),''),
                          'fresh')
 
     def test_a_portable_program_change_keeps_only_unaffected_worker_evidence(self):
@@ -36,6 +36,32 @@ class FormalReuse(unittest.TestCase):
                         [(b'A',doc),(b'D',code)], [(b'A',doc),(b'M',code),(b'M',b'unknown')]):
             with self.assertRaises(ValueError):
                 compare_replay_scope(changes)
+
+    def test_portable_work_starts_without_waiting_for_arm_and_cannot_be_skipped(self):
+        from pathlib import Path
+        wf=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
+        early=wf.split('  portable-eager:\n',1)[1].split('  portable-checks:\n',1)[0]
+        self.assertNotIn('needs:',early)
+        self.assertIn('Run offline OI20 handoff and native Freqtrade together',early)
+        required=wf.split('  portable-checks:\n',1)[1].split('  verified-snapshot:\n',1)[0]
+        self.assertIn('needs: [portable-eager, hosted-worker]',required)
+        self.assertIn('test "$PORTABLE_RESULT" = success',required)
+        self.assertIn('test "$PORTABLE_SHA" = "$GITHUB_SHA"',required)
+        self.assertIn('Block runtime changes without native Worker evidence',required)
+
+    def test_same_runner_boot_receipt_after_real_entry_pass(self):
+        from pathlib import Path
+        root=Path(__file__).resolve().parents[1]
+        wf=(root/'.github/workflows/c11-ci.yml').read_text()
+        build=wf.split('  build-image:\n',1)[1].split('  hosted-case:\n',1)[0]
+        self.assertIn('startup_sha: ${{ steps.local_startup.outputs.startup_sha }}',build)
+        self.assertLess(build.index('package-entry "$RUNNER_TEMP/c11-artifact"'),
+                        build.index('echo "startup_sha=$REUSE_SHA"'))
+        sh=(root/'hosted_worker/run-github-replay.sh').read_text()
+        self.assertLess(sh.index('replay_artifact_envelope.py'),
+                        sh.index('if ! docker image inspect "$image"'))
+        with self.assertRaises(ValueError):
+            gate_mode(self.exact,self.exact,'success','success',self.all_red,self.old)
 
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]

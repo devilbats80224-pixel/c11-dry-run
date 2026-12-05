@@ -11,10 +11,10 @@ concurrency:
   group: c11-pr-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  portable-checks:
-    name: Portable checks (no full Worker replay)
-    needs: hosted-worker
-    if: ${{ !cancelled() }}
+  portable-eager:
+    name: Run unchanged portable checks alongside ARM64
+    outputs:
+      merge_sha: ${{ steps.portable_source.outputs.merge_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -105,6 +105,37 @@ jobs:
               -e PYTHONPATH=/opt/c11-adapter:/freqtrade \
               "$FT_IMAGE" -B "/freqtrade/c11_fallback_ci/$test"
           done
+      - name: Seal exact portable checkout after tests
+        id: portable_source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "merge_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+  portable-checks:
+    name: Portable checks (no full Worker replay)
+    needs: [portable-eager, hosted-worker]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Require the exact fresh portable result
+        env:
+          PORTABLE_RESULT: ${{ needs.portable-eager.result }}
+          PORTABLE_SHA: ${{ needs.portable-eager.outputs.merge_sha }}
+        run: |
+          if ! (test "$PORTABLE_RESULT" = success && test "$PORTABLE_SHA" = "$GITHUB_SHA"); then
+            {
+              echo '### C11 portable evidence missing'
+              echo 'Step: verify portable checks ran on this exact checkout.'
+              printf 'Expected: success for %s; actual: %s for %s.\n' "$GITHUB_SHA" "$PORTABLE_RESULT" "$PORTABLE_SHA"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Recheck the merge identity before scope enforcement
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Block runtime changes without native Worker evidence
         if: github.event_name == 'pull_request'
         env:
@@ -140,6 +171,7 @@ jobs:
     if: github.event_name == 'pull_request'
     outputs:
       merge_sha: ${{ steps.exact_commit.outputs.merge_sha }}
+      startup_sha: ${{ steps.local_startup.outputs.startup_sha }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -165,6 +197,15 @@ jobs:
             mode=build-only
           fi
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$mode" "$RUNNER_TEMP/c11-artifact"
+      - name: Verify current sealed startup before replay reuse
+        if: needs.verified-snapshot.outputs.reused != ''
+        id: local_startup
+        env:
+          REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
+        run: |
+          test "$REUSE_SHA" = "$(git rev-parse HEAD)"
+          sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-same-runner-startup" package-entry "$RUNNER_TEMP/c11-artifact"
+          echo "startup_sha=$REUSE_SHA" >> "$GITHUB_OUTPUT"
       - name: Bind proof to the same built merge
         id: exact_commit
         run: |
@@ -206,25 +247,9 @@ jobs:
         env:
           C11_CI_DURABLE_FILL_RESTART: 'yes'
         run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
-  snapshot-current-image:
-    name: Verify current sealed startup before replay reuse
-    needs: [build-image, verified-snapshot]
-    if: needs.verified-snapshot.outputs.reused != ''
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: c11-arm64-replay-image
-          path: ${{ runner.temp }}/c11-artifact
-      - name: Verify the actual proposed runtime image and entry
-        run: sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" package-entry "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, hosted-case, verified-snapshot, snapshot-current-image]
+    needs: [build-image, hosted-case, verified-snapshot]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -240,7 +265,7 @@ jobs:
           PLAN_RESULT: ${{ needs.verified-snapshot.result }}
           BUILD_RESULT: ${{ needs.build-image.result }}
           REUSE_SHA: ${{ needs.verified-snapshot.outputs.reused }}
-          SMOKE_RESULT: ${{ needs.snapshot-current-image.result }}
+          SMOKE_SHA: ${{ needs.build-image.outputs.startup_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
         run: |
           if ! python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"; then

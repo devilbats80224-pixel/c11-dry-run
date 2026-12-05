@@ -50,11 +50,11 @@ def check_old_cases(jobs, cases):
              and found[0].get('conclusion')=='success','FORMAL_FRESH_BASELINE_CASES_MISSING')
 
 
-def gate_mode(exact, reused, plan_result, built_result, outcomes, smoke='success'):
+def gate_mode(exact, reused, plan_result, built_result, outcomes, smoke):
     need(SHA.fullmatch(exact) is not None and plan_result=='success' and built_result=='success',
          'FORMAL_FRESH_SOURCE_UNVERIFIED')
     if reused:
-        need(reused==exact and outcomes==('skipped',) and smoke=='success',
+        need(reused==exact and outcomes==('skipped',) and smoke==exact,
              'FORMAL_SNAPSHOT_BINDING_MISMATCH')
         return 'verified-snapshot'
     need(outcomes==('success',),'FORMAL_FRESH_CASES_FAILED')
@@ -113,7 +113,7 @@ def main():
         need(exact==os.environ['BUILT_SHA'],'FORMAL_CURRENT_BUILD_SOURCE_CHANGED')
         mode=gate_mode(exact,os.environ['REUSE_SHA'],os.environ['PLAN_RESULT'],
                        os.environ['BUILD_RESULT'],(os.environ['CASE_RESULT'],),
-                       os.environ['SMOKE_RESULT'])
+                       os.environ['SMOKE_SHA'])
         print('C11_FORMAL_GATE '+mode+' '+exact)
     else:
         raise SystemExit(64)

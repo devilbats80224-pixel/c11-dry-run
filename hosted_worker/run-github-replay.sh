@@ -109,8 +109,12 @@ if [ "$2" = build ] || [ "$2" = build-only ]; then
         printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
         sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
 else
-    docker load -i "$artifact/image.tar.gz"
+    # The envelope was authenticated before any local image is accepted.
     image=$(cat "$artifact/image.iid")
+    printf '%s\n' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$'
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        docker load -i "$artifact/image.tar.gz"
+    fi
 fi
 printf '%s\n' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$'
 test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$image arm64"
