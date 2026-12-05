@@ -252,6 +252,7 @@ class WarmReleaseBinding:
             raise
         gate=NativePrimaryHandoff(wall=sc.wall,original_scope=projector.still_native,
                     frame_sha=lambda p,e:frame_sha(frame(),e)[0],verified_ready_at=projector.readiness_for,
+                    renewal_scope=s,
                     scoped_warm=getattr(p,'selection',None),scoped_candidate=candidate,
                     scoped_warm_feature=getattr(p,'selected_feature',None))
         bot._c11_native_primary_handoff=gate
@@ -259,13 +260,20 @@ class WarmReleaseBinding:
             with gate.committed(event):
                 if gate.resolve(pair,candidate,end) is None or not ok():
                     return 'HOLD_ORIGINAL_ANALYZER_CHANGED',None
-                # This active gate already prohibits reentrant publication.
-                # Mark the callback spent even on throw, but not while the
-                # original strategy is still rechecking that same gate.
+                # The gate blocks reentrant publication. Spend even on an
+                # exception, except for the exact neutral refusal witnessed
+                # by NativeEntryOwner; that path may only rebind this quarter.
+                dedupe=(pair,end)
                 try:
-                    return 'ORIGINAL_NATIVE_CALLBACK',callback()
-                finally:
-                    self.claimed.add((pair,end))
+                    output=callback()
+                except BaseException:
+                    self.claimed.add(dedupe)
+                    raise
+                if getattr(callback,'renewal_event',None) is event:
+                    self.renewal_only.add(dedupe)
+                else:
+                    self.claimed.add(dedupe)
+                return 'ORIGINAL_NATIVE_CALLBACK',output
         finally:
             del bot._c11_native_primary_handoff
             self.late=None

@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0):
+def case(kind,advance_fives=0,rotate_during_read=False):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -165,22 +165,67 @@ def case(kind,advance_fives=0):
         frame['date']=to_datetime(frame['date'],unit='ms',utc=True)
         from unittest.mock import patch
         from standalone_policy import StandalonePolicy
-        from entry_verdict_receipt import ACTIVE
-        callbacks=[]
-        def strategy():
-            assert bot._c11_native_primary_handoff.resolve(fact.pair,row,E) is not None
-            # Execute the real installed policy read and record its native reason.
-            verdict=[None]
-            token=ACTIVE.set(verdict)
-            try:
-                with patch('standalone_policy.time.time_ns',lambda:wall()*1_000_000):
-                    features=StandalonePolicy.primary_inputs(N(bars=store,slots=N(ready=True)),bot,fact.pair,row)
-            finally:
-                ACTIVE.reset(token)
-            callbacks.append((E,verdict[0]))
-            return features
-        assert warm.publish_late(fact.pair,E,lambda:frame,strategy)==('ORIGINAL_NATIVE_CALLBACK',None)
-        assert callbacks==[(E,'NO_PRIMARY_SIGNAL')] and not warm.arm_late(orig,fact.pair,E)
+        from entry_verdict_receipt import DIAGNOSTIC_SINK
+        from native_entry_owner import NativeEntryOwner
+        import json
+
+        reads=[]
+        candidate=[row]
+        def original(dataframe,metadata):
+            gate=bot._c11_native_primary_handoff
+            assert gate.resolve(fact.pair,candidate[0],E) is not None
+            # The current verified source can rotate after native commit but
+            # before the real policy reads the candidate for that same quarter.
+            if rotate_during_read and not reads:
+                fresh=N(**{**vars(row),'generation':row.generation+1})
+                bot.feed.latest_owner_observation=(fresh,)
+                bot.observed_ranked=lambda r:r is fresh
+                candidate[0]=fresh
+            with patch('standalone_policy.time.time_ns',lambda:wall()*1_000_000):
+                result=StandalonePolicy.primary_inputs(
+                    N(bars=store,slots=N(ready=True)),bot,metadata['pair'],candidate[0])
+            assert result is None, 'C11_FIXTURE_MUST_NOT_GENERATE_A_TRADE'
+            reads.append(candidate[0].generation)
+            return dataframe.assign(enter_long=0,enter_short=0)
+
+        bot.timeframe='15m'
+        bot.config['candle_type_def']='futures'
+        bot.dp=N(ohlcv=lambda *args,**kwargs:frame)
+        bot.primary_inputs=lambda _pair:None
+        owner=NativeEntryOwner(
+            trusted_owner_input=warm.publish_late,record=lambda *_:None,
+            provisional=lambda p,e:orig if (p,e)==(fact.pair,E) else None,
+            revisit_ready=warm.arm_late,
+            renewal_ready=lambda p,s,e,g:warm.arm_late(p,s,e,minimum_generation=g))
+        verdicts=[]
+        tok=DIAGNOSTIC_SINK.set(lambda line:verdicts.append(json.loads(line)['reason']))
+        def native():
+            return owner.advise(bot,original,frame,{'pair':fact.pair})
+        try:
+            native()
+            if rotate_during_read:
+                assert verdicts==['NATIVE_HANDOFF_GENERATION_CHANGED'],(
+                    'C11_LATE_READ_LOST_GENERATION_REASON',verdicts)
+                fresh=candidate[0]
+                assert owner.renewal_pending[(fact.pair,E)]==fresh.generation,(
+                    'C11_LATE_READ_LOST_RENEWAL_EVIDENCE')
+                # No ordinary bypass and no retry while the candidate is absent.
+                assert not warm.arm_late(orig,fact.pair,E)
+                bot.feed.latest_owner_observation=()
+                assert not owner.one_public_revisit(bot,fact.pair)
+                bot.feed.latest_owner_observation=(fresh,)
+                assert owner.one_public_revisit(bot,fact.pair),(
+                    'C11_LATE_PUBLISH_LOST_APPROVED_ONE_SHOT_RENEWAL')
+                native()
+                assert verdicts==['NATIVE_HANDOFF_GENERATION_CHANGED','NO_PRIMARY_SIGNAL']
+                assert reads==[fresh.generation,fresh.generation]
+                assert not owner.one_public_revisit(bot,fact.pair)
+            else:
+                assert verdicts==['NO_PRIMARY_SIGNAL']
+                assert reads==[row.generation]
+                assert not warm.arm_late(orig,fact.pair,E)
+        finally:
+            DIAGNOSTIC_SINK.reset(tok)
         clock[0]=E+Q
         assert not j.valid(clock[0])
     finally:
@@ -190,4 +235,5 @@ for kind in ("quote-ulp","independent-5m"):
     case(kind)
 for n in (1,2):
     case("quote-ulp",n)
+case('quote-ulp',rotate_during_read=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')
