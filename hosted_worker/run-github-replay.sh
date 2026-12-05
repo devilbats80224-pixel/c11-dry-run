@@ -1222,10 +1222,23 @@ runpy.run_path(sys.argv[0],run_name="__main__")' >"$log" 2>&1; then
 }
 case "$2" in package-entry)
     package_entry
-    oct_night_historical
-    oct_night_native_settlement
-    # Independently load the same artifact and fresh fixture volume.
-    sh "$0" "$1-clean-handoff" warm-clean-restart "$3"
+    # Both suites consume the same read-only image but use separate test
+    # databases and output directories. Require both regardless of order.
+    (oct_night_historical; oct_night_native_settlement) >"$out/october-suite.log" 2>&1 &
+    oct_pid=$!
+    sh "$0" "$1-clean-handoff" warm-clean-restart "$3" >"$out/clean-handoff-suite.log" 2>&1 &
+    handoff_pid=$!
+    oct_rc=0
+    handoff_rc=0
+    wait "$oct_pid" || oct_rc=$?
+    wait "$handoff_pid" || handoff_rc=$?
+    cat "$out/october-suite.log" "$out/clean-handoff-suite.log"
+    if [ "$oct_rc" -ne 0 ] || [ "$handoff_rc" -ne 0 ]; then
+        printf '### Parallel packaged proof\n- Step: exact candidate package replay.\n- Cases: archived October and isolated warm ledger handoff.\n- Expected: both processes return 0.\n- Actual / first confirmed cause: October exit=%s and handoff exit=%s. Refer to the case-specific failure above.\n' \
+          "$oct_rc" "$handoff_rc" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    echo C11_PACKAGE_PARALLEL_OCTOBER_AND_LEDGER_HANDOFF_PASS
     ;;
     warm-missing-analysis)
         warm "$@"
