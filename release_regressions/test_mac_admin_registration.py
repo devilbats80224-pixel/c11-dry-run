@@ -73,6 +73,25 @@ class MacAdminRegistrationTests(unittest.TestCase):
             prepare_enrollment_packet(**dict(args,review_scope=dict(owner,state='revoked')),
                                       verify_approval=lambda _:True)
 
+    def test_owner_review_exposes_digests_not_a_policy_or_authorization(self):
+        from mac_admin_registration import PAYLOAD, preview_enrollment_review
+        from test_mac_policy_boot import P256_PUBLIC_FIXTURE
+        params=dict(package_files={PROGRAM:b'program', PLIST:b'plist', PAYLOAD:b'payload'},
+                    review_scope=dict(schema='PAPER_LAUNCH_POLICY_V1',state='active',
+                                      policy_revision=7,scope_digest='a'*64,ledger_digest='b'*64),
+                    client_uid=501,policy_pin=P256_PUBLIC_FIXTURE,release_pin='a'*64,
+                    signer=b'signer',verifier=b'verifier')
+        shown=preview_enrollment_review(**params)
+        actual=[]
+        prepare_enrollment_packet(**params, verify_approval=lambda r: not actual.append(r))
+        self.assertEqual(shown['request'],actual[0])
+        self.assertFalse(shown['authorizes_dry_run'])
+        self.assertFalse(shown['authorizes_enrollment'])
+        self.assertNotIn(P256_PUBLIC_FIXTURE,str(shown))
+        self.assertFalse(any(name.endswith('.json') for name in shown))
+        with self.assertRaises(PermissionError):
+            preview_enrollment_review(**dict(params,review_scope={'state':'active'}))
+
     def test_idle_install_review_does_not_need_a_key_or_release(self):
         from hashlib import sha256
         from launcher_policy_relay import frame

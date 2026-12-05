@@ -86,6 +86,23 @@ def prepare_enrollment_packet(*, package_files, review_scope, client_uid,
             'standing_public_trust.json':worker_trust}
 
 
+def preview_enrollment_review(**inputs):
+    """Render the exact independent approval request, without issuing any approval."""
+    requests = []
+    def collect_only(request):
+        requests.append(dict(request))
+        return False
+    try:
+        prepare_enrollment_packet(**inputs,verify_approval=collect_only)
+    except PermissionError as exc:
+        if str(exc)!=_DENIED or len(requests)!=1:
+            raise
+    else:
+        raise PermissionError(_DENIED)
+    return dict(state='C11_ENROLLMENT_AWAITING_OWNER_REVIEW',
+                authorizes_enrollment=False,authorizes_dry_run=False,request=requests[0])
+
+
 def _matches_fixed_job(spec):
     exact = expected_mac_policy_service_spec()
     exact.pop('BundleProgram')
