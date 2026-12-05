@@ -1,6 +1,6 @@
 """Only the approved installed parent can start this role in a reviewed release."""
 import os,signal,socket,struct,sys,time
-sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports','/opt/c11_background_review','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
+sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports','/opt/c11_background_review','/opt/c11','/opt/c11/transport','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
 from child_fs_profile import lock_system_reads
 from owner_child_protocol import frame,strict_line,PeerHold,CAP
 from public_history_ccxt import ClosedPage,installed_unsigned,checked_public_one

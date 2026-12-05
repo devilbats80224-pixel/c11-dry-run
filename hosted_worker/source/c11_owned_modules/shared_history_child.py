@@ -1,7 +1,7 @@
 """One guarded public-only async CCXT child. No account or database access."""
 import asyncio,os,re,socket,ssl,struct,sys,time
 sys.path[:0]=['/opt/c11_owned_modules','/opt/c11_worker','/opt/c11_worker/ports',
-              '/opt/c11_background_review','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
+              '/opt/c11_background_review','/opt/c11','/opt/c11/transport','/freqtrade','/home/ftuser/.local/lib/python3.14/site-packages']
 import aiohttp
 from requests.adapters import DEFAULT_CA_BUNDLE_PATH
 from exact_symbol import quote_contract_shape

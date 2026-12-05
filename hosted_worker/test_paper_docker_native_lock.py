@@ -47,6 +47,18 @@ class DockerPaperNativeLockTest(TestCase):
         self.assertEqual(ledger.read_bytes(),b'isolated paper ledger identity only')
         self.assertEqual(len(list(root.glob('*.consumed'))),2)
 
+    def test_isolated_history_child_imports_pinned_dependencies_before_its_refusal(self):
+        import subprocess
+        import sys
+        for role in ('guarded_owner_child','shared_history_child'):
+            script="import runpy,sys; runpy.run_path(sys.argv[1]); from history_startup_receipt import require_docker_paper_child_parent; require_docker_paper_child_parent((2,1000,2000))"
+            p=subprocess.run([sys.executable,'-I','-B','-c',script,
+                              '/opt/c11_owned_modules/'+role+'.py'],
+                             capture_output=True,check=False,timeout=10)
+            self.assertNotEqual(p.returncode,0)
+            self.assertNotIn(b'ModuleNotFoundError',p.stderr)
+            self.assertIn(b'C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE',p.stderr)
+
     def test_z_consumed_docker_proof_reaches_the_prepared_history_constructor(self):
         from hashlib import sha256
         from types import SimpleNamespace
