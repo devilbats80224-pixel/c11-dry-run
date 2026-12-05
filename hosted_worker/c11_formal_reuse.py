@@ -8,6 +8,7 @@ import sys
 from c11_doc_fast_proof import BUILD, DOC, REPO, SHA, gh, need, review_remote_base, run
 
 SAVED_JOBS = (BUILD,)
+SPLIT_PACKAGED = 'C11 packaged Worker proof'
 
 
 # This single standalone fixture is run by fresh portable CI against its
@@ -15,13 +16,25 @@ SAVED_JOBS = (BUILD,)
 PORTABLE_ONLY = b'release_regressions/public_freqtrade_replay.py'
 
 
+# Pure Mac control-plane files, not mounted by any market/Worker fixture.
+# Shared relays, Docker checkers, strategy, data, workflow, and build inputs
+# deliberately do not qualify. Existing production pin and case proofs still
+# have to be found on protected main, and current Mac/Worker entry tests rerun.
+MAC_ONLY = frozenset((
+    b'release_regressions/mac_protected_issuer_entry.py',
+    b'release_regressions/mac_release_issuance.py',
+    b'release_regressions/test_mac_protected_issuer_entry.py',
+    b'release_regressions/test_mac_release_issuance.py',
+))
+
+
 def compare_replay_scope(changes):
     notes = [p for flag,p in changes if flag==b'A' and DOC.fullmatch(p)]
-    need(len(notes)==1 and len(changes) in (1,2),'FORMAL_SCOPE_NOT_CLOSED')
-    for flag,path in changes:
-        need((flag,path) in ((b'A',notes[0]),(b'M',PORTABLE_ONLY)),
-             'FORMAL_SCOPE_NOT_CLOSED')
-    need(len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
+    need(len(notes)==1 and len(set(changes))==len(changes),'FORMAL_SCOPE_NOT_CLOSED')
+    other=[(flag,path) for flag,path in changes if path!=notes[0]]
+    normal=other in ([],[(b'M',PORTABLE_ONLY)])
+    mac_only=bool(other) and all(flag==b'M' and path in MAC_ONLY for flag,path in other)
+    need(normal or mac_only,'FORMAL_SCOPE_NOT_CLOSED')
     return notes[0]
 
 
@@ -61,6 +74,20 @@ def gate_mode(exact, reused, plan_result, built_result, outcomes, smoke):
     return 'fresh'
 
 
+class SnapshotRequired(ValueError):
+    """This unchanged scope may not silently fall back to an expensive run."""
+
+
+def approved_snapshot_or_stop(prove):
+    try:
+        return prove()
+    except (ValueError,OSError,subprocess.SubprocessError,KeyError,TypeError,IndexError) as error:
+        reason=str(error).splitlines()[0] if str(error) else ''
+        if not re.fullmatch(r'C11_DOC_FAST_[A-Z0-9_]+',reason):
+            reason=type(error).__name__
+        raise SnapshotRequired(reason) from None
+
+
 def plan(exact):
     need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_EVENT_NAME')=='pull_request'
          and os.environ.get('GITHUB_BASE_REF')=='main','FORMAL_NOT_PROTECTED_MAIN_PR')
@@ -69,6 +96,12 @@ def plan(exact):
     need(len(parents)==3 and parents[0]==exact,'FORMAL_NOT_SYNTHETIC_MERGE')
     base=parents[1]
     scope=git_scope(base,exact)
+    # A byte-identical runtime gets either genuine archived proof or an
+    # actionable hold. Never silently kick off its old long tests.
+    return approved_snapshot_or_stop(lambda: prove_snapshot(base,exact,scope))
+
+
+def prove_snapshot(base,exact,scope):
     receipt=review_remote_base(base)
     wf=run('git','show',base+':.github/workflows/c11-ci.yml').decode()
     rows=re.findall(r'(?m)^ +case: \[([^\n]+)\]$',wf)
@@ -78,9 +111,12 @@ def plan(exact):
     page=gh(path)
     need(len(page['jobs'])==page['total_count']<=100,'FORMAL_CASE_LIST_INCOMPLETE')
     check_old_cases(page['jobs'],cases)
-    builder=next(j for j in page['jobs'] if j['name']==BUILD)
+    packaged_name=SPLIT_PACKAGED if '\n  packaged-proof:\n' in wf else BUILD
+    packaged=[j for j in page['jobs'] if j.get('name')==packaged_name]
+    need(len(packaged)==1 and packaged[0].get('status')=='completed'
+         and packaged[0].get('conclusion')=='success','FORMAL_FRESH_PACKAGED_SUITE_MISSING')
     raw=run('gh','api','--allow-escape-sequences',
-            f'repos/{REPO}/actions/jobs/{builder["id"]}/logs').decode()
+            f'repos/{REPO}/actions/jobs/{packaged[0]["id"]}/logs').decode()
     # The protected base uses the combined builder; its original full suite
     # must have actually reached its last native case. Snapshot-only builds do
     # not seed evidence for the next PR.
@@ -99,6 +135,17 @@ def main():
     if sys.argv[1]=='plan':
         try:
             proof=plan(exact)
+        except SnapshotRequired as error:
+            message=('### Required strategy snapshot is unavailable\n'
+                'Step: independently verify the protected, complete original Worker results.\n'
+                'Expected: one unchanged scope and an authentic passing baseline.\n'
+                f'Actual / first confirmed cause: {error}. No repeated strategy tests started.\n')
+            print(message,end='')
+            summary=os.environ.get('GITHUB_STEP_SUMMARY')
+            if summary:
+                with open(summary,'a',encoding='utf-8') as stream:
+                    stream.write(message)
+            raise SystemExit(1) from None
         except (ValueError,OSError,subprocess.SubprocessError,KeyError,TypeError,IndexError) as error:
             cause=str(error)
             if not cause.startswith('C11_DOC_FAST_'):

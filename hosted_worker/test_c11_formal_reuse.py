@@ -37,6 +37,22 @@ class FormalReuse(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare_replay_scope(changes)
 
+    def test_only_independent_host_issuer_files_can_reuse_strategy_results(self):
+        note=(b'A',b'docs/version-records/issuer-patch.md')
+        host=(b'M',b'release_regressions/mac_protected_issuer_entry.py')
+        test=(b'M',b'release_regressions/test_mac_protected_issuer_entry.py')
+        self.assertEqual(compare_replay_scope([note,host,test]),note[1])
+        for path in (b'hosted_worker/source/c11_worker/native_worker.py',
+                     b'hosted_worker/run-github-replay.sh',
+                     b'hosted_worker/fixtures/night-oct-causal.json',
+                     b'release_regressions/launcher_policy_relay.py',
+                     b'release_regressions/test_docker_policy_attach.py',
+                     b'.github/workflows/c11-ci.yml'):
+            with self.subTest(path=path),self.assertRaisesRegex(ValueError,'SCOPE_NOT_CLOSED'):
+                compare_replay_scope([note,host,(b'M',path)])
+        with self.assertRaises(ValueError):
+            compare_replay_scope([note,(b'D',host[1])])
+
     def test_portable_work_starts_without_waiting_for_arm_and_cannot_be_skipped(self):
         from pathlib import Path
         wf=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
@@ -57,13 +73,49 @@ class FormalReuse(unittest.TestCase):
         wf=(root/'.github/workflows/c11-ci.yml').read_text()
         build=wf.split('  build-image:\n',1)[1].split('  hosted-case:\n',1)[0]
         self.assertIn('startup_sha: ${{ steps.local_startup.outputs.startup_sha }}',build)
-        self.assertLess(build.index('package-entry "$RUNNER_TEMP/c11-artifact"'),
+        self.assertLess(build.index('standing-handoff "$RUNNER_TEMP/c11-artifact"'),
                         build.index('echo "startup_sha=$REUSE_SHA"'))
         sh=(root/'hosted_worker/run-github-replay.sh').read_text()
         self.assertLess(sh.index('replay_artifact_envelope.py'),
                         sh.index('if ! docker image inspect "$image"'))
         with self.assertRaises(ValueError):
             gate_mode(self.exact,self.exact,'success','success',self.all_red,self.old)
+
+    def test_split_suite_reuses_one_exact_archive_but_is_still_required(self):
+        from pathlib import Path
+        root=Path(__file__).resolve().parents[1]
+        wf=(root/'.github/workflows/c11-ci.yml').read_text()
+        builder=wf.split('  build-image:\n',1)[1].split('  archival-market-proof:\n',1)[0]
+        package=wf.split('  packaged-proof:\n',1)[1].split('  hosted-case:\n',1)[0]
+        matrix=wf.split('  hosted-case:\n',1)[1].split('  hosted-worker:\n',1)[0]
+        required=wf.split('  hosted-worker:\n',1)[1]
+        self.assertIn(' build-only "$RUNNER_TEMP/c11-artifact"',builder)
+        self.assertIn(' build-proof "$RUNNER_TEMP/c11-artifact"',package)
+        self.assertNotIn('packaged-proof',matrix)
+        self.assertIn('packaged-proof, hosted-case',required)
+        self.assertIn('test "$PACKAGED_RESULT" = success',required)
+        self.assertIn('test "$PACKAGED_RESULT" = skipped',required)
+        self.assertIn('test "$GITHUB_SHA" = "$(cat "$RUNNER_TEMP/c11-artifact/source.sha")"',package)
+
+    def test_missing_snapshot_fails_without_slow_fallback_or_private_logs(self):
+        from c11_formal_reuse import SnapshotRequired, approved_snapshot_or_stop
+        from subprocess import CalledProcessError
+        from unittest.mock import Mock, patch
+        from c11_formal_reuse import main
+        self.assertEqual(approved_snapshot_or_stop(lambda:42),42)
+        for exc, outcome in (
+                (ValueError('C11_DOC_FAST_FORMAL_FRESH_PACKAGED_SUITE_MISSING'),'FRESH_PACKAGED_SUITE_MISSING'),
+                (CalledProcessError(3,'not-for-case-report'),'CalledProcessError')):
+            proof=Mock(side_effect=exc)
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(SnapshotRequired,outcome):
+                approved_snapshot_or_stop(proof)
+            proof.assert_called_once()
+        with patch('sys.argv',['plan.py','plan',self.exact]), patch(
+                'c11_formal_reuse.plan',side_effect=SnapshotRequired('missing')), patch('builtins.print') as log:
+            with self.assertRaises(SystemExit) as failure:
+                main()
+            self.assertEqual(failure.exception.code,1)
+            self.assertIn('No repeated strategy tests started',log.call_args.args[0])
 
     def test_missing_or_reused_old_checks_can_never_seed_new_reuse(self):
         jobs = [dict(name=n, status='completed', conclusion='success') for n in self.names]
