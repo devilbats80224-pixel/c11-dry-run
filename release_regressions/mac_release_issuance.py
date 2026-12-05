@@ -119,30 +119,36 @@ def protected_issuance_transaction(state_fd, *, owner_uid, check_directory_acl,
             raise PermissionError('C11_MAC_ISSUANCE_REVIEW_ALREADY_EXISTS')
         if old is not None and (retire_previous is None or retire_previous(old) is not True):
             raise PermissionError('C11_MAC_PRIOR_STAGED_RELEASE_NOT_RETIRED')
-        signed=False
+        attempted=signed=published=False
 
         def sign(packet):
-            nonlocal signed
-            if signed:
+            nonlocal attempted,signed
+            if attempted:
                 raise PermissionError('C11_MAC_ONLY_ONE_SIGN_ATTEMPT')
-            signed=True
+            attempted=True
             make('issuance-review.json',packet,8192)
             try:
-                return sign_installed()
+                raw_signature=sign_installed()
+                if type(raw_signature) is not bytes or not 8<=len(raw_signature)<=72:
+                    raise PermissionError('C11_MAC_SIGNER_OUTPUT_INVALID')
             finally:
                 if read('issuance-review.json',8192)!=packet:
                     raise PermissionError('C11_MAC_SIGNER_REVIEW_CHANGED')
                 os.unlink('issuance-review.json',dir_fd=state_fd)
                 os.fsync(state_fd)
+            signed=True
+            return raw_signature
 
         def publish(raw, recheck):
+            nonlocal published
             trusted()
-            if not signed or recheck() is not True or read('staged.json',18_000)!=old:
+            if not signed or published or recheck() is not True or read('staged.json',18_000)!=old:
                 return False
             if old is not None and retire_previous(old) is not True:
                 return False
             make('staged.json',raw,18_000,replace=old is not None)
-            return read('staged.json',18_000)==raw
+            published=read('staged.json',18_000)==raw
+            return published
 
         return operation(sign,publish)
     finally:
