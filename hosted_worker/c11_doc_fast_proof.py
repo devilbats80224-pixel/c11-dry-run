@@ -33,8 +33,8 @@ def parse_checkout_sha(log):
     return result[1]
 
 
-def verify_baseline(*,base,branch,pr,run,jobs,required,main_tree,tested_tree):
-    need(branch.get('protected') is True and branch.get('commit',{}).get('sha')==base,
+def verify_baseline(*,base,branch,pr,run,jobs,required,main_tree,tested_tree,protected_tip=None):
+    need(branch.get('protected') is True and branch.get('commit',{}).get('sha')==(base if protected_tip is None else protected_tip),
          'CURRENT_PROTECTED_MAIN_REQUIRED')
     need(pr.get('merged') is True and pr.get('merge_commit_sha')==base
          and pr.get('base',{}).get('ref')=='main'
@@ -94,10 +94,15 @@ def find_exact_merged_pr(base, *, api=gh):
     return candidates[0]
 
 
-def review_remote_base(base):
+def review_remote_base(base, *, protected_tip=None):
+    tip=base if protected_tip is None else protected_tip
+    need(all(type(x) is str and SHA.fullmatch(x) for x in (base,tip)),'BASELINE_HEAD_INVALID')
     branch=gh('branches/main')
-    need(branch.get('protected') is True and branch['commit']['sha']==base,
+    need(branch.get('protected') is True and branch['commit']['sha']==tip,
          'CURRENT_PROTECTED_MAIN_REQUIRED')
+    if base!=tip:
+        lineage=run('git','rev-list','--first-parent',tip).decode('ascii').splitlines()
+        need(lineage and lineage[0]==tip and lineage.count(base)==1,'BASELINE_NOT_PROTECTED_ANCESTOR')
     pr=gh('pulls/'+str(find_exact_merged_pr(base)['number']))
     prior=pr['head']['sha']
     need(type(prior) is str and SHA.fullmatch(prior),'BASELINE_HEAD_INVALID')
@@ -119,9 +124,9 @@ def review_remote_base(base):
     merged_tree=gh('git/commits/'+base)['tree']['sha']
     names=required_from_branch(branch)
     verify_baseline(base=base,branch=branch,pr=pr,run=latest,jobs=jobs,required=names,
-                    main_tree=merged_tree,tested_tree=tested_commit['tree']['sha'])
+                    main_tree=merged_tree,tested_tree=tested_commit['tree']['sha'],protected_tip=tip)
     after=gh('branches/main')
-    need(after['commit']['sha']==base and required_from_branch(after)==names,'PROTECTED_BASE_MOVED')
+    need(after['commit']['sha']==tip and required_from_branch(after)==names,'PROTECTED_BASE_MOVED')
     return dict(base=base,baseline_run=latest['id'],baseline_attempt=latest['run_attempt'],
                 tested_source=tested,baseline_tree=merged_tree,required=sorted(names))
 
