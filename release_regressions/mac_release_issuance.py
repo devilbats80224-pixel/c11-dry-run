@@ -50,6 +50,38 @@ def issue_standing_release(*, read_evidence, read_policy, read_enrollment, verif
             'staged_sha256':sha256(staged).hexdigest()}
 
 
+def issue_requested_release(raw, *, read_protected_evidence, transaction, read_policy,
+                            read_enrollment, verify_artifact, verify_ticket, clock_ms):
+    """A caller may select an exact protected-main commit, not supply evidence.
+
+    The enrolled broker owns every capability here. This function does not
+    install or start a service, and raw input never becomes a path or command.
+    """
+    import re
+    import secrets
+
+    denied = 'C11_MAC_RELEASE_REQUEST_INVALID'
+    require(type(raw) is bytes and len(raw) == len(b'c11-paper-main-v1:') + 40, denied)
+    match = re.fullmatch(rb'c11-paper-main-v1:([0-9a-f]{40})', raw)
+    require(match is not None, denied)
+    commit = match.group(1).decode('ascii')
+
+    def evidence():
+        snapshot = read_protected_evidence(commit)
+        require(type(snapshot) is dict and type(snapshot.get('ci')) is dict
+                and snapshot['ci'].get('merged') == commit,
+                'C11_MAC_REQUESTED_COMMIT_MISMATCH')
+        return snapshot
+
+    def operation(sign, publish):
+        return issue_standing_release(read_evidence=evidence, read_policy=read_policy,
+            read_enrollment=read_enrollment, verify_artifact=verify_artifact,
+            verify_ticket=verify_ticket, independent_signer=sign, publish_once=publish,
+            clock_ms=clock_ms, nonce=secrets.token_hex(32))
+
+    return transaction(operation)
+
+
 def protected_issuance_transaction(state_fd, *, owner_uid, check_directory_acl,
                                    operation, sign_installed, retire_previous=None):
     """Connect exclusive protected files to a previously enrolled native signer.

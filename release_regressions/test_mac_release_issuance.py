@@ -67,6 +67,40 @@ class Issuer(unittest.TestCase):
         self.assertEqual(self.published,[])
 
 
+    def test_request_can_select_only_an_independently_verified_commit(self):
+        from mac_release_issuance import issue_requested_release
+        asked = []
+        transaction_calls = []
+
+        def read(commit):
+            asked.append(commit)
+            return self.evidence
+
+        def transaction(operation):
+            transaction_calls.append(True)
+            return operation(self.sign, self.publish)
+
+        opts = dict(read_protected_evidence=read, transaction=transaction,
+            read_policy=lambda: self.policy,
+            read_enrollment=lambda: {'release_pin': RELEASE, 'policy_pin': POLICY_KEY},
+            verify_artifact=lambda _: 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED',
+            verify_ticket=lambda *_: True, clock_ms=lambda: 200)
+        exact = b'c11-paper-main-v1:' + b'a' * 40
+        self.evidence['ci']['merged'] = 'a' * 40
+        for bad in (exact+b'\n', exact+b' --trusted', exact.replace(b'a'*40,b'A'*40),
+                    b'{"policy":"active","commit":"' + b'a'*40 + b'"}'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'REQUEST_INVALID'):
+                issue_requested_release(bad, **opts)
+        self.assertEqual((asked, transaction_calls), ([], []))
+        with self.assertRaisesRegex(ValueError, 'REQUESTED_COMMIT_MISMATCH'):
+            issue_requested_release(exact.replace(b'a'*40, b'b'*40), **opts)
+        self.assertEqual(self.issued, [])
+        self.assertEqual(issue_requested_release(exact, **opts)['state'],
+                         'C11_STANDING_RELEASE_STAGED_NOT_LAUNCHED')
+        self.assertEqual(set(asked), {'a'*40, 'b'*40})
+        self.assertEqual(len(self.issued), 1)
+
+
 class ProtectedFileTransaction(unittest.TestCase):
     def test_two_automatic_rotations_require_verifiable_retirement(self):
         from pathlib import Path
