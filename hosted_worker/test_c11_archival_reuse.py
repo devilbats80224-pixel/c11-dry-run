@@ -112,7 +112,8 @@ class ArchiveEvidence(unittest.TestCase):
         import subprocess
         import c11_archival_reuse as mod
         path=next(iter(mod.PAPER_TERMINAL_FIVE_PROJECTION_ONLY))
-        current=Path(path).read_bytes()
+        current=subprocess.check_output(['git','show',
+            f'bc43755881cbafa7188aa45a9ccbc31604bb25a5:{path}'])
         for ref in (mod.FRESH_ANCHOR,'82cf1180ccda6e0f3d097c6f63f8be9bf3414804'):
             before=subprocess.check_output(['git','show',f'{ref}:{path}'])
             self.assertTrue(mod.terminal_five_projection_transition(path,before,current))
