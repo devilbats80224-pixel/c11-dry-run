@@ -267,8 +267,9 @@ class OriginalPlan:
             self.ticket_counter+=1
             current=replace(task,request=now,ticket=self.ticket_counter)
             request=f'{self.namespace}.{scope.end}.{self.ticket_counter}'
-            self.last[key]=(*prior[:i],(current,scope,request),*prior[i+1:])
-            return True
+            offered=(current,scope,request)
+            self.last[key]=(*prior[:i],offered,*prior[i+1:])
+            return offered
         return False
 
     def accepted_candidate(self,s):
