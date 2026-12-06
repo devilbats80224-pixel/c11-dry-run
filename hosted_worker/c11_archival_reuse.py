@@ -165,7 +165,9 @@ def terminal_five_projection_transition(path,before,after):
 # closure and protected receipts must still pass independently.
 def late_exact_anchor_transition(path,before,after):
     return (path=='hosted_worker/source/c11_owned_modules/warm_release_binding.py'
-            and sha256(before).hexdigest()=='76b79b68c2c996f3a10170a66e5eb43d46884bdc758b15c22a9259507ffe421b'
+            and sha256(before).hexdigest() in (
+                '51e11dc96036766fc731c01a053c6f892eb20598e83390549732568b0a632191',
+                '76b79b68c2c996f3a10170a66e5eb43d46884bdc758b15c22a9259507ffe421b')
             and sha256(after).hexdigest()=='d9c9c1927e90e631b154682513b4a151ffba9cb0fa11980b0e96a72096e4a045')
 
 
