@@ -151,6 +151,7 @@ class BoundOwnerHistory:
                           else ColdPrefixAdmission({},run.wall))
         self.io=BoundForwarder(run.queue.limiter,run.wall,self.due_to_send)
         self.shared_minute=SharedHistoryForwarder(run.queue.limiter,run.wall,trace=retained_page_trace(diagnostic_sink))
+        self.tap.reviewed_gate=self.shared_minute.gate
         from direct_quarter_lane import DirectQuarterLane
         self.direct_quarter=DirectQuarterLane(self.shared_minute,self.store,run.wall,run.plan.mono,
                                               run.covers_native_interval)

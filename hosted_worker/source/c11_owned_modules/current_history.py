@@ -17,6 +17,7 @@ class CurrentHistory:
         self.quarantined=frozenset(quarantined)
         self.thread=get_ident();self.cycle_stamp=-1;self.caps={};self.classification_witness={}
         self.generation=None
+        self.reviewed_gate=None
     def before_protection(self):
         self.cycle_stamp=self.feed.owner_cycle_stamp() if get_ident()==self.thread else -1
     def facts(self):
@@ -29,7 +30,11 @@ class CurrentHistory:
         if g!=self.generation:self.caps={};self.classification_witness={};self.generation=g
         out=[]
         for r in rows:
-            if r.symbol in self.quarantined or r.ratio<Decimal('.20'):continue
+            if r.ratio<Decimal('.20'):continue
+            if r.symbol in self.quarantined:
+                if now<r.expires_ns and self.reviewed_gate is not None:
+                    self.reviewed_gate('REVIEWED_HISTORY_EXCLUDED',r)
+                continue
             try:
                 m=NativeCandles.market(self.bot,r.pair,r.symbol)
                 c=m['info']; origin=c['onboardDate']

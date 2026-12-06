@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).parent / "source"
-sys.path[:0] = [str(root / "c11_owned_modules"), str(root / "c11_worker"), str(root.parents[1] / "native_ccxt_projection")]
+sys.path[:0] = [str(root / "c11_owned_modules"), str(root / "c11_worker"), str(root.parent.parent / "native_ccxt_projection")]
 from shared_history_forwarder import SharedHistoryForwarder
 from retained_page_schema import accepted_history_trace
 
@@ -115,6 +115,7 @@ def original_primary_read_reports_exact_changed_identity():
 
 
 original_primary_read_reports_exact_changed_identity()
+
 def reviewed_history_exclusion_is_explained_at_intake():
     from decimal import Decimal
     from entry_feed import EntryFeed, Ranked

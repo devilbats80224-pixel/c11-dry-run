@@ -165,6 +165,21 @@ class ArchiveEvidence(unittest.TestCase):
                     self.assertFalse(mod.original_prewire_transition(path,before,after+b'# edit'))
                     self.assertFalse(mod.original_prewire_transition('other.py',before,after))
 
+    def test_reviewed_history_receipt_does_not_admit_unreviewed_bytes(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        previous='fa413ac98da78d6b784ac5be1af8aa59ca6ac98f'
+        current=Path(__file__).resolve().parents[1]
+        for path in mod.PAPER_REVIEWED_SCOPE_RECEIPT_ONLY:
+            after=(current/path).read_bytes()
+            for base in (mod.FRESH_ANCHOR,previous):
+                before=subprocess.check_output(['git','show',f'{base}:{path}'])
+                with self.subTest(path=path,base=base):
+                    self.assertTrue(mod.reviewed_scope_receipt_transition(path,before,after))
+                    self.assertFalse(mod.reviewed_scope_receipt_transition(path,before+b'# edit',after))
+                    self.assertFalse(mod.reviewed_scope_receipt_transition(path,before,after+b'# edit'))
+                    self.assertFalse(mod.reviewed_scope_receipt_transition('other.py',before,after))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)
