@@ -121,6 +121,22 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.terminal_five_projection_transition(path,before,current+b'# edit'))
             self.assertFalse(mod.terminal_five_projection_transition('other.py',before,current))
 
+    def test_exact_late_anchor_preserves_protected_transitive_history(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        path='hosted_worker/source/c11_owned_modules/warm_release_binding.py'
+        release='669cfa6aa79cc59073bf00dac0bb1f1a52fab40e'
+        blob=lambda rev: subprocess.check_output(['git','show',f'{rev}:{path}'])
+        current=blob(release)
+        for ref in (mod.FRESH_ANCHOR,'c0c35b9d941feae16ac1a50e6bc289b0141f922a'):
+            before=blob(ref)
+            self.assertTrue(mod.late_exact_anchor_transition(path,before,current))
+            self.assertFalse(mod.late_exact_anchor_transition(path,before+b'# edit',current))
+            self.assertFalse(mod.late_exact_anchor_transition(path,before,current+b'# edit'))
+            self.assertFalse(mod.late_exact_anchor_transition('other.py',before,current))
+        # Neither exact source hash waives the unchanged archive import graph.
+        mod.verify_scope(mod.FRESH_ANCHOR,release)
+
     def test_unwired_requeue_requires_exact_sources_for_both_bases(self):
         import subprocess
         import c11_archival_reuse as mod
