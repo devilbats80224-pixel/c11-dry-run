@@ -137,6 +137,23 @@ class ArchiveEvidence(unittest.TestCase):
         # Neither exact source hash waives the unchanged archive import graph.
         mod.verify_scope(mod.FRESH_ANCHOR,release)
 
+    def test_late_prior_hour_live_only_pin_rejects_any_source_drift(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        path=next(iter(mod.PAPER_LATE_PRIOR_HOUR_ONLY))
+        current=Path(path).read_bytes()
+        frozen=mod.PAPER_LATE_PRIOR_HOUR_ONLY[path][1]
+        if mod.sha256(current).hexdigest()!=frozen:
+            # Later changes must preserve immutable fixture identity rather than
+            # silently extending the approved projection transition.
+            current=subprocess.check_output(['git','cat-file','blob','203fd63e321037f1300ac15ed4f25728c150b5fb'])
+        for ref in (mod.FRESH_ANCHOR,'0d9079805ed22c99da5f9a4a73102d2b3b1c3832'):
+            before=subprocess.check_output(['git','show',f'{ref}:{path}'])
+            self.assertTrue(mod.late_prior_hour_transition(path,before,current))
+            self.assertFalse(mod.late_prior_hour_transition(path,before+b'# edit',current))
+            self.assertFalse(mod.late_prior_hour_transition(path,before,current+b'# edit'))
+            self.assertFalse(mod.late_prior_hour_transition('other.py',before,current))
+
     def test_unwired_requeue_requires_exact_sources_for_both_bases(self):
         import subprocess
         import c11_archival_reuse as mod
