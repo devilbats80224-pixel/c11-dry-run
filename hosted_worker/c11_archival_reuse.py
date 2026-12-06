@@ -225,6 +225,24 @@ def original_prewire_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Exact diagnostic-only intake delta. This does not change history scope;
+# archive entrypoints and input fingerprints remain independently checked.
+PAPER_REVIEWED_SCOPE_RECEIPT_ONLY = {
+    'hosted_worker/source/c11_owned_modules/current_history.py': (frozenset(('5df5c9a0dd5d2592214f523917f4dfa345e1c70a14ba59f205d84628f88e0b37',)),
+        'b22cc256dcae7e480ac89dd1d0b45f7c067203f517f2590b07aac88ed769f299'),
+    'hosted_worker/source/c11_owned_modules/prepared_owner_history.py': (frozenset(('3c59e44dcff0a9b75eadc3b9c8bf4281db7397bbdbf7ba3b826fe09907fcc0bd', '77695331ae8356d9a7a151aeba648c44814d60c90f98ce56ab5a3c8f2993bb82')),
+        '5ecc94b37f039832929b05aba3130955bc039410506126b43a53de1770971254'),
+    'hosted_worker/source/c11_owned_modules/retained_page_schema.py': (frozenset(('5a902db298ccb9e4fe06991d2740665f29992006fd0ca6b7505fcda3c106571f', 'de907909b04fd2bac116e1f6150cb1a5db8992d567ee2bbb14f4a2dfa7f7ea9f')),
+        'ce912f07e18167295e4986708add424db2e86e5892e6aed80d16ee2be187f889'),
+}
+
+
+def reviewed_scope_receipt_transition(path,before,after):
+    pinned=PAPER_REVIEWED_SCOPE_RECEIPT_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -283,6 +301,7 @@ def verify_scope(base,exact):
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
+             or reviewed_scope_receipt_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
