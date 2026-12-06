@@ -24,7 +24,8 @@ class NativePrimaryLane:
         self.thread=get_ident()
         self.pending=PendingHistoryPages(make_forwarder,self.authority,parallel_ranges=True,audit=self.audit,
                                          receipt_authority=self.receipt_authority,
-                                         retain_accepted=self.retain_expired_terminal_rows)
+                                         retain_accepted=self.retain_expired_terminal_rows,
+                                         pre_go_denial=self.terminal_pre_go_denial)
         self.recorded={}
         self.terminal_five={}
         self.vetoed=set()
@@ -68,16 +69,35 @@ class NativePrimaryLane:
         return any((job.symbol,job.end)==(s.symbol,s.end)
                    for job,_,_ in self.owner.run.queue.inflight.values())
 
-    def scope_current(self,f,s,now):
+    def scope_denial(self,f,s,now):
         o=self.owner
-        return (self.phase() and s.end<=now<s.expires
-                and o.tap.current(f) and o.run.plan.current(s,now))
+        hold=self.phase_hold()
+        if hold is not None:return hold
+        if not s.end<=now<s.expires:return 'PROVISIONAL_SCOPE_OUTSIDE_LEASE'
+        if not o.tap.current(f):return 'CURRENT_FACT_UNAVAILABLE'
+        if not o.run.plan.current(s,now):return 'ORIGINAL_SCOPE_NOT_CURRENT'
+        return None
 
-    def current(self,f,s,now):
+    def scope_current(self,f,s,now):
+        return self.scope_denial(f,s,now) is None
+
+    def current_denial(self,f,s,now):
         # No new overlapping GO. An already granted exact historical or
         # terminal page has separate data-only custody under current authority.
-        return (self.scope_current(f,s,now) and not self.original_wire_pending(s)
-                and (s.generation,s.end,s.pair) not in self.owner.run.plan.last)
+        denial=self.scope_denial(f,s,now)
+        if denial is not None:return denial
+        if self.original_wire_pending(s):return 'ORIGINAL_WIRE_PENDING'
+        if (s.generation,s.end,s.pair) in self.owner.run.plan.last:return 'ORIGINAL_SCOPE_ALREADY_FROZEN'
+        return None
+
+    def current(self,f,s,now):
+        return self.current_denial(f,s,now) is None
+
+    def terminal_pre_go_denial(self,j,witness):
+        f,s=witness.fact,witness.scope
+        if not j.valid(self.owner.run.wall()):return 'EXACT_TERMINAL_JOB_INVALID'
+        if j.symbol!=f.symbol or f.generation!=j.generation:return 'TERMINAL_FACT_IDENTITY_MISMATCH'
+        return self.current_denial(f,s,self.owner.run.wall())
 
     def receipt_authority(self,j,witness,grant):
         from typed_terminal_receipt import historical_page,terminal,terminal_fragment
@@ -242,6 +262,9 @@ class NativePrimaryLane:
     def authority(self,j,witness):
         if type(j) is SweepMinuteJob:
             return self.sweep_authority(j,witness)
+        from typed_terminal_receipt import terminal
+        if terminal(j):
+            return self.terminal_pre_go_denial(j,witness) is None
         f,s=witness.fact,witness.scope
         return (j.valid(self.owner.run.wall()) and j.symbol==f.symbol and f.generation==j.generation
                 and (self.current(f,s,self.owner.run.wall()) or

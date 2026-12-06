@@ -51,6 +51,12 @@ STAGES = {
 }
 PAGE_KEYS = frozenset(('schema', 'symbol', 'generation', 'end_ms', 'page_start_ms',
                        'page_end_ms', 'requested_rows', 'stage', 'at_ms'))
+PRE_GO_SCOPE_REASONS = frozenset((
+    'EXACT_TERMINAL_JOB_INVALID', 'TERMINAL_FACT_IDENTITY_MISMATCH',
+    'OWNER_CYCLE_UNAVAILABLE', 'PROTECTION_PRIORITY', 'PROVISIONAL_SCOPE_OUTSIDE_LEASE',
+    'CURRENT_FACT_UNAVAILABLE', 'ORIGINAL_SCOPE_NOT_CURRENT',
+    'ORIGINAL_WIRE_PENDING', 'ORIGINAL_SCOPE_ALREADY_FROZEN',
+))
 METADATA = {
     "parent_delivery_margin_ms": (-600000, 600000),
     'grant_ms': (0, 2**63-1), 'wire_ms': (0, 2**63-1), 'response_ms': (0, 2**63-1),
@@ -81,7 +87,7 @@ def accepted_history_trace(event):
                      (set(event) == keys | {'symbol', 'generation'} and valid_identity(event))))
     if event['schema'] != PAGE_SCHEMA or not PAGE_KEYS <= event.keys() or not valid_identity(event):
         return False
-    if set(event) - PAGE_KEYS - METADATA.keys() - {'stage_reason'}:
+    if set(event) - PAGE_KEYS - METADATA.keys() - {'stage_reason','pre_go_scope_reason'}:
         return False
     stage, reason = event['stage'], event.get('stage_reason')
     if type(stage) is not str or stage not in STAGES:
@@ -92,6 +98,13 @@ def accepted_history_trace(event):
             return False
     elif 'stage_reason' in event:
         return False
+    if 'pre_go_scope_reason' in event:
+        denial=event['pre_go_scope_reason']
+        if (stage!='REPLY_REJECTED' or reason not in ('SCOPE_INVALID_AT_READ','SCOPE_AND_PARENT_DELIVERY_EXPIRED')
+                or type(denial) is not str or denial not in PRE_GO_SCOPE_REASONS
+                or any(event.get(k) is not None for k in ('grant_ms','wire_ms','response_ms','http_status','reply_rows'))
+                or event['page_end_ms']!=end or event['requested_rows']!=15):
+            return False
     a, b, n = (event[k] for k in ('page_start_ms', 'page_end_ms', 'requested_rows'))
     if not (is_int(a, Q, end) and is_int(b, a+Q, end) and a % Q == b % Q == 0
             and is_int(n, 15, 495) and b-a == n*60_000):

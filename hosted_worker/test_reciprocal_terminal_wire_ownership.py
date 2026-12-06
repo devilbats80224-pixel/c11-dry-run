@@ -154,3 +154,84 @@ async def race(mode):
 for criterion in ('headers','reserved-only','headers-expired'):
     asyncio.run(race(criterion))
 print('C11_INVERSE_TERMINAL_REAL_HEADER_WITNESS_ONE_WIRE_ONLY')
+
+
+def first_terminal_ready_reports_one_checked_reason():
+    from collections import deque
+    from threading import get_ident
+    from native_primary_lane import NativePrimaryLane, PrimaryMinuteJob
+    from shared_history_forwarder import Lane
+    from unittest.mock import Mock, patch
+    from types import SimpleNamespace
+    from retained_page_schema import accepted_history_trace
+
+    end = 3_600_000
+
+    pair = 'UAI/USDT:USDT'
+    symbol = 'UAIUSDT'
+    at = end + 7793
+    job = PrimaryMinuteJob(symbol, 15018, end, end+25598, end-900000, end, 'a'*32)
+    s = SimpleNamespace(symbol=symbol, pair=pair, generation=15018, end=end, expires=job.expires)
+    witness = SimpleNamespace(symbol=symbol, fact=s, scope=s)
+    key = s.generation, s.end, s.pair
+    for scenario, expected, scope_calls in (
+        ('original_frozen', 'ORIGINAL_SCOPE_ALREADY_FROZEN', 1),
+        ('source_not_current', 'CURRENT_FACT_UNAVAILABLE', 0),
+        ('allow', None, 1),
+        ('budget_refuses_after_ready', None, 1),
+    ):
+        current_rank = Mock(return_value=True)
+        current_plan = Mock(return_value=True)
+        sent = object()
+        budget = SimpleNamespace(try_reserve_history=lambda *_a,**_kw: sent,
+                                 claim_history_send=Mock(return_value=scenario!='budget_refuses_after_ready'))
+        parent = SimpleNamespace(closed=False, waiting={}, tx=deque(), sock=object(), future=None,
+                                 budget=budget, audit=Mock(), finish=Mock(), wall=lambda:at)
+        runtime = SimpleNamespace(wall=lambda:at, closed=False,
+            plan=SimpleNamespace(current=current_plan, last={}),
+            queue=SimpleNamespace(inflight={},protection_due=lambda:False))
+        native = NativePrimaryLane(SimpleNamespace(run=runtime,tap=SimpleNamespace(current=current_rank),
+               worker=SimpleNamespace(freqtrade=SimpleNamespace(config={'dry_run':True})),
+               minute_admission=SimpleNamespace(cycle_headroom=lambda:True)),
+            lambda checker:Lane(parent,checker))
+        parent.offer = lambda lane,page: SharedHistoryForwarder.offer(parent,lane,page)
+        assert native.thread == get_ident() and native.pending.offer(job,witness)
+        parent.audit.reset_mock()
+        current_rank.reset_mock()
+        current_rank.return_value = scenario != 'source_not_current'
+        current_plan.reset_mock()
+        if scenario == 'original_frozen':
+            runtime.plan.last[key] = (object(),)
+        tag, = parent.waiting
+        with patch('shared_history_forwarder.monotonic',return_value=parent.waiting[tag][3]-8.037):
+            SharedHistoryForwarder.inbound(parent,dict(ready=tag,abi=3))
+        if scenario == 'budget_refuses_after_ready':
+            assert budget.claim_history_send.call_count == 1
+            parent.finish.assert_called_once_with(tag,None,cancel=True)
+            ready, refused = parent.audit.call_args_list
+            assert ready.args[1:] == ('READY_READ',)
+            assert refused.args[1:] == ('GRANT_REJECTED','SCOPE_OR_SHARED_BUDGET')
+            assert 'pre_go_scope_reason' not in refused.kwargs
+        elif expected is None:
+            assert budget.claim_history_send.call_count == 1 and parent.finish.call_count == 0
+            assert parent.waiting[tag][4] == at
+            assert [a.args[1] for a in parent.audit.call_args_list] == ['READY_READ','GRANT_QUEUED']
+        else:
+            budget.claim_history_send.assert_not_called()
+            parent.finish.assert_called_once_with(tag,None,cancel=True)
+            audit,=parent.audit.call_args_list
+            assert audit.args[1:] == ('REPLY_REJECTED','SCOPE_INVALID_AT_READ')
+            assert audit.kwargs.get('pre_go_scope_reason') == expected, (
+                'C11_PRE_GO_REASON_UNAVAILABLE',scenario,expected,audit.kwargs)
+            event = dict(schema='c11-shared-history-page-v1',symbol=symbol,generation=15018,
+                end_ms=end,at_ms=at,page_start_ms=job.start,page_end_ms=end,requested_rows=15,
+                stage=audit.args[1],stage_reason=audit.args[2],**audit.kwargs)
+            assert accepted_history_trace(event)
+            assert not accepted_history_trace(event|{'pre_go_scope_reason':'unbounded data'})
+            assert not accepted_history_trace(event|{'grant_ms':at})
+        current_rank.assert_called_once_with(s)
+        assert current_plan.call_count == scope_calls
+    print('C11_PRE_GO_REASONS_CHECKED_ONCE_WITH_SAME_SCOPE_SUCCESS')
+
+
+first_terminal_ready_reports_one_checked_reason()

@@ -2,7 +2,7 @@
 from threading import get_ident
 
 class PendingHistoryPages:
-    def __init__(self, make, authority, *, parallel_ranges=False, audit=None, receipt_authority=None, on_unreadable=None, retain_accepted=None):
+    def __init__(self, make, authority, *, parallel_ranges=False, audit=None, receipt_authority=None, on_unreadable=None, retain_accepted=None, pre_go_denial=None):
         self.make, self.authority = make, authority
         self.owner = get_ident()
         self.parallel_ranges = parallel_ranges
@@ -10,6 +10,7 @@ class PendingHistoryPages:
         self.receipt_authority = receipt_authority
         self.on_unreadable = on_unreadable
         self.retain_accepted = retain_accepted
+        self.pre_go_denial = pre_go_denial
         self.pending = {}
         self.closed = False
 
@@ -43,6 +44,11 @@ class PendingHistoryPages:
         lane = self.make(lambda page: page is job and self.authority(job, fact))
         if self.receipt_authority is not None and hasattr(lane,'receipt_authority'):
             lane.receipt_authority=lambda page,sent: page is job and self.receipt_authority(job,fact,sent)
+        if self.pre_go_denial is not None and hasattr(lane,'pre_go_denial'):
+            from typed_terminal_receipt import terminal
+            if terminal(job):
+                lane.pre_go_denial=lambda page: (self.pre_go_denial(job,fact) if page is job
+                                                  else 'TERMINAL_FACT_IDENTITY_MISMATCH')
         kept = False
         try:
             if not lane.offer(job):
