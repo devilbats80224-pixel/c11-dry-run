@@ -205,6 +205,26 @@ def terminal_pre_go_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Exact original-paper request telemetry; archived entries must still prove
+# unchanged transitive imports and input pins. The new image is tested fresh.
+PAPER_ORIGINAL_PREWIRE_TRACE_ONLY = {
+    'hosted_worker/source/c11_owned_modules/dedicated_queue.py': (frozenset(('a63961da39deb04ff0e41a10b5efc6f27f8037372510bd9a7c45bf0e0b8d657f',)),
+        'f9de34034336209e1101401085b919c730d94e4141f3077ac33e32bbb7977a0f'),
+    'hosted_worker/source/c11_owned_modules/diagnostic_schema.py': (frozenset(('89c6bc0baaeb622efe3643ff57f912a2944033edc09c1c8d11138f15005c938f',)),
+        'fb55aa8cb0a53adcac4807a2d152af0e309ce2e507d80cd1a94ff6d5bde92779'),
+    'hosted_worker/source/c11_owned_modules/first_gate.py': (frozenset(('5c68f1eb0e4ce68574de007447bd3f68799fca3b5236f794c01835925b687283',)),
+        'e6b11cdcec75ae89393b25656ad55e132700ae4161d54f86d583ddf10eb30bae'),
+    'hosted_worker/source/c11_owned_modules/unified_owner.py': (frozenset(('870733b7e6ac0555dd6073371d3cc6c3144f4a6d265b34eb72d90b1cfed2c108', 'b668c4b33893f064b7cdbd25e520e9e6b30951db1e434b8082a8d9082c420cad')),
+        '9fdc84813623bfe3c9bf99ef3e3971528a8b08705d507eabd7aca1d309b865fa'),
+}
+
+
+def original_prewire_transition(path,before,after):
+    pinned=PAPER_ORIGINAL_PREWIRE_TRACE_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -262,6 +282,7 @@ def verify_scope(base,exact):
              or terminal_five_projection_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
+             or original_prewire_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
