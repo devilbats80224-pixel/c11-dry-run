@@ -115,3 +115,51 @@ def original_primary_read_reports_exact_changed_identity():
 
 
 original_primary_read_reports_exact_changed_identity()
+def reviewed_history_exclusion_is_explained_at_intake():
+    from decimal import Decimal
+    from entry_feed import EntryFeed, Ranked
+    # Isolate market metadata; this CI step does not install pandas/Freqtrade.
+    market_adapter = SimpleNamespace(market=None)
+    with patch.dict(sys.modules, {'native_candles': SimpleNamespace(NativeCandles=market_adapter)}):
+        from current_history import CurrentHistory
+
+    clock = 2_000_000_000
+    gen = 7290
+    feed = EntryFeed(None, gen)
+    rows = [
+        Ranked('SCOPED/USDT:USDT', 'SCOPEDUSDT', 1, Decimal('.22'), gen, 'fixture', clock+30_000_000),
+        Ranked('CONTROL/USDT:USDT', 'CONTROLUSDT', 2, Decimal('.21'), gen, 'fixture', clock+30_000_000),
+        Ranked('LOW/USDT:USDT', 'LOWUSDT', 3, Decimal('.19'), gen, 'fixture', clock+30_000_000),
+    ]
+    bot = SimpleNamespace(feed=feed)
+    tap = CurrentHistory(bot, lambda: end+1000, lambda: clock, ('SCOPEDUSDT', 'LOWUSDT'))
+    tap.cycle_stamp = 1
+    evidence = []
+    trace = SharedHistoryForwarder(None, lambda: end+1000,
+                                   trace=lambda event: evidence.append(event) if accepted_history_trace(event) else None)
+    tap.reviewed_gate = trace.gate
+
+    def market(_bot, _pair, symbol):
+        return {'info': dict(symbol=symbol, status='TRADING', contractType='PERPETUAL',
+                             quoteAsset='USDT', marginAsset='USDT', onboardDate=600_000)}
+
+    market_adapter.market = market
+    with patch.object(EntryFeed, 'warmup_observation_since', return_value=rows):
+        actual = tap.facts()
+        assert [f.symbol for f in actual] == ['CONTROLUSDT'], 'C11_REVIEWED_HISTORY_EXCLUSION_LOST'
+        assert tap.facts() == actual
+    expected = [dict(schema='c11-primary-schedule-v1', end_ms=end, at_ms=end+1000,
+                     reason='REVIEWED_HISTORY_EXCLUDED', symbol='SCOPEDUSDT', generation=gen)]
+    if evidence != expected:
+        import os
+        msg = ('C11_REVIEWED_HISTORY_EXCLUSION_NOT_REPORTED: stage=history_intake '
+               'expected=one sanitized SCOPED exclusion, no request or state write '
+               f'actual={len(evidence)} exclusion events; exclusion remains enforced')
+        if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+            with Path(summary).open('a', encoding='utf-8') as out:
+                out.write(msg + '\n')
+        raise AssertionError(msg)
+    print('C11_REVIEWED_HISTORY_EXCLUSION_EXPLAINED_AT_INTAKE')
+
+
+reviewed_history_exclusion_is_explained_at_intake()
