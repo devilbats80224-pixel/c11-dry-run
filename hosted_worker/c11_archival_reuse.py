@@ -161,6 +161,14 @@ def terminal_five_projection_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Only the exact reviewed paper handoff changes. The historical import
+# closure and protected receipts must still pass independently.
+def late_exact_anchor_transition(path,before,after):
+    return (path=='hosted_worker/source/c11_owned_modules/warm_release_binding.py'
+            and sha256(before).hexdigest()=='76b79b68c2c996f3a10170a66e5eb43d46884bdc758b15c22a9259507ffe421b'
+            and sha256(after).hexdigest()=='d9c9c1927e90e631b154682513b4a151ffba9cb0fa11980b0e96a72096e4a045')
+
+
 # Exact same-pass paper-owner retry. The protected-history importer graph is
 # still checked for every archived entrypoint; these file paths alone never
 # authorize reuse, and exact candidate-native proof is still mandatory.
@@ -298,6 +306,7 @@ def verify_scope(base,exact):
              or precallback_rebind_transition(path,before,after)
              or retained_minute_prefix_transition(path,before,after)
              or terminal_five_projection_transition(path,before,after)
+             or late_exact_anchor_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
