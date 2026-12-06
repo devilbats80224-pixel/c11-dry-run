@@ -135,6 +135,21 @@ class ArchiveEvidence(unittest.TestCase):
                     self.assertFalse(mod.unwired_requeue_transition(path,before,current+b'# edit'))
                     self.assertFalse(mod.unwired_requeue_transition('other.py',before,current))
 
+    def test_exact_terminal_pre_go_telemetry_is_not_blanket_archive_permission(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        previous='5aa06c04c251fc76ed71de7e18735da829c0a187'
+        case_ref='985d1c495d1b8032a6f27b907d21f00000fb3ae2'
+        for path in mod.PAPER_TERMINAL_PRE_GO_TRACE_ONLY:
+            current=subprocess.check_output(['git','show',f'{case_ref}:{path}'])
+            for base in (mod.FRESH_ANCHOR,previous):
+                before=subprocess.check_output(['git','show',f'{base}:{path}'])
+                with self.subTest(path=path,base=base):
+                    self.assertTrue(mod.terminal_pre_go_transition(path,before,current))
+                    self.assertFalse(mod.terminal_pre_go_transition(path,before+b'# edit',current))
+                    self.assertFalse(mod.terminal_pre_go_transition(path,before,current+b'# edit'))
+                    self.assertFalse(mod.terminal_pre_go_transition('other.py',before,current))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)

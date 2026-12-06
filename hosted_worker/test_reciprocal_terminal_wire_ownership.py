@@ -178,12 +178,13 @@ def first_terminal_ready_reports_one_checked_reason():
         ('original_frozen', 'ORIGINAL_SCOPE_ALREADY_FROZEN', 1),
         ('source_not_current', 'CURRENT_FACT_UNAVAILABLE', 0),
         ('allow', None, 1),
+        ('budget_refuses_after_ready', None, 1),
     ):
         current_rank = Mock(return_value=True)
         current_plan = Mock(return_value=True)
         sent = object()
         budget = SimpleNamespace(try_reserve_history=lambda *_a,**_kw: sent,
-                                 claim_history_send=Mock(return_value=True))
+                                 claim_history_send=Mock(return_value=scenario!='budget_refuses_after_ready'))
         parent = SimpleNamespace(closed=False, waiting={}, tx=deque(), sock=object(), future=None,
                                  budget=budget, audit=Mock(), finish=Mock(), wall=lambda:at)
         runtime = SimpleNamespace(wall=lambda:at, closed=False,
@@ -204,7 +205,14 @@ def first_terminal_ready_reports_one_checked_reason():
         tag, = parent.waiting
         with patch('shared_history_forwarder.monotonic',return_value=parent.waiting[tag][3]-8.037):
             SharedHistoryForwarder.inbound(parent,dict(ready=tag,abi=3))
-        if expected is None:
+        if scenario == 'budget_refuses_after_ready':
+            assert budget.claim_history_send.call_count == 1
+            parent.finish.assert_called_once_with(tag,None,cancel=True)
+            ready, refused = parent.audit.call_args_list
+            assert ready.args[1:] == ('READY_READ',)
+            assert refused.args[1:] == ('GRANT_REJECTED','SCOPE_OR_SHARED_BUDGET')
+            assert 'pre_go_scope_reason' not in refused.kwargs
+        elif expected is None:
             assert budget.claim_history_send.call_count == 1 and parent.finish.call_count == 0
             assert parent.waiting[tag][4] == at
             assert [a.args[1] for a in parent.audit.call_args_list] == ['READY_READ','GRANT_QUEUED']

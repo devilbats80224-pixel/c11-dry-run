@@ -181,6 +181,30 @@ def unwired_requeue_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# This exact paper telemetry change cannot access the pinned historical entrypoints.
+# Its own packaged Worker proof remains compulsory and must use the new bytes.
+PAPER_TERMINAL_PRE_GO_TRACE_ONLY = {
+    'hosted_worker/source/c11_owned_modules/native_primary_lane.py': (
+        frozenset(('5984e2fcbfbf49135b87ecf5bd589541222842dd0c5a6f298dacd879ca39e1b5',)),
+        'f7342be40a7c9e99fecb0a50290ccd2087f4cdb37a4b5395334453094a67dfd3'),
+    'hosted_worker/source/c11_owned_modules/parallel_history_pages.py': (
+        frozenset(('0f183bca50caea16d77d3a39bc8d71837ed16da2623595df160890fbd1e81f49',)),
+        '99056e27e6f61e54a83f43ee2e55117d5f56c6b7dc7d5bc0f55860e07be144c1'),
+    'hosted_worker/source/c11_owned_modules/retained_page_schema.py': (
+        frozenset(('de907909b04fd2bac116e1f6150cb1a5db8992d567ee2bbb14f4a2dfa7f7ea9f',)),
+        '5a902db298ccb9e4fe06991d2740665f29992006fd0ca6b7505fcda3c106571f'),
+    'hosted_worker/source/c11_owned_modules/shared_history_forwarder.py': (
+        frozenset(('66b034b3b94a1f9983681daabf90bd35e307eebe95af00442bf99e11622fd9fa',)),
+        'fa65ccfc60f16bda76e1e448ad507d7c0d91ade35c091a9442bfa08807ace244'),
+}
+
+
+def terminal_pre_go_transition(path,before,after):
+    pinned=PAPER_TERMINAL_PRE_GO_TRACE_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -237,6 +261,7 @@ def verify_scope(base,exact):
              or retained_minute_prefix_transition(path,before,after)
              or terminal_five_projection_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
+             or terminal_pre_go_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)
