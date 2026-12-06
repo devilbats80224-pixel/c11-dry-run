@@ -330,6 +330,7 @@ class UnifiedScheduler:
         # Capture retains immutable outcome records even for unsent tickets.
         # Retire every attempted ticket here; never delete proof, reuse its
         # ID, or refund physical debits. Original native fallback is separate.
+        replacements={}
         for key,ticket in tuple(self.tickets.items()):
             if key not in self.verified and ticket not in self.queue.inflight:
                 scope=self.covers[key]
@@ -350,7 +351,9 @@ class UnifiedScheduler:
                 self.retired.add(ticket)
                 reissue=getattr(self.plan,'reissue_unwired_minute',None)
                 if debit is False and forgotten and callable(reissue):
-                    if reissue(scope,ticket,debit):
+                    offered=reissue(scope,ticket,debit)
+                    if offered:
+                        replacements[ticket]=offered
                         self._transition(scope,'ORIGINAL_UNWIRED_MINUTE_REISSUED')
                 del self.tickets[key]
                 del self.covers[key]
@@ -362,6 +365,11 @@ class UnifiedScheduler:
                 scopes=tuple(s for s in scopes if self._reconfirm_needed(s))
             self.reconfirm.step(scopes)
             self._note_reconfirm_events()
+        if replacements:
+            # The planner took its snapshot before draining the queue. Replace
+            # only matching retired offers in place so that a proven unsent
+            # native retry does not spend another cycle waiting for dispatch.
+            items=tuple(replacements.get(reqid,(task,scope,reqid)) for task,scope,reqid in items)
         for task,scope,reqid in self.pending_roster.plan(self.marker,items,self.wall(),lambda s:type(s) is Scope,accepted_symbols):
             if type(scope) is not Scope or (scope.generation,scope.end)!=self.marker:continue
             q=query_for(task)

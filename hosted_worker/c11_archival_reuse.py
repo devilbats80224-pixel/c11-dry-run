@@ -161,6 +161,26 @@ def terminal_five_projection_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Exact same-pass paper-owner retry. The protected-history importer graph is
+# still checked for every archived entrypoint; these file paths alone never
+# authorize reuse, and exact candidate-native proof is still mandatory.
+PAPER_UNWIRED_REQUEUE_ONLY = {
+    'hosted_worker/source/c11_owned_modules/compiled_candidate_factory.py': (
+        frozenset(('bf44c99844643c4e1a66c193688eeb19954e12054f67185db0eab46d07489283',)),
+        'f653ae9a86a1a4bb5a3c422878bdeeca85d1ed45199baf65e6d5456718d20a53'),
+    'hosted_worker/source/c11_owned_modules/unified_owner.py': (
+        frozenset(('b668c4b33893f064b7cdbd25e520e9e6b30951db1e434b8082a8d9082c420cad',
+                   '2579aefd9de8d892039acfcfc4738c8c1e15ac8b962727183d868814182197ac')),
+        '870733b7e6ac0555dd6073371d3cc6c3144f4a6d265b34eb72d90b1cfed2c108'),
+}
+
+
+def unwired_requeue_transition(path,before,after):
+    pinned=PAPER_UNWIRED_REQUEUE_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -216,6 +236,7 @@ def verify_scope(base,exact):
              or precallback_rebind_transition(path,before,after)
              or retained_minute_prefix_transition(path,before,after)
              or terminal_five_projection_transition(path,before,after)
+             or unwired_requeue_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)

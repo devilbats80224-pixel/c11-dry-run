@@ -111,3 +111,44 @@ with expired.queue.limiter.lock:
     expired._offer_after_protection(bot)
 assert k not in expired.tickets and r in expired.retired and released==[r]
 print("C11_BUSY_DEBIT_PROBE_RECHECKED_ONLY_WITHIN_ORIGINAL_SCOPE")
+
+# Regression: the 11:15 owner retired UAI's provably unsent ticket at
+# E+16.066s, while the authenticated publication still had 9.532s left.
+# Dispatch must see the newly minted ticket in THIS owner pass, not submit
+# the retired id now and wait for another full process/throttle interval.
+row.expires_ns=(E+25_598)*1_000_000
+owner,key,retired,first,released,_=owner_fixture(E+16_066)
+offers=[]
+def capture_same_pass(_marker, items, *_):
+    offers.extend(items)
+    return ()
+owner.pending_roster.plan=capture_same_pass
+owner._offer_after_protection(bot)
+fresh,=offers
+replacement,original_scope,reqid=fresh
+assert reqid!=retired, 'C11_ORIGINAL_UNWIRED_REPLACEMENT_MISSING_FROM_CURRENT_PASS'
+assert original_scope is first[1] and original_scope.expires==E+25_598
+assert query_for(replacement)==query_for(first[0]) and replacement.request==E+16_066
+assert released==[retired] and retired in owner.retired
+print('C11_ORIGINAL_UNWIRED_REPLACEMENT_REACHES_CURRENT_PASS')
+
+# Keep real PendingRoster and run the original dispatcher; replace only
+# adapter registration / physical transport with recorders.
+from pending_roster import PendingRoster
+owner,key,retired,first,released,_=owner_fixture(E+16_066)
+owner.pending_roster=PendingRoster()
+owner.warm=SimpleNamespace(selected=set())
+registered=[]
+submitted=[]
+owner.adapter.register_original_dispatch=lambda *args: registered.append(args) or True
+owner._submit_with_ready_reclaim=lambda job: submitted.append(job) or True
+owner._offer_after_protection(bot)
+assert len(registered)==len(submitted)==1, 'C11_ORIGINAL_UNWIRED_REPLACEMENT_NOT_SUBMITTED'
+new_task,fixed_scope,new_id=registered[0]
+assert fixed_scope is first[1] and new_id!=retired
+assert owner.tickets[key]==new_id and released==[retired]
+assert (submitted[0].symbol,submitted[0].generation,submitted[0].end,
+        submitted[0].expires,submitted[0].tf)==(
+            row.symbol,row.generation,E,E+25_598,'1m')
+assert query_for(new_task)==query_for(first[0])
+print('C11_ORIGINAL_UNWIRED_REPLACEMENT_SUBMITTED_SAME_PASS')
