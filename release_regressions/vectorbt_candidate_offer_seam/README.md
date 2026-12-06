@@ -39,3 +39,5 @@ Its `comparison.json` captures both aggregate results and rail-level output
 hashes for review; it never designates an aggregate match as Dry Run parity.
 
 The default required CI runs only the small packet contract tests for both windows. It does not load VectorBT, fetch history, or claim candidate parity. The historical comparison still needs independent native candidate receipts for both windows. Never use previously settled fills as the missing packet.
+
+The v1 archive schema only accepts observations in the first minute after the close. It is not a reader for every current runtime receipt. Do not round late observations into this window or turn them into NO_OFFER. Full parity needs an independently verified eligibility/readiness contract for late observations with their original clocks.
