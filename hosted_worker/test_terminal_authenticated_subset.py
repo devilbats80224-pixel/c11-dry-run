@@ -1,5 +1,7 @@
 """No whole-quarter resend for one missing minute; fragment seals never invent originals."""
 from pathlib import Path
+import json
+import os
 import sys
 from time import monotonic
 from types import SimpleNamespace as N,ModuleType
@@ -12,13 +14,34 @@ from shared_native_budget import SharedNativeBudget
 from native_primary_lane import NativePrimaryLane
 from primary_only_route import PrimaryMinuteJob
 from shared_history_forwarder import SharedHistoryForwarder
+archive_dir=os.getenv('C11_ARCHIVED_STBL_FIXTURE')
+archive=None
+tapes={}
 E=Q*900
+if archive_dir:
+    from capture import digest
+    archive=json.loads((Path(archive_dir)/'WIRE_PRIVATE.json').read_bytes())
+    E=archive['E']
+    tapes={row['timeframe']:row for row in archive['actual_public_receipts']}
+    for receipt in tapes.values():
+        body={k:v for k,v in receipt.items() if k!='row_sha256'}
+        assert digest(body)==receipt['row_sha256'] and receipt['symbol']=='STBLUSDT', 'C11_ARCHIVED_TERMINAL_RECEIPT_PIN'
+    one=tapes['1m']
+    assert one['receive_ms']==E+783 and one['reported_http']==200, 'C11_ARCHIVED_TERMINAL_SOURCE_CLOCK'
+    terminal=tuple(row for row in one['raw_kline_rows'] if E-Q<=row[0]<E)
+    assert tuple(row[0] for row in terminal)==tuple(range(E-Q,E,M)), 'C11_ARCHIVED_TERMINAL_GRID'
+    assert digest(terminal)=='5b21e182678e0a39c449495ddde88ed9a01a112cb0dfa5350194ff527c3167fa', 'C11_ARCHIVED_TERMINAL_ROWS_CHANGED'
+    raw_by_open={row[0]:row for row in terminal}
+def payload(t):
+    if archive:
+        return raw_by_open[t]
+    return [t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0']
 start=E-Q
 hole=E-4*M
 lo,hi=hole-M,hole+M
 clock=E+11000
-sym='SYNTHUSDT'
-scope=Scope('SYNTH/USDT:USDT',sym,10,E,E+40_000)
+sym='STBLUSDT' if archive else 'SYNTHUSDT'
+scope=Scope(sym[:-4]+'/USDT:USDT',sym,10,E,E+40_000)
 fact=N(symbol=sym,generation=10,boundary=E)
 store=CausalBars(':memory:')
 owner=N(run=N(wall=lambda:clock,closed=False,queue=N(inflight={},protection_due=lambda:False),
@@ -56,7 +79,7 @@ def receive(a,b,token,subset=None):
     wire.waiting[token]=[socket,job,hold,monotonic()+2,clock]
     clock=later
     lane.pending.pending[(sym,a,b)]=(job,witness,socket)
-    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in (range(a,b,M) if subset is None else subset)]
+    rows=[payload(t) for t in (range(a,b,M) if subset is None else subset)]
     wire.inbound(dict(tag=token,status=200,used=3,rows=rows,wire_ms=E+8010,received=E+8100))
     lane.pending.drain(lane.complete)
 receive(start,lo,'a'*32)
@@ -121,7 +144,7 @@ def resolve(left,right,opens):
     tag=socket.tag
     grant=wire.waiting[tag][4]
     assert tag in wire.physical and grant is not None
-    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in opens]
+    rows=[payload(t) for t in opens]
     wire.inbound(dict(tag=tag,status=200,used=3,rows=rows,wire_ms=grant+1,received=grant+2))
     lane.pending.drain(lane.complete)
 resolve(a,b+M,(a,))
@@ -137,6 +160,11 @@ resolve(b,b+M,(b,))
 assert not lane.pending.pending
 restored=lane.typed_terminal_receipt(scope,clock)
 assert restored is not None and len(restored.raw)==15
+if archive:
+    assert digest(restored.raw)==digest(terminal), 'C11_ARCHIVED_TERMINAL_CUSTODY_CHANGED'
+    committed=db.range(sym,M,start,E,clock)
+    assert len(committed)==15 and all(b.close==float(r[4]) for b,r in zip(committed,terminal))
+    print('C11_ARCHIVED_STBL_ACTUAL_TERMINAL_BYTES_DURABLY_COMMITTED',flush=True)
 assert restored.matches_scope(scope,clock)
 assert not restored.matches_scope(Scope(scope.pair,sym,11,E,scope.expires),clock)
 assert not restored.matches_scope(Scope('WRONG/USDT:USDT',sym,10,E,scope.expires),clock)
@@ -157,13 +185,27 @@ if Path('/opt/c11_worker/strategy').is_dir():
     from causal_bars import FIVE as F,SegmentStart
     from warm_release_binding import WarmReleaseBinding
     history=E-260*Q
-    db.record(sym,Q,tuple(ClosedBar(t,t+Q,100.,101.,99.,100.+.1*((t//Q)%9-4),150.,15000.)
-                           for t in range(history,start,Q)))
-    seg=SegmentStart(sym,history,history)
+    if archive:
+        seed=json.loads((Path(archive_dir)/'STBL_SEED.json').read_bytes())
+        assert seed['symbol']==sym and seed['artifact_available_ms']<E
+        checkpoint=RpdState.restore(json.dumps(seed['rpd_state']))
+        seg=SegmentStart(sym,seed['origin_ms'],seed['origin_ms'])
+        assert checkpoint.next_open==seed['end_ms']
+        for width,tf in ((Q,'15m'),(F,'5m')):
+            tape=tapes[tf]
+            assert tape['receive_ms']<clock
+            prior=tuple(ClosedBar(r[0],tape['receive_ms'],*(float(r[k]) for k in (1,2,3,4,5,7)))
+                        for r in tape['raw_kline_rows'] if r[0]<start)
+            assert prior and prior[-1].open_ms==start-width
+            db.record(sym,width,prior)
+    else:
+        db.record(sym,Q,tuple(ClosedBar(t,t+Q,100.,101.,99.,100.+.1*((t//Q)%9-4),150.,15000.)
+                               for t in range(history,start,Q)))
+        seg=SegmentStart(sym,history,history)
+        checkpoint=RpdState.start(seg)
+        for t in range(history,start,F):
+            checkpoint.advance(ClosedBar(t,t+F,100.,101.,99.,100.,50.,5000.),t+F)
     db.set_segment(seg)
-    checkpoint=RpdState.start(seg)
-    for t in range(history,start,F):
-        checkpoint.advance(ClosedBar(t,t+F,100.,101.,99.,100.,50.,5000.),t+F)
     with db.db:
         db.db.execute('INSERT INTO rpd_checkpoint VALUES (?,?)',(sym,checkpoint.pack()))
     bot=owner.worker.freqtrade
@@ -201,12 +243,29 @@ if Path('/opt/c11_worker/strategy').is_dir():
     strategy.primary_inputs=primary_inputs
     adviser=NativeEntryOwner(trusted_owner_input=lambda p,end,f,callback:warm.publish(scope,f,callback),
                              record=lambda p,status:calls.append((p,status)))
-    result=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
-    again=adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+    def decide_twice():
+        return tuple(adviser.advise(strategy,strategy.populate_entry_trend,frame,{'pair':scope.pair})
+                     for _ in range(2))
+    if archive:
+        from entry_verdict_receipt import DIAGNOSTIC_SINK,accepted_verdict_event
+        events=[]
+        sink_token=DIAGNOSTIC_SINK.set(lambda raw:events.append(json.loads(raw)))
+        try:
+            with patch('entry_verdict_receipt.time',N(time_ns=lambda:clock*1_000_000)):
+                result,again=decide_twice()
+        finally:
+            DIAGNOSTIC_SINK.reset(sink_token)
+        assert len(events)==1 and accepted_verdict_event(events[0]), 'C11_ARCHIVED_STBL_NATIVE_RECEIPT_NOT_UNIQUE'
+        assert (events[0]['symbol'],events[0]['end_ms'],events[0]['observed_ms'])==(sym,E,clock)
+        assert E<=events[0]['observed_ms']<scope.expires and events[0]['reason']=='NO_PRIMARY_SIGNAL'
+    else:
+        result,again=decide_twice()
     assert len(verified_inputs)==1 and calls==[(scope.pair,'ORIGINAL_NATIVE_CALLBACK'),
                 (scope.pair,'HOLD_ALREADY_DRAINED')],('C11_SPARSE_ORIGINAL_CALLBACK_NOT_ONCE',calls)
     assert result['enter_long'].iloc[-1] in (0,1) and again['enter_long'].iloc[-1]==0
     print('C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT',flush=True)
+    if archive:
+        print('C11_ARCHIVED_STBL_INSTALLED_ORIGINAL_STRATEGY_RECEIPT_ONCE',flush=True)
 
 # The sealed child's route receives a distinct terminal-only mode flag. Its
 # provider contract keeps sparse rows only under the explicitly parsed mode.
@@ -222,7 +281,7 @@ async def assert_terminal_child():
     descriptor=scheduled.child()
     assert descriptor.get('terminal_subset') is True and 'sweep_subset' not in descriptor
     params=decode_page(descriptor)
-    rows=[[t,'100','101','99','100','10',t+M-1,'1000',1,'0','0','0'] for t in (lo,hi)]
+    rows=[payload(t) for t in (lo,hi)]
     async def provider(query):
         assert query==params
         probe=context.get()

@@ -458,8 +458,14 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1
+        fixture_test_name=$test_name
         set --
         case "$test_name" in
+          archived-stbl-terminal-receipt)
+            fixture_test_name=test_terminal_authenticated_subset.py
+            set -- --mount "type=bind,src=$out/warm/warm_fixture,dst=/archived-stbl,readonly" \
+                -e C11_ARCHIVED_STBL_FIXTURE=/archived-stbl
+            ;;
           test_primary_entry_hour_isolation.py|test_approved_ake_weak_exit.py|test_ake_unseeded_route.py)
             set -- --mount "type=bind,src=$out/c11-history-public,dst=/c11-history-public,readonly" \
                 --mount "type=bind,src=$d/../release_regressions/historical_public_inputs.py,dst=/ake-input-tools/historical_public_inputs.py,readonly" \
@@ -511,7 +517,7 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
         if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
             "$@" \
-            --mount "type=bind,src=$d/$test_name,dst=/provenance-test.py,readonly" \
+            --mount "type=bind,src=$d/$fixture_test_name,dst=/provenance-test.py,readonly" \
             --entrypoint python "$image" -B -c '
 import runpy,sys
 # Fixtures are mounted outside the sealed package; the actual entry
@@ -763,6 +769,12 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     '- Expected: first observed reason exactly once; no claim under an earlier refusal and no guess when the hook was not reached.' \
                     "- Actual / first confirmed reason: ${failure:-see isolated fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
+            if [ "$test_name" = archived-stbl-terminal-receipt ]; then
+                printf '%s\n' '### C11 exact archived STBL contingency' \
+                    '- Failed step: pinned archive minute intake, metered fallback and installed original strategy.' \
+                    '- Expected: exact 15 retained minutes and one same-window native receipt; no duplicated advice.' \
+                    '- Actual / first confirmed cause: inspect the isolated assertion in the preceding test log.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
             if [ "$test_name" = test_terminal_authenticated_subset.py ]; then
                 failure="$(grep -E '^AssertionError:' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; inspect packaged fixture traceback}"
@@ -802,6 +814,14 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
             exit 2
         fi
         cat "$provenance_log"
+        if [ "$test_name" = archived-stbl-terminal-receipt ]; then
+            if [ "$(grep -Fxc C11_ARCHIVED_STBL_ACTUAL_TERMINAL_BYTES_DURABLY_COMMITTED "$provenance_log")" != 1 ] ||
+               [ "$(grep -Fxc C11_ARCHIVED_STBL_INSTALLED_ORIGINAL_STRATEGY_RECEIPT_ONCE "$provenance_log")" != 1 ]; then
+                printf '%s\n' '### C11 archived STBL receipts missing' \
+                    '- Expected: one exact archived durability marker and one original strategy receipt; actual: at least one marker missing or repeated.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+                return 1
+            fi
+        fi
         if [ "$test_name" = test_terminal_authenticated_subset.py ]; then
             if [ "$(grep -Fxc C11_SPARSE_INSTALLED_ORIGINAL_STRATEGY_ONCE_RETRY_EXACT "$provenance_log")" != 1 ]; then
                 printf '%s\n' '### C11 sparse canonical callback missing' \
@@ -812,7 +832,7 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
         fi
     )
     set --
-    for test_name in test_incumbent_original_atr_projection.py test_entry_archive_half_custody.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_late_candidate_terminal_data.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_original_prewire_reason.py test_history_rejection.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_paper_docker_worker_proof.py test_paper_docker_native_lock.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_incumbent_original_atr_projection.py test_entry_archive_half_custody.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py archived-stbl-terminal-receipt test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_late_candidate_terminal_data.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_original_prewire_reason.py test_history_rejection.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_paper_docker_worker_proof.py test_paper_docker_native_lock.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set -- "$@" "$test_name"
     done
     package_pool 3 "$out/packaged-proof-cases" "${GITHUB_STEP_SUMMARY:-/dev/null}" run_packaged_proof_case "$@"
