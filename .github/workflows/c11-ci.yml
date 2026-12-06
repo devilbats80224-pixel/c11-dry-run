@@ -241,6 +241,21 @@ jobs:
           else
             python3 -I -B release_regressions/run_required_cases.py
           fi
+      - name: Check pinned candidate-offer snapshots for both windows
+        run: |
+          log="$RUNNER_TEMP/c11-candidate-offer-contract.log"
+          if ! python3 -B release_regressions/vectorbt_candidate_offer_seam/test_offer_adapter.py -v >"$log" 2>&1; then
+            {
+              echo '### C11 archived candidate offer contract failed'
+              echo 'Step: verify an independent, complete candidate packet without running history.'
+              echo 'Expected: both windows accept their pinned complete packet, reject missing or incorrect routes, and never import expected fills as candidate input.'
+              echo 'Actual / first confirmed cause: see the first failing synthetic case below.'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Run offline OI20 handoff and native Freqtrade together
         env:
           FT_IMAGE: docker.io/freqtradeorg/freqtrade@sha256:956c03780934eeb93734a1f352e7e150b73becdafa3767a947a25ad2422fba2e
