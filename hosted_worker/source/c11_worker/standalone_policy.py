@@ -205,7 +205,16 @@ class StandalonePolicy:
                 return unavailable_order_fact('ENTRY_FACTS_STRUCTURE_UNAVAILABLE')
             if not m5:
                 return unavailable_order_fact('ENTRY_FACTS_CURRENT_5M_UNAVAILABLE')
-            if not h1:
+            hour_quote = h1[0].quote if h1 else None
+            if hour_quote is None and now >= end + MINUTE:
+                # Ordinary entries keep the direct venue-hour path. A valid
+                # late handoff does not make a second request here: reuse only
+                # the exact prior closed hour's admitted causal minute basis.
+                from closed_minute_basis import project_closed_minutes
+                quarters = project_closed_minutes(self.bars, symbol, QUARTER, hour-HOUR, hour, now)
+                if quarters:
+                    hour_quote = math.fsum(row.quote for row in quarters)
+            if hour_quote is None:
                 return unavailable_order_fact('ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
             close = structure[-1].close
             # Archived entry uses the same-E close as the basis for STRUCT40.
@@ -231,7 +240,7 @@ class StandalonePolicy:
             wallet = bot.wallets.get_total_stake_amount()
             free = bot.wallets.get_available_stake_amount()
             return EntryFacts(pair, symbol, end, clock.signal_close, wallet, free, m5[0].quote,
-                              h1[0].quote, meta, tiers, tuple(positions), rule == 'STRUCT40', half, True)
+                              hour_quote, meta, tiers, tuple(positions), rule == 'STRUCT40', half, True)
         except INPUT_ERRORS:
             return unavailable_order_fact('ENTRY_FACTS_EVIDENCE_ERROR')
 

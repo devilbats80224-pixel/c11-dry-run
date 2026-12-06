@@ -348,3 +348,59 @@ print('C11_APPROVED_ARCHIVE_AKE_SWEEP_NATIVE_ORDER_PLAN_MATCHES')
 from pathlib import Path
 if Path('/c11-history-public').is_dir():
     print('C11_HOSTED_PUBLIC_AKE_CANDLES_REACH_NATIVE_SWEEP_SIZING')
+
+
+def late_closed_minute_prior_hour_case(case, late=True):
+    from causal_bars import CausalBars, ClosedBar, FIVE, HOUR, MINUTE, QUARTER
+    from c11_primary_decision_seam_v1.primary_seam import Scope
+    from entry_verdict_receipt import ORDER_FACT
+    from freqtrade.persistence import Trade
+    from runtime_facts import EntryClock
+    e=1796561100000
+    hour=e//HOUR*HOUR
+    now=e+(892482 if late else 8000)
+    expiry=e+(QUARTER if late else MINUTE)
+    p=object.__new__(StandalonePolicy)
+    p.slots=N(ready=True)
+    p.bars=bars=CausalBars(':memory:')
+    bot=N(exchange=N(),wallets=N(get_total_stake_amount=lambda:1000.,
+                                get_available_stake_amount=lambda:1000.))
+    bar=lambda t,w,asof,quote:ClosedBar(t,asof,.9229,.93,.91,.9229,25.,quote)
+    try:
+        rows=tuple(bar(t,MINUTE,now+1 if case=='future' and i==59 else now-1,10+i)
+                   for i,t in enumerate(range(hour-HOUR,hour,MINUTE))
+                   if not (case=='missing' and i==40))
+        bars.record('MAGICUSDT',MINUTE,rows)
+        for width,count in ((MINUTE,30),(FIVE,1)):
+            bars.record('MAGICUSDT',width,tuple(bar(t,width,now-1,100.)
+                         for t in range(e-count*width,e,width)))
+        if case=='native':
+            bars.record('MAGICUSDT',HOUR,(bar(hour-HOUR,HOUR,now-1,4567.),))
+        with patch('time.time_ns',return_value=now*1000000), \
+             patch('standalone_policy.structure40',return_value=('NO_STRUCT40',0.)), \
+             patch('standalone_policy.archived_half',return_value=False), \
+             patch('standalone_policy.market_meta',return_value=({},())), \
+             patch.object(Trade,'get_open_trades',return_value=[]):
+            features={'scope':Scope('MAGICUSDT',e),'valid_until_ms':expiry}
+            token=ORDER_FACT.set(reason:=[None])
+            try:
+                f=p.entry_facts(bot,'MAGIC/USDT:USDT',features,
+                    entry_clock=EntryClock('MAGIC/USDT:USDT',e,.9229,expiry,True))
+            finally:
+                ORDER_FACT.reset(token)
+        # Reconstruction may be read-only; never re-label a cached venue 1h row.
+        assert bool(bars.range('MAGICUSDT',HOUR,hour-HOUR,hour,now))==(case=='native')
+        return (f.q1h if f else None),reason[0]
+    finally:
+        bars.db.close()
+
+
+magic_hour=late_closed_minute_prior_hour_case('complete')
+assert magic_hour==(2370.,None), (
+    'C11_LATE_MAGIC_EXACT_CLOSED_HOUR_PROJECTION_NOT_USED',
+    'expected 2370 quote from already admitted prior-hour minutes', 'actual', magic_hour)
+assert late_closed_minute_prior_hour_case('native')==(4567.,None)
+assert late_closed_minute_prior_hour_case('missing')==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
+assert late_closed_minute_prior_hour_case('future')==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
+assert late_closed_minute_prior_hour_case('complete',late=False)==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
+print('C11_RETAINED_LATE_ENTRY_PRIOR_HOUR_FROM_EXACT_ADMITTED_MINUTES')

@@ -90,6 +90,21 @@ PAPER_ARCHIVE_SIZING_ONLY = {
 }
 
 
+# Exact live-paper late sizing evidence; archive reachability is still checked.
+PAPER_LATE_PRIOR_HOUR_ONLY = {
+    'hosted_worker/source/c11_worker/standalone_policy.py': (
+        frozenset(('dd33b7921d7290775216c4e8b6b33b92a1d7bb805db7f8a71e651b4a19b72ffc',
+                   '3705c205282415dbca9f3c320313cc68fcbc018e3f79f3b91b0b08152f62725f')),
+        'a377d037cfec3d90c071215657c1a1b26dae3d79b9ad6e784d194deb9df04bf7'),
+}
+
+
+def late_prior_hour_transition(path,before,after):
+    pinned=PAPER_LATE_PRIOR_HOUR_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 # Exact late observability follow-up. Native reachability is still checked
 # independently below; an altered byte invalidates historical reuse.
 PAPER_LATE_DIAGNOSTICS_ONLY = {
@@ -309,6 +324,7 @@ def verify_scope(base,exact):
              or retained_minute_prefix_transition(path,before,after)
              or terminal_five_projection_transition(path,before,after)
              or late_exact_anchor_transition(path,before,after)
+             or late_prior_hour_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
