@@ -60,6 +60,7 @@ class Lane:
         self.last_offer_reason=None
         self.archive_retry_eligible=False
         self.receipt_authority=None
+        self.pre_go_denial=None
     def offer(self,job):
         return self.wire.offer(self,job)
     def tick(self):
@@ -178,11 +179,20 @@ class SharedHistoryForwarder:
                       response_ms=received if type(received) is int else None)
         if valid_keys and x['status'] in (418,429):
             self.budget.optional_wire_fault(x['status'],60000)
-        authority = owner_may_receive(lane,job,sent)
+        denial = None
+        classify = getattr(lane,'pre_go_denial',None)
+        if (sent is None and set(x)=={'ready','abi'} and type(x['abi']) is int
+                and x['abi']>=3 and callable(classify)):
+            denial = classify(job)
+            authority = denial is None
+        else:
+            authority = owner_may_receive(lane,job,sent)
         parent_now = monotonic()
         if not authority or parent_now >= delivery_until:
             reason = ('SCOPE_AND_PARENT_DELIVERY_EXPIRED' if not authority and parent_now >= delivery_until
                       else 'SCOPE_INVALID_AT_READ' if not authority else 'PARENT_DELIVERY_EXPIRED')
+            if denial is not None:
+                evidence['pre_go_scope_reason'] = denial
             margin_ms = round((delivery_until-parent_now)*1000)
             self.audit(job,'REPLY_REJECTED',reason,
                        parent_delivery_margin_ms=max(-600000,min(600000,margin_ms)),**evidence)
