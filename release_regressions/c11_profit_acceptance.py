@@ -1,6 +1,7 @@
 """Compare frozen reference results only after a separately run native paper ledger."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -57,13 +58,66 @@ def strings(values):
     return {k: str(v) for k, v in values.items()}
 
 
-def compare_window(window, reference_events, reference_done, candidate):
+def wallet_snapshot(events, *, terminal, decisions=None, expected_decision_keys=None,
+                    pending_orders=None, window):
+    counts = Counter(e['event'] for e in events)
+    realized = defaultdict(Decimal)
+    for e in events:
+        if e['realized'] is not None:
+            realized[e['symbol'], e['entry_E']] += number(e['realized'])
+    row = dict(entries=counts['ENTRY'], closed_positions=counts['EXIT'],
+               partial_exits=counts['PARTIAL_EXIT'], open_positions=len(terminal),
+               pending_orders=(pending_orders if type(pending_orders) is int and pending_orders >= 0 else None),
+               realized_profit=str(sum((x for x in realized.values() if x > 0), Decimal(0))),
+               realized_loss=str(sum((x for x in realized.values() if x < 0), Decimal(0))),
+               realized_net=str(sum(realized.values(), Decimal(0))),
+               candidate_count=None, evaluated=None, accepted=None, no_signal=None,
+               strategy_rejected=None, strategy_reject_reasons=None, not_evaluated_reasons=None,
+               decision_evidence='NOT_PROVEN')
+    if expected_decision_keys is None:
+        return row
+    row['decision_evidence'] = 'INVALID'
+    if type(decisions) is not list or not decisions:
+        return row
+    seen = set()
+    disposition, reject, missing = Counter(), Counter(), Counter()
+    for item in decisions:
+        if (type(item) is not dict or set(item) != {'symbol', 'bar_E', 'outcome', 'reason'}
+                or type(item['symbol']) is not str or not item['symbol']
+                or type(item['bar_E']) is not int or not window[0] <= item['bar_E'] < window[1]
+                or type(item['outcome']) is not str or type(item['reason']) is not str
+                or not item['reason'] or item['outcome'] not in {
+                    'ACCEPTED', 'NO_SIGNAL', 'STRATEGY_REJECTED', 'NOT_EVALUATED', 'NOT_DUE'}):
+            return row
+        key = item['symbol'], item['bar_E']
+        if key in seen:
+            return row
+        seen.add(key)
+        disposition[item['outcome']] += 1
+        if item['outcome'] == 'STRATEGY_REJECTED':
+            reject[item['reason']] += 1
+        elif item['outcome'] == 'NOT_EVALUATED':
+            missing[item['reason']] += 1
+    if seen != expected_decision_keys:
+        return row
+    row.update(candidate_count=len(seen), decision_evidence='MATCHED_INDEPENDENT_EXPECTED_KEYS',
+               evaluated=len(seen)-disposition['NOT_EVALUATED']-disposition['NOT_DUE'],
+               accepted=disposition['ACCEPTED'], no_signal=disposition['NO_SIGNAL'],
+               strategy_rejected=disposition['STRATEGY_REJECTED'],
+               strategy_reject_reasons=dict(sorted(reject.items())),
+               not_evaluated_reasons=dict(sorted(missing.items())))
+    return row
+
+
+def compare_window(window, reference_events, reference_done, candidate, *, expected_decision_keys=None):
     start, stop = WINDOWS[window]
     ref = totals(reference_events)
     require(close(ref['realized_net'], reference_done['realized'], TOLERANCE), 'FROZEN_REALIZED_MISMATCH')
     report = dict(window=window, start_ms=start, stop_exclusive_ms=stop,
                   reference=strings(ref), candidate=None, net_difference=None,
-                  first_execution_difference=None, reason=None)
+                  first_execution_difference=None, reason=None,
+                  snapshots={'reference': wallet_snapshot(reference_events, terminal=reference_done['terminal'],
+                                                          window=(start, stop)), 'candidate': None})
     if candidate is None or candidate.get('scope') != 'NATIVE_ISOLATED_PAPER_EXECUTION':
         return dict(report, status='NOT_PROVEN', reason='NO_NATIVE_ISOLATED_LEDGER')
     if (candidate.get('window') != [start, stop]
@@ -89,6 +143,11 @@ def compare_window(window, reference_events, reference_done, candidate):
     terminal = candidate['terminal_positions']
     terminal_same = (expected_terminal.keys() == terminal.keys() and
                      all(close(q, terminal[k], TOLERANCE) for k, q in expected_terminal.items()))
+    report['snapshots']['candidate'] = wallet_snapshot(
+        events, terminal=terminal, window=(start, stop),
+        decisions=candidate.get('candidate_decisions'),
+        expected_decision_keys=expected_decision_keys,
+        pending_orders=candidate.get('pending_orders'))
     difference = actual['realized_net'] - ref['realized_net']
     result = compare_execution(reference_events, candidate)
     first = earliest(reference_events, events, result)
