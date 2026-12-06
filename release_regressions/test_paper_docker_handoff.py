@@ -198,3 +198,81 @@ class DockerPaperHandoffTests(unittest.TestCase):
                       dict(state='NATIVE_ISOLATED_ORIGINAL_DECISION')):
             with self.subTest(patch=patch),self.assertRaises(ReadinessError):
                 verify_final_image_proofs(image,scope,'f'*64,isolated,dict(incumbent,**patch))
+
+
+class OccupiedShutdownParityTests(unittest.TestCase):
+    def setUp(self):
+        from hashlib import sha256
+        import sqlite3
+
+        def tradebook():
+            db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
+            db.executescript("""
+                CREATE TABLE trades(id INTEGER PRIMARY KEY, pair TEXT NOT NULL, is_open INTEGER NOT NULL,
+                                    amount REAL, open_rate REAL, max_rate REAL, stop_loss REAL);
+                CREATE TABLE orders(id INTEGER PRIMARY KEY, ft_trade_id INTEGER NOT NULL,
+                                    ft_is_open INTEGER NOT NULL, status TEXT NOT NULL);
+                CREATE TABLE trade_custom_data(id INTEGER PRIMARY KEY, value TEXT);
+                INSERT INTO trades VALUES(13,'ALPHA/USDT:USDT',1,234,0.006149,0.006199,0.005781);
+                INSERT INTO trades VALUES(14,'BETA/USDT:USDT',1,4463.4,0.02737,0.02767,0.02573);
+                INSERT INTO orders VALUES(3,13,0,'closed'),(4,14,0,'closed');
+                INSERT INTO trade_custom_data VALUES(1,'retained');
+                """)
+            return db
+
+        self.b, self.a = tradebook(), tradebook()
+        self.a.execute('UPDATE trades SET max_rate=0.02768 WHERE id=14')
+        self.digest = lambda db: sha256(''.join(row+'\n' for row in db.iterdump()).encode()).hexdigest()
+        self.risk = [[13, 2000, 2000, 'e'*64], [14, 2000, 2000, 'f'*64]]
+        self.prices = {(14, 'BETA/USDT:USDT'): ['0.02768']}
+
+    def proof(self, db):
+        return dict(state='EXACT_READONLY_RESTORE', source_db_versions_stable=True, open=2,
+                    orders_open=0, unconfirmed=0, ledger_binding='a'*64,
+                    held_position_fingerprint='b'*64, held_risk=self.risk,
+                    restored_full_logical_hashes={'trades.c11.paper.sqlite': self.digest(db),'intents.sqlite':'c'*64})
+
+    def run_exact(self, **overrides):
+        from paper_docker_handoff import reconcile_shutdown_mark_only
+        x = dict(before=self.proof(self.b), stopped=self.proof(self.a), before_book=self.b,
+                 stopped_book=self.a, accepted_quotes=self.prices)
+        return reconcile_shutdown_mark_only(**dict(x, **overrides))
+
+    def test_shutdown_commits_one_authentic_native_high_preserving_every_other_field(self):
+        from host_release_readiness import compare_paper_snapshot
+        with self.assertRaisesRegex(ReadinessError, 'C11_HOST_PAPER_CHANGED_BEFORE_START'):
+            compare_paper_snapshot(self.proof(self.b), self.proof(self.a))
+        self.assertEqual(self.run_exact(), (14,))
+        self.assertEqual(self.a.execute('SELECT max_rate FROM trades WHERE id=14').fetchone(), (0.02768,))
+
+    def test_max_without_matching_original_market_observation_is_refused(self):
+        for prices in ({}, {(14, 'OTHER'): ['0.02768']}, {(14,'BETA/USDT:USDT'): ['0.02769']}):
+            with self.subTest(prices=prices), self.assertRaisesRegex(ReadinessError, 'C11_STOPPED_MARK_UNATTESTED'):
+                self.run_exact(accepted_quotes=prices)
+
+    def test_book_rejects_trade_order_or_nontrade_metadata_drift(self):
+        for sql in ('UPDATE trades SET amount=0 WHERE id=14','UPDATE trades SET open_rate=0.02768 WHERE id=14',
+                    'UPDATE trades SET stop_loss=0.02 WHERE id=14','UPDATE orders SET status=\'open\' WHERE id=4',
+                    'UPDATE trade_custom_data SET value=\'changed\'','DELETE FROM orders WHERE id=4',
+                    'INSERT INTO orders VALUES(5,14,0,\'closed\')'):
+            with self.subTest(sql=sql):
+                self.a.execute('SAVEPOINT exact_case')
+                self.a.execute(sql)
+                with self.assertRaisesRegex(ReadinessError, 'C11_STOPPED_BOOK_NON_MARK_CHANGE'):
+                    self.run_exact()
+                self.a.execute('ROLLBACK TO exact_case')
+                self.a.execute('RELEASE exact_case')
+
+    def test_fails_closed_on_pending_new_intent_risk_or_unpinned_book(self):
+        for change in ({'orders_open':1},{'unconfirmed':1},{'held_risk':[]},{'open':1},
+                       {'ledger_binding':'0'*64},{'held_position_fingerprint':'0'*64},
+                       {'restored_full_logical_hashes':{'trades.c11.paper.sqlite':'0'*64,'intents.sqlite':'c'*64}},
+                       {'restored_full_logical_hashes':{'trades.c11.paper.sqlite':self.digest(self.a),'intents.sqlite':'0'*64}}):
+            with self.subTest(change=change), self.assertRaises(ReadinessError):
+                self.run_exact(stopped=dict(self.proof(self.a),**change))
+
+    def test_decreasing_max_still_refused_even_if_price_was_observed(self):
+        self.a.execute('UPDATE trades SET max_rate=0.02766 WHERE id=14')
+        with self.assertRaisesRegex(ReadinessError, 'C11_STOPPED_MARK_UNATTESTED'):
+            self.run_exact(accepted_quotes={(14,'BETA/USDT:USDT'): ['0.02766']})

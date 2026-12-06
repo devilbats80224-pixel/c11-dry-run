@@ -31,6 +31,108 @@ def verified_handoff(ci, backup, current, rollback, offline, *, read_scope, auth
     return dict(plan, state='PAPER_DOCKER_HANDOFF_PLAN_NOT_STARTED')
 
 
+
+def reconcile_shutdown_mark_only(*, before, stopped, before_book, stopped_book, accepted_quotes):
+    """Validate one final stopped book, without changing either book or granting launch.
+
+    Caller holds the host cutover lock, proves zero writers and independently
+    restores the stopped snapshot. The quote attestation must come from original
+    market observations scoped to each retained trade (not from the changed
+    max_rate itself). Both SQLite readers expose the backed-up native contents.
+    """
+    from decimal import Decimal, InvalidOperation
+    from hashlib import sha256
+    import re
+    import sqlite3
+    from host_release_readiness import compare_paper_snapshot
+
+    compare_paper_snapshot(before, before)
+    compare_paper_snapshot(stopped, stopped)
+    reason = 'C11_STOPPED_BOOK_NON_MARK_CHANGE'
+    hashes = 'restored_full_logical_hashes'
+    names = ('trades.c11.paper.sqlite', 'intents.sqlite')
+    require(all(before[k] == stopped[k] for k in
+                ('ledger_binding', 'open', 'held_position_fingerprint'))
+            and before[hashes][names[1]] == stopped[hashes][names[1]], reason)
+    held = before.get('held_risk')
+    require(type(held) is list and held == stopped.get('held_risk')
+            and len(held) == before['open'], 'C11_STOPPED_NATIVE_RISK_CHANGED')
+    held_ids = []
+    for r in held:
+        require(type(r) is list and len(r) == 4
+                and all(type(k) is int and k > 0 for k in r[:3])
+                and type(r[3]) is str and re.fullmatch('[a-f0-9]{64}',r[3]),
+                'C11_STOPPED_NATIVE_RISK_CHANGED')
+        held_ids.append(r[0])
+    require(len(held_ids) == len(set(held_ids)), 'C11_STOPPED_NATIVE_RISK_CHANGED')
+    require(type(accepted_quotes) is dict, 'C11_STOPPED_MARK_UNATTESTED')
+
+    def digest(book):
+        h = sha256()
+        for row in book.iterdump():
+            h.update(row.encode() + b'\n')
+        return h.hexdigest()
+
+    def schema(book):
+        return list(book.execute('SELECT type,name,sql FROM sqlite_schema ORDER BY 1,2'))
+
+    def sql_ident(name):
+        return '"' + name.replace('"','""') + '"'
+
+    def val(x):
+        try:
+            d = Decimal(str(x))
+        except (InvalidOperation, ValueError):
+            return None
+        return d if d.is_finite() and d > 0 else None
+
+    try:
+        require(digest(before_book) == before[hashes][names[0]] and
+                digest(stopped_book) == stopped[hashes][names[0]],
+                'C11_STOPPED_BOOK_RECEIPT_MISMATCH')
+        structure = schema(before_book)
+        require(structure == schema(stopped_book), reason)
+        changes = []
+        seen_open = []
+        for kind,name,_ in structure:
+            if kind != 'table':
+                continue
+            qualified = sql_ident(name)
+            left = before_book.execute('SELECT * FROM ' + qualified + ' ORDER BY rowid')
+            right = stopped_book.execute('SELECT * FROM ' + qualified + ' ORDER BY rowid')
+            if name == 'trades':
+                columns = tuple(d[0] for d in left.description)
+                require({'id','pair','is_open','max_rate'} <= set(columns), reason)
+                idx, pair, open_, mark = (columns.index(k) for k in ('id','pair','is_open','max_rate'))
+            try:
+                for old, new in zip(left,right,strict=True):
+                    if name == 'trades' and old[open_] == 1:
+                        seen_open.append(old[idx])
+                    if old == new:
+                        continue
+                    require(name == 'trades' and old[open_] == 1 and old[idx] in held_ids
+                            and old[:mark]+old[mark+1:] == new[:mark]+new[mark+1:], reason)
+                    a,b = val(old[mark]),val(new[mark])
+                    offers = accepted_quotes.get((old[idx],old[pair]), ())
+                    require(type(offers) in (list,tuple) and a is not None and b is not None
+                            and a < b and b in {val(x) for x in offers},
+                            'C11_STOPPED_MARK_UNATTESTED')
+                    changes.append(old[idx])
+            except ValueError as e:
+                # zip length mismatch; keep custom ReadinessError intact.
+                from host_release_readiness import ReadinessError
+                if isinstance(e,ReadinessError):
+                    raise
+                raise ReadinessError(reason) from e
+        require(sorted(seen_open) == sorted(held_ids) and
+                digest(before_book) == before[hashes][names[0]] and
+                digest(stopped_book) == stopped[hashes][names[0]], reason)
+        return tuple(sorted(changes))
+    except sqlite3.Error as e:
+        from host_release_readiness import ReadinessError
+        raise ReadinessError('C11_STOPPED_BOOK_NOT_READABLE') from e
+
+
 def prepare_seal(ci, backup, current, rollback, offline, *, read_scope, authorizes,
                  verified_runtime, verified_catalog, now_ms):
     """Render bytes for a small read-only image layer after holder approval.
