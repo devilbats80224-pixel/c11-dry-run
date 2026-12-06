@@ -120,6 +120,21 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.terminal_five_projection_transition(path,before,current+b'# edit'))
             self.assertFalse(mod.terminal_five_projection_transition('other.py',before,current))
 
+    def test_unwired_requeue_requires_exact_sources_for_both_bases(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        previous='d46abe0cce3fdb0bfad2df9b1b8f7121183bf845'
+        case_ref='8aadddf4415bc0904d3e3ed5e75786ee2bab1340'
+        for path in mod.PAPER_UNWIRED_REQUEUE_ONLY:
+            current=subprocess.check_output(['git','show',f'{case_ref}:{path}'])
+            for ref in (mod.FRESH_ANCHOR,previous):
+                before=subprocess.check_output(['git','show',f'{ref}:{path}'])
+                with self.subTest(path=path,base=ref):
+                    self.assertTrue(mod.unwired_requeue_transition(path,before,current))
+                    self.assertFalse(mod.unwired_requeue_transition(path,before+b'# edit',current))
+                    self.assertFalse(mod.unwired_requeue_transition(path,before,current+b'# edit'))
+                    self.assertFalse(mod.unwired_requeue_transition('other.py',before,current))
+
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn("needs.archival-market-proof.result == 'success'",workflow)
