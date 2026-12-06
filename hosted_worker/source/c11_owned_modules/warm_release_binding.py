@@ -168,15 +168,32 @@ class WarmReleaseBinding:
             row=store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',
                                  (fact.symbol,)).fetchone()
             return row[0] if row else None
-        if raw_fives:
-            state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
-            checkpoint_payload=state.pack() if state is not None else None
-        else:
-            from rpd_checkpoint import RpdState
-            checkpoint_payload=checkpoint()
+        from rpd_checkpoint import RpdState
+        def exact_anchor():
+            row=store.db.execute('SELECT payload FROM rpd_quarter_anchor '
+                                 'WHERE symbol=? AND origin=? AND clock=?',
+                                 (fact.symbol,origin.open_ms,end)).fetchone()
+            return row[0] if row else None
+        checkpoint_payload=checkpoint()
+        cursor=RpdState.restore(checkpoint_payload) if checkpoint_payload is not None else None
+        use_exact_anchor=cursor is not None and cursor.next_open>end
+        if use_exact_anchor:
+            # The shared history owner can already have passed this close.
+            # Use only the immutable checkpoint captured at this exact close,
+            # never the newer state and never rewind the shared writer.
+            checkpoint_payload=exact_anchor()
             if checkpoint_payload is None:
                 return note('RPD_NOT_AT_CLOSE')
             state=RpdState.restore(checkpoint_payload)
+            if not origin.proven_at_ms<=state.observed<=now:
+                return note('RPD_NOT_AT_CLOSE')
+        elif raw_fives:
+            state=store.rpd_progress(fact.symbol,end,now,authority=still_ranked)
+            checkpoint_payload=state.pack() if state is not None else None
+        else:
+            if cursor is None:
+                return note('RPD_NOT_AT_CLOSE')
+            state=cursor
             if ((state.symbol,state.origin)!=(fact.symbol,origin.open_ms)
                     or state.observed>now or not end-QUARTER<=state.next_open<=end):
                 return note('RPD_NOT_AT_CLOSE')
@@ -206,7 +223,7 @@ class WarmReleaseBinding:
         def durable():
             return (get_ident()==self.owner and not store.db.in_transaction
                 and self.sc.adapter.ready.store is store and store.segment(fact.symbol)==origin
-                and checkpoint()==checkpoint_payload
+                and (exact_anchor() if use_exact_anchor else checkpoint())==checkpoint_payload
                 and store.range(fact.symbol,MINUTE,end-QUARTER,end,now)==minutes
                 and self.late_five_basis(store,fact.symbol,end,now)==(fives,raw_fives)
                 and self.late_quarter_prefix(store,fact.symbol,end,now)==prefix)

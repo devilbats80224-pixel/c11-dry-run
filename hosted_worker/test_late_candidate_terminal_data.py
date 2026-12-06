@@ -7,7 +7,7 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False, terminal_fives_missing=False):
+def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False, terminal_fives_missing=False, checkpoint_ahead=False):
     E=Q*800
     clock=[E+81_026]
     symbol='LATEUSDT'
@@ -99,7 +99,7 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
         from pandas import DataFrame,to_datetime
         row=N(symbol=symbol,pair=fact.pair,generation=fact.generation,rank=1,
               ratio=Decimal('.20119646'),received_at=1,classification_seen_ns=1,
-              expires_ns=(E+146_046)*1_000_000)
+              expires_ns=(E+(687_054 if checkpoint_ahead else 146_046))*1_000_000)
         bot=N(feed=N(latest_owner_observation=(row,)),observed_ranked=lambda r:r is row,
               config={'dry_run':True},native_paper_exchange=lambda:True,
               _owned_revisit_protection_completed=True,_owned_revisit_reconciled=True)
@@ -194,6 +194,26 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             fives,raw=warm.late_five_basis(store,symbol,E,wall())
             assert not raw and [r.open_ms for r in fives]==list(range(start,E,F))
             assert fives[0].quote==verified_quote,'C11_VERIFIED_FIVE_REPLACED'
+        if checkpoint_ahead:
+            # EIGEN-shaped: the full current close has landed, then a later
+            # authorized history pass advances the shared native cursor twice.
+            # An immutable E anchor captured by that advancement still exists.
+            clock[0]=E+642_276
+            for at in (E,E+F):
+                store.record(symbol,F,(ClosedBar(at,clock[0],149.,151.,148.,150.,50.,7550.),))
+            advanced=store.rpd_progress(symbol,E+2*F,wall())
+            assert advanced.next_open==E+2*F
+            before=advanced.pack()
+            anchor=store.db.execute('SELECT payload FROM rpd_quarter_anchor WHERE symbol=? AND origin=? AND clock=?',
+                                    (symbol,proof.open_ms,E)).fetchone()[0]
+            with store.db:
+                store.db.execute('DELETE FROM rpd_quarter_anchor WHERE symbol=? AND origin=? AND clock=?',
+                                 (symbol,proof.open_ms,E))
+            assert not warm.prepare_late_close(owner,fact),'C11_LATE_ADVANCED_CURSOR_WITHOUT_EXACT_ANCHOR_USED'
+            with store.db:
+                store.db.execute('INSERT INTO rpd_quarter_anchor VALUES (?,?,?,?)',(symbol,proof.open_ms,E,anchor))
+            assert warm.prepare_late_close(owner,fact),'C11_LATE_COMPLETE_CLOSE_LOST_TO_ADVANCED_RPD_CURSOR'
+            assert store.db.execute('SELECT payload FROM rpd_checkpoint WHERE symbol=?',(symbol,)).fetchone()==(before,)
         if early_rebind:
             # Old authority and absent current source both fail closed.
             bot.feed.latest_owner_observation=()
@@ -210,13 +230,13 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             bot.strategy.analyze_pair=lambda pair:offered.append(pair)
             assert scheduler.advise_managed_after_protection(bot,late_only=True)==1
             assert offered==[fact.pair]
-        elif not prior_minute_only and not terminal_fives_missing:
+        elif not prior_minute_only and not terminal_fives_missing and not checkpoint_ahead:
             assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
         assert not warm.prepare_late_close(owner,fact)
         packets=[json.loads(p) for p in observed]
-        assert [x['stage'] for x in packets]==([] if early_rebind else ['SOURCE_NOT_CURRENT','QUARTER_PREFIX_MISSING','READABLE'] if prior_minute_only else ['SOURCE_NOT_CURRENT','READABLE'])
+        assert [x['stage'] for x in packets]==([] if early_rebind else ['SOURCE_NOT_CURRENT','QUARTER_PREFIX_MISSING','READABLE'] if prior_minute_only else ['SOURCE_NOT_CURRENT','RPD_NOT_AT_CLOSE','READABLE'] if checkpoint_ahead else ['SOURCE_NOT_CURRENT','READABLE'])
         assert all(set(x)=={'schema','symbol','generation','end_ms','observed_ms','stage'}
                    for x in packets), 'C11_LATE_DIAGNOSTIC_UNEXPECTED_FIELDS'
         assert store.range(symbol,F,start,start+F,wall())[0].quote==verified_quote
@@ -306,4 +326,5 @@ case('quote-ulp',rotate_during_read=True)
 case('quote-ulp',early_rebind=True)
 case('quote-ulp',prior_minute_only=True)
 case('quote-ulp',advance_fives=1,terminal_fives_missing=True)
+case('quote-ulp',checkpoint_ahead=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')
