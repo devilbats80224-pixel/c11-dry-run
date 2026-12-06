@@ -40,7 +40,7 @@ def scenario(expected):
     elif expected=="PREWIRE_SCOPE_EXPIRED":
         now[0]=ticket.expires
     elif expected=="PREWIRE_SHARED_METER_REFUSED":
-        debit.optional_wire_fault(0,0)
+        debit.optional_wire_fault(429,1000)
     if expected=="unobserved":
         assert len(claims)==1
         future.set_exception(RuntimeError("synthetic exception before gate"))
