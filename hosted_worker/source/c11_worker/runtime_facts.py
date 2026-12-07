@@ -180,12 +180,20 @@ class NativeEvidence:
             # chronological holding evidence, not a restarted early replay.
             if owned_priority(bot,trade)!='NATIVE_HARD_CHECK_ONLY':
                 return None
-            basis = bot.archived_routes.evidence.exit(bot,trade,end_ms)
-            if (type(basis) is not CausalExitBasis or
-                    (basis.trade_id,basis.pair,basis.entry_ms,basis.active)!=(trade.id,trade.pair,entered,end_ms)):
-                return None
-            held = basis.state
-            state,atr,mark = held.old,held.atr,basis.previous_close
+            as_of=wall_ms()
+            if as_of>=end_ms+MINUTE:
+                sized=bot.archived_routes.evidence.entry_sizing(
+                    bot,trade,end_ms,entered,original_quantity,as_of)
+                if sized is None:
+                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ENTRY_CLOSE_UNAVAILABLE')
+                held,mark=sized
+            else:
+                basis = bot.archived_routes.evidence.exit(bot,trade,end_ms)
+                if (type(basis) is not CausalExitBasis or
+                        (basis.trade_id,basis.pair,basis.entry_ms,basis.active)!=(trade.id,trade.pair,entered,end_ms)):
+                    return None
+                held,mark=basis.state,basis.previous_close
+            state,atr = held.old,held.atr
             if (held.blocked or held.queue() or state.pending or atr.pending
                     or not state.held
                     or (state.last_E,atr.last_E)!=(end_ms,end_ms)

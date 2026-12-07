@@ -698,11 +698,11 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_incumbent_entry_evidence.py ]; then
-                failure="$(grep -Eo 'C11_INCUMBENT_FIRST_CAUSE_NOT_REPORTED|C11_INVARIANT_DIAGNOSTIC_MUST_NOT_SEND_ORDER' "$provenance_log" | head -1)"
+                failure="$(grep -Eo 'C11_INCUMBENT_FIRST_CAUSE_NOT_REPORTED|C11_INVARIANT_DIAGNOSTIC_MUST_NOT_SEND_ORDER|C11_EXPIRED_EXIT_BECAME_ACTIONABLE|C11_ENTRY_SIZING_FIXTURE_NO_EXACT_EXIT_STATE' "$provenance_log" | head -1)"
                 printf '%s\n' '### C11 original incumbent order facts' \
                     '- Step: installed mature holding evidence and first entry sizing input.' \
-                    '- Case: positive primary reaches sizing with unsettled historical stop, wrong custody, late historical data or genuine current incumbent.' \
-                    '- Expected: precise unavailable original evidence without a retro order; complete incumbent still passes.' \
+                    '- Case: mature holding at E+11s and late same-quarter E+663s, newer mutable cursor, missing evidence, changed size, pending orders and expiry.' \
+                    '- Expected: same exact archived mark for valid entry evidence; no old exit, rewind, pending-order bypass or use after the quarter.' \
                     "- Actual / first confirmed reason: ${failure:-inspect isolated packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_incumbent_original_atr_projection.py ]; then
