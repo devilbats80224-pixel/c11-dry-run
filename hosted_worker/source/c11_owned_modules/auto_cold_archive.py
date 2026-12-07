@@ -588,7 +588,7 @@ class AutoColdAdmission(ColdPrefixAdmission):
         if get_ident()!=self.thread or not owner.tap.current(f):
             return None
         if f.symbol=='OPGUSDT':
-            retired=getattr(owner,'expired_reviewed_history',None)
+            retired=getattr(owner,'opg_ordinary_retained_history',None)
             if not callable(retired) or retired(f) is not True:
                 return None
         owner.check_store()

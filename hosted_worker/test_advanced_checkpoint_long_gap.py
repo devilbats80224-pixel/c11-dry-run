@@ -107,21 +107,22 @@ def retained_data_crosses_original_publication_rotation(case):
     from decimal import Decimal
     from c11_paper_exchange import C11PaperExchange
 
-    assert case in ('BLESS','MANTRA','OPG')
-    opg=case=='OPG'
+    assert case in ('BLESS','MANTRA','OPG','OPG_DEFAULT')
+    opg=case.startswith('OPG')
+    with_review=case=='OPG'
     # Both cases use the packaged repair with distinct sharing geometry. The
     # second case exercises full scheduler rebind from the expired old scope.
-    mantra=case in ('MANTRA','OPG')
+    mantra=case!='BLESS'
     end=1796074200000 if mantra else 1796062500000
     cutoff=end-QUARTER
     start=cutoff-REQUIRED_QUARTERS*QUARTER
     listing=1772611200000 if mantra else 1758619800000
     old_observed=1795662596728 if mantra else 1795579286270
-    symbol=case+'USDT'
+    symbol='OPGUSDT' if opg else case+'USDT'
     if opg:
         # Synthetic candles and ranks: no account records or orders.
         expiry=end-48*QUARTER
-    pair=case+'/USDT:USDT'
+    pair=symbol[:-4]+'/USDT:USDT'
     first_gen,second_gen=(710,711) if mantra else (9850,9851)
     lease=26_560 if mantra else 25_263
     prepare_at=21_459 if mantra else 21_427
@@ -191,11 +192,12 @@ def retained_data_crosses_original_publication_rotation(case):
         source=N(prior=N(symbol=symbol,origin=listing),manifest={
             'reviewed_available_ms':expiry-QUARTER,'use_until_ms':expiry})
         selector=OpgSelector(source,bot,None,store,None,lambda:clock[0],lambda *_:False)
-        owner.opg_recovery=N(selector=selector)
+        owner.opg_recovery=N(selector=selector) if with_review else None
         owner.run=N(wall=lambda:clock[0])
-        owner.expired_reviewed_history=lambda f:BoundOwnerHistory.expired_reviewed_history(owner,f)
+        owner.opg_ordinary_retained_history=lambda f:BoundOwnerHistory.opg_ordinary_retained_history(owner,f)
         assert selector.claims(N(symbol=symbol,pair=pair,end=end)),code+'LEGACY_NO_TRUSTED_REPLACEMENT'
-    admission=ColdSourceAdmission({},lambda:clock[0])
+    admission=ColdSourceAdmission({},lambda:clock[0],
+        discover_unseeded=opg,recent_minute_bootstrap=opg)
     def unexpected_network(*_):
         raise AssertionError(code+'READY_CANDIDATE_UNEXPECTED_PUBLIC_REFETCH')
     lane=admission.public
@@ -223,8 +225,8 @@ def retained_data_crosses_original_publication_rotation(case):
     ready=Ready(wall=plan.wall,authority=plan.current,original_store=store)
     adapter=StrictInitialReadyAdapter(ready,plan.wall,capture)
     sc=N(worker=worker,wall=plan.wall,plan=plan,
-          commit_and_decide=N(wants_multilane=selector.claims if opg else (lambda _:False),
-                              multilane_prepare=selector if opg else None,remaining=lambda:1_000),adapter=adapter)
+          commit_and_decide=N(wants_multilane=selector.claims if with_review else (lambda _:False),
+                              multilane_prepare=selector if with_review else None,remaining=lambda:1_000),adapter=adapter)
     warm=WarmReleaseBinding(sc)
     plan.warm_prepare=warm.eligible
     plan.warm_minute_span=warm.minute_span
@@ -235,18 +237,28 @@ def retained_data_crosses_original_publication_rotation(case):
             old_scope=plan.provisional_scope(pair,end)
             assert old_scope is not None and old_scope.expires==end+lease
             assert plan(bot)==(first_gen,end,()), code+'OLD_RPD_INCORRECTLY_OFFERED_NATIVE_PLAN'
-        if opg:
+        if with_review:
             # Old review and a fresh candidate missing a minute must both stay
             # fenced. The latter is safe to retry when new evidence arrives.
-            assert not owner.expired_reviewed_history(N(**{**vars(old),'boundary':expiry}))
+            assert not owner.opg_ordinary_retained_history(N(**{**vars(old),'boundary':expiry}))
             absent=start+MINUTE
             with store.db:
                 store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
                                  (symbol,MINUTE,absent))
-            assert admission.offer_existing(owner,old)=='AUTO_RETIRED_REVIEW_WAITING_FOR_RETAINED_MINUTES'
+            assert admission.offer_existing(owner,old)=='AUTO_OPG_WAITING_FOR_RETAINED_MINUTES'
             assert symbol not in lane.pending and selector.claims(N(symbol=symbol,pair=pair,end=end))
             store.record(symbol,MINUTE,(replay_bar(absent),))
-        decision=admission.offer_existing(owner,old)
+        if opg and not with_review:
+            from native_minute_admission_loop import MinuteAdmissionLoop
+            owner.cold_prefix=admission
+            native_minutes=MinuteAdmissionLoop(owner,unexpected_network)
+            assert native_minutes.blank_bootstrap(old), code+'STALE_STATE_NOT_ELIGIBLE'
+            native_minutes.enroll_cold((old,))
+            slot=lane.pending.get(symbol)
+            decision=slot.status if slot is not None else 'NOT_QUEUED'
+            native_minutes.close()
+        else:
+            decision=admission.offer_existing(owner,old)
         assert decision=='AUTO_RETAINED_MINUTES_QUEUED', code+'RETAINED_DATA_NOT_QUEUED'
         admission.tick(owner,prepare_only=True)
         assert lane.active is not None
@@ -376,6 +388,7 @@ def original_callback(bot,sc,warm,job,clock,minutes,code,*,old_scope=None):
 
 
 if __name__=='__main__':
+    retained_data_crosses_original_publication_rotation('OPG_DEFAULT')
     retained_data_crosses_original_publication_rotation('OPG')
     retained_data_crosses_original_publication_rotation('MANTRA')
     main()

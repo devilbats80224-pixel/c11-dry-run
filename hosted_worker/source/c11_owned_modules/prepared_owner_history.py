@@ -193,14 +193,19 @@ class BoundOwnerHistory:
         return (source.prior.symbol==symbol
                 and source.manifest['reviewed_available_ms']<=now<source.manifest['use_until_ms'])
 
-    def expired_reviewed_history(self,f):
+    def opg_ordinary_retained_history(self,f):
+        from reviewed_opg_selector import PAIR,SYMBOL
+        now=self.run.wall()
+        if (f.pair,f.symbol)!=(PAIR,SYMBOL) or not f.boundary<=now<f.boundary+900_000:
+            return False
         recovery=self.opg_recovery
         if recovery is None:
-            return False
+            # An image without the optional review uses only normal custody.
+            return True
         source=recovery.selector.source
         expiry=source.manifest['use_until_ms']
         return ((f.symbol,f.origin)==(source.prior.symbol,source.prior.origin)
-                and expiry<f.boundary<=self.run.wall())
+                and expiry<f.boundary)
 
     def cold_delivery_allows(self,f):
         return (self.cold_delivery_window()
