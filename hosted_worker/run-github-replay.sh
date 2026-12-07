@@ -563,7 +563,7 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                 failure="$(grep -Eo 'C11_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 printf '%s\n' '### C11 late same-close native strategy handoff' \
                     '- Step: original owner reads the packaged late strategy input.' \
-                    '- Cases: a publication changes before the first read, a fenced candidate receives durable data in the first minute, or a genuinely late candidate has an exact close anchor after the shared RPD cursor advances.' \
+                    '- Cases: a publication changes before the first read, a fenced candidate receives durable data in the first minute, a late candidate can request exact terminal gaps while a disjoint prefix is pending, or its exact anchor survives an advancing RPD cursor.' \
                     '- Expected: use one current native decision for eligible durable data; if an invoked read lost its generation, only a neutral outcome may renew once. Never use old, absent or unverified authority.' \
                     "- Actual / first confirmed reason: ${failure:-see isolated fixture traceback above}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
