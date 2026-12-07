@@ -4,11 +4,17 @@ from types import SimpleNamespace as N
 
 from causal_bars import CausalBars, ClosedBar, MINUTE as M, QUARTER as Q
 from causal_exit_basis import Holding, NativeHoldingEvidence
+try:
+    from paper_holding_continuity import PaperHoldingContinuity
+except ModuleNotFoundError as e:
+    if e.name!='paper_holding_continuity':
+        raise
+    PaperHoldingContinuity=NativeHoldingEvidence
 
 E=900*Q+4*M
 symbol='HOLDINGUSDT'
 pair='HOLDING/USDT:USDT'
-entry=E-90*M
+entry=E-91*M
 base=Holding.start(entry,100.,94.)
 base=replace(base,old=replace(base.old,last_E=E-M),atr=replace(base.atr,last_E=E-M))
 now=E+3*M
@@ -19,6 +25,8 @@ def case(which, *, late=True):
     e=E if which!='quarter' else E-4*M
     if which=='quarter':
         state=replace(state,old=replace(state.old,last_E=e-M),atr=replace(state.atr,last_E=e-M))
+    if which=='scheduled_weak':
+        state=replace(state,old=replace(state.old,entry_E=e-90*M))
     if which=='queued':
         state=replace(state,early2_pending=True)
     receipt=e+(M+5 if late else 5)
@@ -41,7 +49,7 @@ def case(which, *, late=True):
     with CausalBars(':memory:').db as db:
         store=N(db=db,range=lambda *_:())
         bot.policy=N(bars=store,facts=N(features=N(read_original_clock=feature)))
-        native=NativeHoldingEvidence(lambda *_a,**_k:'NOT_SCHEDULED')
+        native=(PaperHoldingContinuity if late else NativeHoldingEvidence)(lambda *_a,**_k:'NOT_SCHEDULED')
         # Exercise the real _step as-of gate for late versus on-time public
         # inputs, with the actual native projection and original features.
         result=native._step(bot,trade,symbol,state,row,.01,82.,which=='supplemental',now)
@@ -59,6 +67,22 @@ def case(which, *, late=True):
 original=case('clear',late=False)
 restored=case('clear')
 assert original.pack()==restored.pack(), 'C11_EXPIRED_NONTOUCH_ALTERED_ORIGINAL_STATE'
-for why in ('touch','queued','quarter','late_feature','pending','live','supplemental'):
+for why in ('touch','queued','quarter','late_feature','pending','live','supplemental','scheduled_weak'):
     case(why)
+calls=[]
+gap=PaperHoldingContinuity(None)
+t=N(id=7,has_open_orders=False)
+bot=N(config={'dry_run':True},native_paper_exchange=lambda:True,
+      entry_journal=N(owns=lambda x:x is t),
+      policy=N(bars=N(range=lambda *_:()),candles=N(query=lambda *a,**k:calls.append((a,k)))))
+gap._pending_gap[t.id]=(t,symbol,E-M,E)
+assert not calls
+gap.flush_after_protection(bot)
+assert len(calls)==1 and calls[0][0][2:]==(M,E-M,E,1)
+gap.flush_after_protection(bot)
+assert len(calls)==1
+t.has_open_orders=True
+gap._pending_gap[t.id]=(t,symbol,E-M,E)
+gap.flush_after_protection(bot)
+assert len(calls)==1
 print('C11_EXPIRED_HOLDING_PROVED_NONTOUCH_WITHOUT_HISTORICAL_ORDER')
