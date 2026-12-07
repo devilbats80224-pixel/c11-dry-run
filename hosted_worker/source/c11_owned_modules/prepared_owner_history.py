@@ -193,6 +193,15 @@ class BoundOwnerHistory:
         return (source.prior.symbol==symbol
                 and source.manifest['reviewed_available_ms']<=now<source.manifest['use_until_ms'])
 
+    def expired_reviewed_history(self,f):
+        recovery=self.opg_recovery
+        if recovery is None:
+            return False
+        source=recovery.selector.source
+        expiry=source.manifest['use_until_ms']
+        return ((f.symbol,f.origin)==(source.prior.symbol,source.prior.origin)
+                and expiry<f.boundary<=self.run.wall())
+
     def cold_delivery_allows(self,f):
         return (self.cold_delivery_window()
                 and f.boundary<=self.run.wall()<f.boundary+900000

@@ -107,16 +107,20 @@ def retained_data_crosses_original_publication_rotation(case):
     from decimal import Decimal
     from c11_paper_exchange import C11PaperExchange
 
-    assert case in ('BLESS','MANTRA')
+    assert case in ('BLESS','MANTRA','OPG')
+    opg=case=='OPG'
     # Both cases use the packaged repair with distinct sharing geometry. The
     # second case exercises full scheduler rebind from the expired old scope.
-    mantra=case=='MANTRA'
+    mantra=case in ('MANTRA','OPG')
     end=1796074200000 if mantra else 1796062500000
     cutoff=end-QUARTER
     start=cutoff-REQUIRED_QUARTERS*QUARTER
     listing=1772611200000 if mantra else 1758619800000
     old_observed=1795662596728 if mantra else 1795579286270
     symbol=case+'USDT'
+    if opg:
+        # Synthetic candles and ranks: no account records or orders.
+        expiry=end-48*QUARTER
     pair=case+'/USDT:USDT'
     first_gen,second_gen=(710,711) if mantra else (9850,9851)
     lease=26_560 if mantra else 25_263
@@ -182,6 +186,15 @@ def retained_data_crosses_original_publication_rotation(case):
     owner=N(store=store,check_store=lambda:None,tap=N(current=active),
             cold_delivery_window=lambda:True,cold_delivery_allows=active,worker=N(freqtrade=bot))
     owner.advanced_bootstrap_allowed=lambda f:BoundOwnerHistory.advanced_bootstrap_allowed(owner,f)
+    if opg:
+        from reviewed_opg_selector import OpgSelector
+        source=N(prior=N(symbol=symbol,origin=listing),manifest={
+            'reviewed_available_ms':expiry-QUARTER,'use_until_ms':expiry})
+        selector=OpgSelector(source,bot,None,store,None,lambda:clock[0],lambda *_:False)
+        owner.opg_recovery=N(selector=selector)
+        owner.run=N(wall=lambda:clock[0])
+        owner.expired_reviewed_history=lambda f:BoundOwnerHistory.expired_reviewed_history(owner,f)
+        assert selector.claims(N(symbol=symbol,pair=pair,end=end)),code+'LEGACY_NO_TRUSTED_REPLACEMENT'
     admission=ColdSourceAdmission({},lambda:clock[0])
     def unexpected_network(*_):
         raise AssertionError(code+'READY_CANDIDATE_UNEXPECTED_PUBLIC_REFETCH')
@@ -210,17 +223,29 @@ def retained_data_crosses_original_publication_rotation(case):
     ready=Ready(wall=plan.wall,authority=plan.current,original_store=store)
     adapter=StrictInitialReadyAdapter(ready,plan.wall,capture)
     sc=N(worker=worker,wall=plan.wall,plan=plan,
-          commit_and_decide=N(wants_multilane=lambda _:False,remaining=lambda:1_000),adapter=adapter)
+          commit_and_decide=N(wants_multilane=selector.claims if opg else (lambda _:False),
+                              multilane_prepare=selector if opg else None,remaining=lambda:1_000),adapter=adapter)
     warm=WarmReleaseBinding(sc)
     plan.warm_prepare=warm.eligible
     plan.warm_minute_span=warm.minute_span
-    plan.warm_keep_legacy=lambda _:False
+    plan.warm_keep_legacy=sc.commit_and_decide.wants_multilane
     try:
         with patch('installed_build_inputs.time_ns',lambda:clock[0]*1_000_000):
             bot.feed.latest_owner_observation=(ranked(old),)
             old_scope=plan.provisional_scope(pair,end)
             assert old_scope is not None and old_scope.expires==end+lease
             assert plan(bot)==(first_gen,end,()), code+'OLD_RPD_INCORRECTLY_OFFERED_NATIVE_PLAN'
+        if opg:
+            # Old review and a fresh candidate missing a minute must both stay
+            # fenced. The latter is safe to retry when new evidence arrives.
+            assert not owner.expired_reviewed_history(N(**{**vars(old),'boundary':expiry}))
+            absent=start+MINUTE
+            with store.db:
+                store.db.execute('DELETE FROM candle WHERE symbol=? AND width=? AND open_ms=?',
+                                 (symbol,MINUTE,absent))
+            assert admission.offer_existing(owner,old)=='AUTO_RETIRED_REVIEW_WAITING_FOR_RETAINED_MINUTES'
+            assert symbol not in lane.pending and selector.claims(N(symbol=symbol,pair=pair,end=end))
+            store.record(symbol,MINUTE,(replay_bar(absent),))
         decision=admission.offer_existing(owner,old)
         assert decision=='AUTO_RETAINED_MINUTES_QUEUED', code+'RETAINED_DATA_NOT_QUEUED'
         admission.tick(owner,prepare_only=True)
@@ -255,6 +280,9 @@ def retained_data_crosses_original_publication_rotation(case):
         proof=store.contract_segment(symbol,listing,clock[0])
         assert proof is not None and proof.open_ms==start, (
             code+'OLD_RPD_PEER_WINDOW_NO_INSTALL actual=no_retained_contract')
+        if opg:
+            assert not selector.claims(N(symbol=symbol,pair=pair,end=end)),code+'FRESH_CANONICAL_ROUTE_STILL_CLAIMED'
+            assert selector.claims(N(symbol=symbol,pair=pair,end=expiry)),code+'RETIRED_SCOPE_REVIVED'
         assert store.db.execute('SELECT count(*) FROM atr_er_checkpoint WHERE symbol=?',(symbol,)).fetchone()==(2,)
         assert store.db.execute(
             'SELECT first_missing_5m FROM retained_bootstrap_advanced_prior WHERE symbol=?',(symbol,)
@@ -348,6 +376,7 @@ def original_callback(bot,sc,warm,job,clock,minutes,code,*,old_scope=None):
 
 
 if __name__=='__main__':
+    retained_data_crosses_original_publication_rotation('OPG')
     retained_data_crosses_original_publication_rotation('MANTRA')
     main()
     main(peer_held=True)

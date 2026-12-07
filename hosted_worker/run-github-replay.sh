@@ -606,11 +606,11 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
                     "- Actual / first confirmed mismatch: ${failure:-see packaged fixture traceback}." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi
             if [ "$test_name" = test_advanced_checkpoint_long_gap.py ]; then
-                failure="$(grep -Eo 'C11_(BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
+                failure="$(grep -Eo 'C11_(OPG|BLESS|MANTRA|ADVANCED)_[A-Z0-9_]+' "$provenance_log" | tail -n 1)"
                 failure="${failure:-no safe assertion code; see packaged fixture traceback}"
                 printf '%s\n' '### C11 retained-history owner install' \
                     '- Failed step: packaged native retained-history install.' \
-                    '- Case: advanced stale RPD; BLESS or MANTRA-shaped same-close publication rotation; unrelated holdings.' \
+                    '- Case: advanced stale RPD; OPG with an expired exception, and BLESS/MANTRA-shaped same-close publication rotation; unrelated holdings.' \
                     '- Expected: expired generation never installs or decides; current generation installs retained state, preserves held peers and confirmed terminal input, and reaches exactly one original strategy callback.' \
                     "- Actual / first confirmed reason: $failure." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             fi

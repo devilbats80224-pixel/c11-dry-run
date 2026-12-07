@@ -43,12 +43,22 @@ class ColdSourceAdmission:
             return self.public.offer_retained(owner,fact,prior=prior)
         return None
 
+    @staticmethod
+    def _retired_review(owner,fact):
+        retired=getattr(owner,'expired_reviewed_history',None)
+        return callable(retired) and retired(fact) is True
+
     def offer_advanced_retained(self,owner,fact):
-        if fact.symbol not in self.exact_sources:
+        if self._retired_review(owner,fact) or fact.symbol not in self.exact_sources:
             return self.public.offer_advanced_retained(owner,fact)
         return None
 
     def offer_existing(self,owner,fact):
+        if self._retired_review(owner,fact):
+            # Only already-admitted independent minutes. Never reopen the
+            # expired review or fetch raw data under its authority.
+            return (self.public.offer_advanced_retained(owner,fact)
+                    or 'AUTO_RETIRED_REVIEW_WAITING_FOR_RETAINED_MINUTES')
         if fact.symbol in self.reviewed.sources:
             return self.reviewed.offer_existing(owner,fact)
         return self.public.offer_existing(owner,fact)
