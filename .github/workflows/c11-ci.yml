@@ -241,6 +241,23 @@ jobs:
           else
             python3 -I -B release_regressions/run_required_cases.py
           fi
+      - name: Verify paper Docker mount stays read-only through switch and rollback
+        env:
+          PYTHONPATH: release_regressions
+        run: |
+          log="$RUNNER_TEMP/c11-paper-mount-continuity.log"
+          if ! python3 -B -m unittest -v release_regressions/test_paper_mount_continuity.py >"$log" 2>&1; then
+            {
+              echo '### C11 paper mount continuity'
+              echo 'Step: validate running Docker volume consumers immediately before and after handoff or rollback.'
+              echo 'Expected: exactly one isolated read-only keeper, with the expected writer or no writer during transition.'
+              echo 'Actual and first failing synthetic case:'
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Check pinned candidate-offer snapshots for both windows
         run: |
           log="$RUNNER_TEMP/c11-candidate-offer-contract.log"
