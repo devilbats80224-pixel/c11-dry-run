@@ -7,9 +7,9 @@ from c11_primary_decision_seam_v1.rpd5_producer import SegmentStart
 from native_cold_minute_page import M,Q
 from native_minute_admission_loop import MinuteAdmissionLoop
 
-def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False, terminal_fives_missing=False, checkpoint_ahead=False):
+def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior_minute_only=False, terminal_fives_missing=False, checkpoint_ahead=False, parallel_late=False):
     E=Q*800
-    clock=[E+81_026]
+    clock=[E+(882_582 if parallel_late else 81_026)]
     symbol='LATEUSDT'
     proof=SegmentStart(symbol,E-300*Q,E-Q)
     fact=N(symbol=symbol,pair='LATE/USDT:USDT',origin=proof.open_ms,generation=14271,
@@ -59,8 +59,7 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
         # prefix page still outstanding. Its disjoint terminal minutes must
         # get a request in this same cycle, not after the prefix commits.
         # Prefetch must not provide decision authority or progress the ledger.
-        if kind == "quote-ulp" and not advance_fives and not early_rebind:
-            clock[0]=E+882_582
+        if parallel_late:
             previous=quarters[-1].open_ms
             lane.tick((fact,),occupied_ranges=lambda _symbol: ((previous,previous+Q),))
             tails=[j for j,_ in out if j.late_terminal]
@@ -70,13 +69,17 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             assert all(lane.authority(j,fact) for j in tails)
             assert not store.range(symbol,Q,start,E,clock[0])
             assert store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()==[(predecessor,)]
-            clock[0]=E+81_026
+            # Compare the actual candidate close after its pending prefix and
+            # terminal rows arrive, without rewinding this fixture clock.
+            clock[0]=E+887_501
         out.clear()
         store.record(symbol,Q,quarters[-1:])
         lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
         out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
         assert out,('C11_LATE_CANDIDATE_TERMINAL_NOT_SCHEDULED',advance_fives)
         assert [(j.start,j.stop) for j,_ in out]==[(start+M,start+3*M),(start+11*M,start+14*M)]
+        if parallel_late:
+            clock[0]=E+889_114
         for j,f in out:
             assert type(j) is MinuteHistoryJob and j.child().get('terminal_wire') is not True
             assert lane.authority(j,f)
@@ -94,6 +97,8 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
         out[:]=[(j,f) for j,f in out if getattr(j,"late_terminal",False)]
         assert [(j.start,j.stop) for j,_ in out]==[(start+6*M,start+7*M)]
         j,f=out[0]
+        if parallel_late:
+            clock[0]=E+891_008
         t=start+6*M
         lane.complete(j,f,(clock[0]-1,clock[0],[[t,'100','102','99','101','10',t+M-1,'1030',1,'0','0','0']]))
         lane.flush_granted()
@@ -113,7 +118,7 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
         from pandas import DataFrame,to_datetime
         row=N(symbol=symbol,pair=fact.pair,generation=fact.generation,rank=1,
               ratio=Decimal('.20119646'),received_at=1,classification_seen_ns=1,
-              expires_ns=(E+(687_054 if checkpoint_ahead else 146_046))*1_000_000)
+              expires_ns=(E+(897_400 if parallel_late else 687_054 if checkpoint_ahead else 146_046))*1_000_000)
         bot=N(feed=N(latest_owner_observation=(row,)),observed_ranked=lambda r:r is row,
               config={'dry_run':True},native_paper_exchange=lambda:True,
               _owned_revisit_protection_completed=True,_owned_revisit_reconciled=True)
@@ -245,6 +250,8 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             assert scheduler.advise_managed_after_protection(bot,late_only=True)==1
             assert offered==[fact.pair]
         elif not prior_minute_only and not terminal_fives_missing and not checkpoint_ahead:
+            if parallel_late:
+                clock[0]=E+892_180
             assert warm.prepare_late_close(owner,fact),(
             'C11_QUOTE_ROUNDING_SUPPRESSED_NATIVE_CALLBACK' if kind=='quote-ulp'
             else 'C11_INDEPENDENT_5M_AND_DERIVED_QUARTER_NOT_DELIVERED')
@@ -341,4 +348,5 @@ case('quote-ulp',early_rebind=True)
 case('quote-ulp',prior_minute_only=True)
 case('quote-ulp',advance_fives=1,terminal_fives_missing=True)
 case('quote-ulp',checkpoint_ahead=True)
+case('quote-ulp',parallel_late=True)
 print('C11_LATE_CANDIDATE_DYNAMIC_GAPS_AND_ORIGINAL_CALLBACK_PASS')
