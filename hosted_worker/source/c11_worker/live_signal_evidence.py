@@ -265,14 +265,6 @@ class RuntimeRouteEvidence:
         if owned_priority(bot,trade)!='NATIVE_HARD_CHECK_ONLY':
             return None
         try:
-            basis=self.holding.read(bot,trade,current_bar)
+            return self.holding.read(bot,trade,current_bar)
         except sqlite3.Error as error:
             raise Refused('C11_HOLDING_LEDGER_UNAVAILABLE') from error
-        if bot.config.get('dry_run') is True:
-            self.holding.record_entry_sizing(bot,trade,basis,now_ms())
-        return basis
-
-    def entry_sizing(self,bot,trade,end,entered,original_qty,as_of):
-        if bot.config.get('dry_run') is not True or owned_priority(bot,trade)!='NATIVE_HARD_CHECK_ONLY':
-            return None
-        return self.holding.entry_sizing(bot,trade,end,entered,original_qty,as_of)

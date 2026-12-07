@@ -1,10 +1,14 @@
 """Bind exact supported C11 clocks to the native paper campaign."""
 from dataclasses import dataclass
+import json
+import math
+import sqlite3
 from types import SimpleNamespace
 
-from causal_bars import HOUR, MINUTE
-from causal_exit_basis import CausalExitBasis
-from live_signal_evidence import owned_priority
+from bridge_protocol import Refused
+from causal_bars import HOUR, MINUTE, QUARTER
+from causal_exit_basis import CausalExitBasis, Holding
+from live_signal_evidence import RuntimeRouteEvidence, owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
 from native_protection import FeatureSpan, active_minute_open, archived_half_window, replay_early, wall_ms
@@ -30,6 +34,83 @@ class ExitClock:
     senior_clear: bool
     stress: bool
 
+
+class PaperSizingRouteEvidence(RuntimeRouteEvidence):
+    def exit(self, bot, trade, current_bar):
+        basis=super().exit(bot,trade,current_bar)
+        if bot.config.get('dry_run') is True:
+            self.record_entry_sizing(bot,trade,basis,wall_ms())
+        return basis
+
+    @staticmethod
+    def _sizing_trade_identity(trade):
+        return json.dumps([trade.pair, trade.amount, trade.open_rate, trade.initial_stop_loss,
+                           trade.funding_fees,
+                           [o.order_id for o in trade.orders]],
+                          allow_nan=False, separators=(',', ':'))
+
+    @staticmethod
+    def _sizing_clear(held, trade, end):
+        return (not held.blocked and not held.queue() and not held.old.pending
+                and not held.atr.pending and held.old.held
+                and (held.old.last_E,held.atr.last_E)==(end,end)
+                and held.old.entry==trade.open_rate and held.old.hard_stop==trade.initial_stop_loss)
+
+    def record_entry_sizing(self, bot, trade, basis, as_of):
+        # Keep the already verified quarter mark and its protection state together.
+        # This is not an exit permission and is never synthesized after the minute.
+        if (type(basis) is not CausalExitBasis or basis.active%QUARTER
+                or not basis.active<=as_of<basis.active+MINUTE or basis.fresh_trail_touch
+                or basis.previous_close is None or not math.isfinite(basis.previous_close)
+                or not basis.previous_close>0
+                or not self._sizing_clear(basis.state,trade,basis.active)):
+            return
+        db=bot.policy.bars.db
+        try:
+            row=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
+            if row is None or row[1]!=basis.state.pack():
+                return
+            with db:
+                db.execute('CREATE TABLE IF NOT EXISTS c11_incumbent_entry_close '
+                           '(trade_id INTEGER PRIMARY KEY, end_ms INTEGER NOT NULL, binding TEXT NOT NULL, '
+                           'identity TEXT NOT NULL, payload TEXT NOT NULL, mark REAL NOT NULL, observed_ms INTEGER NOT NULL)')
+                db.execute('INSERT INTO c11_incumbent_entry_close VALUES (?,?,?,?,?,?,?) '
+                           'ON CONFLICT(trade_id) DO UPDATE SET end_ms=excluded.end_ms,binding=excluded.binding,'
+                           'identity=excluded.identity,payload=excluded.payload,mark=excluded.mark,observed_ms=excluded.observed_ms '
+                           'WHERE excluded.end_ms>c11_incumbent_entry_close.end_ms',
+                           (trade.id,basis.active,row[0],self._sizing_trade_identity(trade),row[1],basis.previous_close,as_of))
+        except (sqlite3.Error, ValueError):
+            # Losing the entry-only cache must not prevent the existing risk exit.
+            return
+
+    def entry_sizing(self, bot, trade, end, entered, original_qty, as_of):
+        # Current native holdings must still be proven and unchanged. Never
+        # rewind the mutable holding cursor, fetch candles, or call the exit path.
+        if (bot.config.get('dry_run') is not True or end%QUARTER or not end+MINUTE<=as_of<end+QUARTER
+                or not bot.entry_journal.confirmed_holding(trade,entered,original_qty,as_of)):
+            return None
+        db=bot.policy.bars.db
+        try:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='c11_incumbent_entry_close'").fetchone():
+                return None
+            row=db.execute(
+                'SELECT s.binding,s.identity,s.payload,s.mark,h.binding,h.payload,s.observed_ms '
+                'FROM c11_incumbent_entry_close s JOIN c11_holding h USING(trade_id) '
+                'WHERE s.trade_id=? AND s.end_ms=?',(trade.id,end)).fetchone()
+            if (row is None or row[0]!=row[4] or row[1]!=self._sizing_trade_identity(trade)
+                    or not end<=row[6]<end+MINUTE):
+                return None
+            exact, current=Holding.restore(row[2]), Holding.restore(row[5])
+            if (not self._sizing_clear(exact,trade,end)
+                    or current.old.last_E<end
+                    or not self._sizing_clear(current,trade,current.old.last_E)
+                    or exact.old.entry_E!=entered or current.old.entry_E!=entered
+                    or not math.isfinite(row[3]) or row[3]<=0):
+                return None
+            return exact,row[3]
+        except (sqlite3.Error, ValueError, TypeError, Refused):
+            return None
 
 class NativeEvidence:
     def __init__(self, policy, market_meta):
@@ -182,10 +263,12 @@ class NativeEvidence:
                 return None
             as_of=wall_ms()
             if as_of>=end_ms+MINUTE:
-                sized=bot.archived_routes.evidence.entry_sizing(
-                    bot,trade,end_ms,entered,original_quantity,as_of)
+                reader=bot.archived_routes.evidence
+                if type(reader) is not PaperSizingRouteEvidence:
+                    return None
+                sized=reader.entry_sizing(bot,trade,end_ms,entered,original_quantity,as_of)
                 if sized is None:
-                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ENTRY_CLOSE_UNAVAILABLE')
+                    return None
                 held,mark=sized
             else:
                 basis = bot.archived_routes.evidence.exit(bot,trade,end_ms)

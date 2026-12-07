@@ -13,8 +13,7 @@ from causal_bars import CausalBars,ClosedBar,MINUTE as M,QUARTER as Q  # noqa:E4
 from causal_exit_basis import Holding  # noqa:E402
 from c11_native_rules import PositionFacts,archived_buffered_liquidation  # noqa:E402
 from entry_verdict_receipt import ORDER_FACT,unavailable_order_fact  # noqa:E402
-from runtime_facts import NativeEvidence  # noqa:E402
-from live_signal_evidence import RuntimeRouteEvidence  # noqa:E402
+from runtime_facts import NativeEvidence,PaperSizingRouteEvidence  # noqa:E402
 
 E=900*Q
 PAIR='CUSTODY/USDT:USDT'
@@ -57,7 +56,7 @@ def case(mode):
              entry_journal=journal,policy=execution,config={'dry_run':True},
              campaign=lambda _:None,hard_guard=N(trim_can_resume=lambda _:True),
              execute_trade_exit=forbidden)
-    route=RuntimeRouteEvidence(None)
+    route=PaperSizingRouteEvidence(None)
     read=route.holding
     worker.archived_routes=N(evidence=route)
     if mode.startswith('known-late') and mode!='known-late-no-snapshot':
@@ -95,10 +94,10 @@ def case(mode):
           'missing-original-feature':'ENTRY_FACTS_INCUMBENT_ORIGINAL_FEATURE_UNAVAILABLE',
           'late-minute':'ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE',
           'known':None,'known-late':None,'known-late-ahead':None,
-          'known-late-no-snapshot':'ENTRY_FACTS_INCUMBENT_ENTRY_CLOSE_UNAVAILABLE',
+          'known-late-no-snapshot':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
           'known-late-pending':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
-          'known-late-changed-size':'ENTRY_FACTS_INCUMBENT_ENTRY_CLOSE_UNAVAILABLE',
-          'known-late-expired':'ENTRY_FACTS_INCUMBENT_ENTRY_CLOSE_UNAVAILABLE'}[mode]
+          'known-late-changed-size':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
+          'known-late-expired':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE'}[mode]
     assert (type(result) is PositionFacts,bucket[0])==(want is None,want), (
         'C11_INCUMBENT_FIRST_CAUSE_NOT_REPORTED',mode,want,bucket[0])
     if type(result) is PositionFacts:

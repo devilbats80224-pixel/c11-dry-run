@@ -3,7 +3,6 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 import math
-import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -208,76 +207,6 @@ def expired_early2_context(state,E,now,supplemental):
 class NativeHoldingEvidence:
     def __init__(self, weak_reader):
         self.weak_reader=weak_reader
-
-    @staticmethod
-    def _sizing_trade_identity(trade):
-        return json.dumps([trade.pair, trade.amount, trade.open_rate, trade.initial_stop_loss,
-                           trade.funding_fees,
-                           [o.order_id for o in trade.orders]],
-                          allow_nan=False, separators=(',', ':'))
-
-    @staticmethod
-    def _sizing_clear(held, trade, end):
-        return (not held.blocked and not held.queue() and not held.old.pending
-                and not held.atr.pending and held.old.held
-                and (held.old.last_E,held.atr.last_E)==(end,end)
-                and held.old.entry==trade.open_rate and held.old.hard_stop==trade.initial_stop_loss)
-
-    def record_entry_sizing(self, bot, trade, basis, as_of):
-        # Keep the already verified quarter mark and its protection state together.
-        # This is not an exit permission and is never synthesized after the minute.
-        if (type(basis) is not CausalExitBasis or basis.active%QUARTER
-                or not basis.active<=as_of<basis.active+MINUTE or basis.fresh_trail_touch
-                or basis.previous_close is None or not math.isfinite(basis.previous_close)
-                or not basis.previous_close>0
-                or not self._sizing_clear(basis.state,trade,basis.active)):
-            return
-        db=bot.policy.bars.db
-        try:
-            row=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
-            if row is None or row[1]!=basis.state.pack():
-                return
-            with db:
-                db.execute('CREATE TABLE IF NOT EXISTS c11_incumbent_entry_close '
-                           '(trade_id INTEGER PRIMARY KEY, end_ms INTEGER NOT NULL, binding TEXT NOT NULL, '
-                           'identity TEXT NOT NULL, payload TEXT NOT NULL, mark REAL NOT NULL, observed_ms INTEGER NOT NULL)')
-                db.execute('INSERT INTO c11_incumbent_entry_close VALUES (?,?,?,?,?,?,?) '
-                           'ON CONFLICT(trade_id) DO UPDATE SET end_ms=excluded.end_ms,binding=excluded.binding,'
-                           'identity=excluded.identity,payload=excluded.payload,mark=excluded.mark,observed_ms=excluded.observed_ms '
-                           'WHERE excluded.end_ms>c11_incumbent_entry_close.end_ms',
-                           (trade.id,basis.active,row[0],self._sizing_trade_identity(trade),row[1],basis.previous_close,as_of))
-        except (sqlite3.Error, ValueError):
-            # Losing the entry-only cache must not prevent the existing risk exit.
-            return
-
-    def entry_sizing(self, bot, trade, end, entered, original_qty, as_of):
-        # Current native holdings must still be proven and unchanged. Never
-        # rewind the mutable holding cursor, fetch candles, or call the exit path.
-        if (end%QUARTER or not end+MINUTE<=as_of<end+QUARTER
-                or not bot.entry_journal.confirmed_holding(trade,entered,original_qty,as_of)):
-            return None
-        db=bot.policy.bars.db
-        try:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                              "AND name='c11_incumbent_entry_close'").fetchone():
-                return None
-            row=db.execute(
-                'SELECT s.binding,s.identity,s.payload,s.mark,h.binding,h.payload,s.observed_ms '
-                'FROM c11_incumbent_entry_close s JOIN c11_holding h USING(trade_id) '
-                'WHERE s.trade_id=? AND s.end_ms=?',(trade.id,end)).fetchone()
-            if (row is None or row[0]!=row[4] or row[1]!=self._sizing_trade_identity(trade)
-                    or not end<=row[6]<end+MINUTE):
-                return None
-            exact, current=Holding.restore(row[2]), Holding.restore(row[5])
-            if (not self._sizing_clear(exact,trade,end)
-                    or current.old.last_E<end
-                    or not self._sizing_clear(current,trade,current.old.last_E)
-                    or exact.old.entry_E!=entered or current.old.entry_E!=entered
-                    or not math.isfinite(row[3]) or row[3]<=0):
-                return None
-            return exact,row[3]
-        except (sqlite3.Error, ValueError, TypeError, Refused):
-            return None
 
     def _weak(self,bot,trade,entry,E,deadline):
         return self.weak_reader(bot,trade.pair,trade.open_rate,entry,E,as_of=deadline)

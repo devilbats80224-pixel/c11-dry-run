@@ -26,9 +26,6 @@ class UnavailableRouteEvidence:
     def exit(self, bot, trade, current_bar):
         return None
 
-    def entry_sizing(self, bot, trade, end, entered, original_qty, as_of):
-        return None
-
 
 @dataclass(frozen=True)
 class ExitBasis:
