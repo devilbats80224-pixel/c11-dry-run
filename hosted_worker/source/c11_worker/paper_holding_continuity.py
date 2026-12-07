@@ -1,58 +1,125 @@
 """Original-rule, no-action continuity for an expired simulated holding minute."""
-from causal_bars import HOUR, MINUTE, QUARTER
+from causal_bars import FIVE, HOUR, MINUTE, QUARTER
 from causal_exit_basis import Holding, NativeHoldingEvidence, advance_close, contour_context
 from bridge_protocol import Refused
 from entry_verdict_receipt import unavailable_order_fact
 from native_protection import wall_ms
-from policy_snapshot import Bar
+from policy_snapshot import Bar, Unknown
 
 
-def continuity_allowed(bot, trade, state, end):
-    return (end % QUARTER and bot.config.get('dry_run') is True
+# Match the native holding reader's bounded prefix on each pass.
+GAP_SCAN_MINUTES = 30
+
+
+def holding_open_for_continuity(bot, trade, state):
+    return (bot.config.get('dry_run') is True
             and bot.native_paper_exchange() and not trade.has_open_orders
             and state.old.held and not state.blocked and not state.queue()
             and not state.old.pending and not state.atr.pending)
+
+
+def continuity_allowed(bot, trade, state, end):
+    return end % QUARTER and holding_open_for_continuity(bot,trade,state)
+
+
+def first_missing_span(store, symbol, start, stop, observed):
+    """Select one exact missing historical span, excluding the current minute."""
+    first=None
+    for left in range(start,min(stop,start+GAP_SCAN_MINUTES*MINUTE),MINUTE):
+        if store.range(symbol,MINUTE,left,left+MINUTE,observed):
+            if first is not None:
+                return first,left
+        elif first is None:
+            first=left
+    return (first,min(stop,start+GAP_SCAN_MINUTES*MINUTE)) if first is not None else None
 
 
 class PaperHoldingContinuity(NativeHoldingEvidence):
     def __init__(self, weak_reader):
         super().__init__(weak_reader)
         self._pending_gap={}
+        self._pending_context={}
 
     def _step(self, bot, trade, symbol, state, row, tick, buffer, supplemental, now):
         end=row.open_ms+MINUTE
         deadline=min(now,end+MINUTE-1)
-        if row.received_ms<=deadline:
+        if now < end+MINUTE:
             return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
         deny=lambda:unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE')
-        if not (end+MINUTE<=row.received_ms<=now and now>=end+MINUTE and not supplemental
-                and continuity_allowed(bot,trade,state,end)
-                and age_has_no_weak_sample(state.old.entry_E,end)
-                and row.low>max(buffer,state.floor(),state.mature.line)):
-            return deny()
-
+        safe=(end<=row.received_ms<=now and not supplemental
+              and holding_open_for_continuity(bot,trade,state)
+              and row.low>max(buffer,state.floor(),state.mature.line))
+        if not safe:
+            return (super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+                    if row.received_ms<=deadline else deny())
         store=bot.policy.bars
-        # Exact originally available features only. The public candle has
-        # its real late receipt and never supplies a historical order clock.
-        original=getattr(store_facts(bot),'read_original_clock',None)
-        feature=original(bot,trade.pair,end,deadline) if callable(original) else None
-        if feature is None or feature['observed_at_ms']>deadline:
+        features=store_facts(bot)
+        original=getattr(features,'read_original_clock',None)
+        warm=getattr(features,'warm',None)
+        non_generation=(continuity_allowed(bot,trade,state,end)
+                        and age_has_no_weak_sample(state.old.entry_E,end))
+        if row.received_ms>deadline and not non_generation and not callable(warm):
             return deny()
+        feature=original(bot,trade.pair,end,deadline) if callable(original) else None
+        if feature is not None and feature['observed_at_ms']>deadline:
+            feature=None
+        if row.received_ms<=deadline and (feature is not None or not callable(warm)):
+            return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+
+        # Existing proved original-clock, non-generation path.
+        strict=feature is not None and non_generation
+        observed=deadline if strict else now
+        if not strict:
+            # Reconstruct position state only, and only from closed historical
+            # public inputs. The next open may not be interpreted as an old
+            # executable quote; any old order or uncertainty blocks recovery.
+            if (not callable(warm)
+                    or end==(state.old.entry_E+QUARTER-1)//QUARTER*QUARTER+2*QUARTER):
+                return deny()
+            _,feature=warm(bot,trade.pair,end,allow_fetch=False)
+            if feature is None or not end//QUARTER*QUARTER<=feature['observed_at_ms']<=now:
+                for width in (FIVE,QUARTER):
+                    self._stage_context(trade,symbol,width,end,store,now)
+                return deny()
+
+        weak='NOT_SCHEDULED'
+        if not age_has_no_weak_sample(state.old.entry_E,end):
+            # The archived weak route itself returns false on price first.
+            # OI is never reconstructed from a current reading of the venue.
+            weak=('KNOWN_FALSE_PRICE' if row.close>=trade.open_rate
+                  else self._weak(bot,trade,state.old.entry_E,end,observed))
+            # None means the route could not read its candle inputs. The
+            # original explicit UNKNOWN_REQUIRED_QUANTITY verdict, however,
+            # is handled by advance_close itself, not by an added veto here.
+            if weak is None:
+                return deny()
         finish=end//HOUR*HOUR
-        hours=store.range(symbol,HOUR,finish-2*HOUR,finish,deadline)
-        if len(hours)==2:
-            hour=dict(end_E=finish,available_E=finish,last=hours[-1].quote,previous=hours[-2].quote)
-        else:
-            hour=dict(end_E=None,available_E=None,last=None,previous=None)
-        result=advance_close(state,Bar(end,row.op,row.high,row.low,row.close),hour=hour,feature=feature,
-            tick=tick,buffer=buffer,supplemental=False,weak=lambda:'NOT_SCHEDULED',
-            early2=lambda *_:None,mature_grid=((),()),
-            past_contour=contour_context(store,symbol,end-MINUTE,deadline))
+        hours=store.range(symbol,HOUR,finish-2*HOUR,finish,observed)
+        hour=(dict(end_E=finish,available_E=finish,last=hours[-1].quote,previous=hours[-2].quote)
+              if len(hours)==2 else dict(end_E=None,available_E=None,last=None,previous=None))
+        minutes=store.range(symbol,MINUTE,end-30*MINUTE,end,observed) if not strict else ()
+        grid=(tuple(r.open_ms+MINUTE for r in minutes),
+              tuple((r.op,r.high,r.low,r.close) for r in minutes))
+        try:
+            result=advance_close(state,Bar(end,row.op,row.high,row.low,row.close),hour=hour,feature=feature,
+                tick=tick,buffer=buffer,supplemental=False,weak=lambda:weak,
+                early2=lambda *_:None,mature_grid=grid,
+                past_contour=contour_context(store,symbol,end-MINUTE,observed))
+        except Unknown:
+            if not strict:
+                self._stage_context(trade,symbol,HOUR,end,store,now,count=2)
+            return deny()
         if (result is None or result.blocked or not result.old.held
                 or result.old.pending or result.atr.pending or result.queue()
                 or result.old.hard_stop!=state.old.hard_stop or result.floor()<state.floor()):
             return deny()
         return result
+
+    def _stage_context(self,trade,symbol,width,end,store,now,*,count=1):
+        target=end//width*width
+        for right in range(target-(count-1)*width,target+width,width):
+            if not store.range(symbol,width,right-width,right,now):
+                self._pending_context[(trade.id,width,right)]=(trade,symbol,width,right-width,right)
 
     def read(self, bot, trade, active):
         current=super().read(bot,trade,active)
@@ -67,33 +134,48 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
             return None
         state=Holding.restore(row[0])
         first=state.old.last_E
-        end=first+MINUTE
-        if (end>=active or not continuity_allowed(bot,trade,state,end)
-                or not age_has_no_weak_sample(state.old.entry_E,end)
+        if (first>=active-MINUTE or not holding_open_for_continuity(bot,trade,state)
                 or bot.entry_journal.supplement_episode(trade) is not None):
             return None
         symbol=bot.exchange.markets[trade.pair]['id']
-        if store.range(symbol,MINUTE,first,end,wall_ms()):
-            return None
-        self._pending_gap[trade.id]=(trade,symbol,first,end)
+        # Retrieving public observations is not replaying the decision. The
+        # first old minute may already be present (late) while later minutes
+        # are absent. Leave _step's separate no-action proof unchanged.
+        span=first_missing_span(store,symbol,first,active-MINUTE,wall_ms())
+        if span is not None:
+            self._pending_gap[trade.id]=(trade,symbol,*span)
         return None
 
     def flush_after_protection(self, bot):
-        if not self._pending_gap:
+        if not self._pending_gap and not self._pending_context:
             return
         # A historical network read cannot precede current protective decisions.
         # A bounded shared refresh remains responsible for transport timeouts.
         pending,self._pending_gap=self._pending_gap,{}
         for trade,symbol,start,end in pending.values():
             if (not bot.entry_journal.owns(trade) or trade.has_open_orders
-                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
-                    or bot.policy.bars.range(symbol,MINUTE,start,end,wall_ms())):
+                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()):
                 continue
+            span=first_missing_span(bot.policy.bars,symbol,start,end,wall_ms())
+            if span is None:
+                continue
+            start,end=span
             try:
-                bot.policy.candles.query(bot,symbol,MINUTE,start,end,1,contiguous=True)
+                bot.policy.candles.query(bot,symbol,MINUTE,start,end,(end-start)//MINUTE,contiguous=True)
             except (Refused,ValueError):
                 # Keep the recovery out of the original decision path. The
                 # next real protection pass can stage the same missing range.
+                continue
+
+        context,self._pending_context=self._pending_context,{}
+        for trade,symbol,width,start,end in context.values():
+            if (not bot.entry_journal.owns(trade) or trade.has_open_orders
+                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
+                    or bot.policy.bars.range(symbol,width,start,end,wall_ms())):
+                continue
+            try:
+                bot.policy.candles.query(bot,symbol,width,start,end,1,contiguous=True)
+            except (Refused,ValueError):
                 continue
 
 

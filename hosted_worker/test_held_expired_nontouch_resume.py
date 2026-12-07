@@ -86,3 +86,93 @@ gap._pending_gap[t.id]=(t,symbol,E-M,E)
 gap.flush_after_protection(bot)
 assert len(calls)==1
 print('C11_EXPIRED_HOLDING_PROVED_NONTOUCH_WITHOUT_HISTORICAL_ORDER')
+
+# Same shape as the midnight incident: the first old bar is already present
+# with a genuinely late receipt, three following bars are absent, and recent
+# bars are present. Fetching the current bar or skipping known first is not a
+# substitute for discovering the exact missing interior span.
+from unittest.mock import patch
+
+quarter = 1001*Q
+cursor = quarter-2*M
+current = quarter+5*M
+clock = current+10
+campaign = replace(base,old=replace(base.old,last_E=cursor,entry_E=quarter-81*M),
+                   atr=replace(base.atr,last_E=cursor))
+fixture = CausalBars(':memory:')
+db = fixture.db
+db.execute('CREATE TABLE c11_holding (trade_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
+db.execute('INSERT INTO c11_holding VALUES (?,?)',(7,campaign.pack()))
+held_trade=N(id=7,pair=pair,has_open_orders=False)
+present={cursor,quarter+2*M,quarter+3*M,quarter+4*M}
+requests=[]
+
+def exact_range(_symbol,width,l,r,asof):
+    assert _symbol==symbol and width==M and asof==clock
+    opens=range(l,r,M)
+    return tuple(ClosedBar(t,clock-1,101.,102.,100.,101.5,1.,101.5) for t in opens) if all(t in present for t in opens) else ()
+
+def query(_bot,_symbol,width,l,r,n,*,contiguous):
+    assert _symbol==symbol and width==M and contiguous and n==(r-l)//M
+    requests.append((l,r,n))
+    present.update(range(l,r,M))
+
+holding=PaperHoldingContinuity(None)
+held_bot=N(config={'dry_run':True},native_paper_exchange=lambda:True,
+           exchange=N(markets={pair:{'id':symbol}}),
+           entry_journal=N(owns=lambda t: t is held_trade,supplement_episode=lambda _t:None),
+           policy=N(bars=N(db=db,range=exact_range),candles=N(query=query)))
+with patch('paper_holding_continuity.wall_ms',return_value=clock), \
+     patch.object(NativeHoldingEvidence,'read',return_value=None):
+    assert holding.read(held_bot,held_trade,current) is None
+    assert not requests
+    holding.flush_after_protection(held_bot)
+    assert requests==[(quarter-M,quarter+2*M,3)], (
+        'C11_HELD_INTERIOR_GAPS_NOT_REQUESTED',requests)
+    assert db.execute('SELECT payload FROM c11_holding WHERE trade_id=7').fetchone()==(campaign.pack(),)
+    holding.read(held_bot,held_trade,current)
+    holding.flush_after_protection(held_bot)
+    assert len(requests)==1, 'C11_HELD_ARRIVED_MINUTES_REQUESTED_TWICE'
+db.close()
+print('C11_HELD_INTERIOR_GAPS_ACQUIRED_WITHOUT_REPLAYING_OLD_DECISIONS')
+
+# Closed quarter arrived late. Rebuild only a no-order prefix with the original
+# kernel, then require the ordinary current-minute path again.
+resume_e=1200*Q
+start=resume_e-M
+actual=resume_e+8*M
+fresh_state=Holding.start(resume_e-45*M,100.,94.)
+fresh_state=replace(fresh_state,old=replace(fresh_state.old,last_E=start),
+                    atr=replace(fresh_state.atr,last_E=start))
+def quarter_resume(*, feature_ready=True, low=100., mode=True, entered=None, close=101.5, weak=None):
+    e=resume_e
+    s=fresh_state
+    if entered is not None:
+        s=replace(s,old=replace(s.old,entry_E=entered))
+    feature=dict(loss_atr15=1.,guard_atr5=1.,guard_multiplier=2.,
+                 signed_er=.2,previous_signed_er=.2,source_at15=e,source_at5=e,
+                 source_at_er=e,observed_at_ms=actual-1)
+    def warm(_bot,_pair,at,*,allow_fetch):
+        assert at==e and allow_fetch is False
+        return ('ATR_ER_KNOWN',feature) if feature_ready else ('ATR_ER_CONTIGUOUS_INPUT_PENDING',None)
+    b=N(config={'dry_run':mode},native_paper_exchange=lambda:True,
+        policy=N(bars=N(range=lambda *_:()),
+                 facts=N(features=N(read_original_clock=lambda *_:None,warm=warm))))
+    t=N(id=1,pair=pair,open_rate=100.,has_open_orders=False)
+    candle=ClosedBar(start,actual-1,101.,102.,low,close,1.,close)
+    return PaperHoldingContinuity(lambda *_a,**_k:weak)._step(b,t,symbol,s,candle,.01,82.,False,actual)
+
+p=quarter_resume()
+assert p is not None and p.old.last_E==resume_e and p.atr.last_E==resume_e and not p.queue(), (
+    'C11_EXPIRED_QUARTER_CANNOT_RESUME_FROM_VERIFIED_NO_ACTION',p)
+assert quarter_resume(feature_ready=False) is None
+assert quarter_resume(low=94.) is None
+assert quarter_resume(mode=False) is None
+# A scheduled weak sample may be reconstructed from price alone if that
+# price is above entry; early2 never reconstructs from an empty context.
+assert quarter_resume(entered=resume_e-90*M) is not None
+assert quarter_resume(entered=resume_e-30*M) is None
+assert quarter_resume(entered=resume_e-90*M,low=98.,close=99.) is None
+known_unknown=quarter_resume(entered=resume_e-90*M,low=98.,close=99.,weak='UNKNOWN_REQUIRED_QUANTITY')
+assert known_unknown is not None and known_unknown.weak_run==0 and not known_unknown.queue()
+print('C11_NIGHT_GAP_QUARTER_RETROSPECTIVE_NO_ACTION_ONLY')
