@@ -150,6 +150,11 @@ class PaperBot(C11PaperRecoveryRunner):
     def observe_native_positions(self):
         return self.position_observer.observe(Trade.get_open_trades(),self.entry_journal)
 
+    def _flush_sizing_after_protection(self):
+        route=getattr(getattr(self,'archived_routes',None),'evidence',None)
+        if type(route) is PaperSizingRouteEvidence:
+            route.flush_entry_sizing_after_protection(self)
+
     def process(self):
         self._owned_protection_pairs=None
         self._owned_revisit_no_positions=False
@@ -164,6 +169,7 @@ class PaperBot(C11PaperRecoveryRunner):
             self.policy.reconcile_restart(self)
             self.observe_native_positions()
             self.feature_warmup.after_protection(self)
+            self._flush_sizing_after_protection()
             return
         # The Worker keeps its existing throttle. This optional time
         # budget never grants authority beyond the independent original lease.
@@ -190,6 +196,7 @@ class PaperBot(C11PaperRecoveryRunner):
             self.feature_warmup.after_protection(
                 self,verified_cycle_rows=observed_now,due_terminal=due_terminal,due_backup=due_backup)
             self._owned_exit_projection_cache=self._owned_exit_projection()
+            self._flush_sizing_after_protection()
         except BaseException:
             self._owned_exit_projection_cache=None
             self._owned_original_cycle_deadline_ns = None

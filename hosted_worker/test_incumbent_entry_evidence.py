@@ -62,6 +62,7 @@ def case(mode):
     if mode.startswith('known-late') and mode!='known-late-no-snapshot':
         with patch('time.time_ns',return_value=(E+11_000)*1_000_000):
             assert route.exit(worker,trade,E) is not None, 'C11_ENTRY_SIZING_FIXTURE_NO_EXACT_EXIT_STATE'
+            route.flush_entry_sizing_after_protection(worker)
     if mode in ('known-late-ahead','known-late-pending','known-late-changed-size'):
         plan=replace(plan,old=replace(plan.old,last_E=E+10*M),atr=replace(plan.atr,last_E=E+10*M))
         with store.db:
