@@ -55,8 +55,22 @@ def case(kind,advance_fives=0,rotate_during_read=False,early_rebind=False, prior
             return ClosedBar(t,t+Q,v,v+2.,v-1.,v+1.,150.,15450.)
         quarters=tuple(quarter(t) for t in range(E-260*Q,E-Q,Q))
         store.record(symbol,Q,quarters[:-1])
-        lane.tick((fact,))
-        assert not any(getattr(j,"late_terminal",False) for j,_ in out)
+        # Recreate a late ranked, authenticated contract with an older
+        # prefix page still outstanding. Its disjoint terminal minutes must
+        # get a request in this same cycle, not after the prefix commits.
+        # Prefetch must not provide decision authority or progress the ledger.
+        if kind == "quote-ulp" and not advance_fives and not early_rebind:
+            clock[0]=E+882_582
+            previous=quarters[-1].open_ms
+            lane.tick((fact,),occupied_ranges=lambda _symbol: ((previous,previous+Q),))
+            tails=[j for j,_ in out if j.late_terminal]
+            assert [(j.start,j.stop) for j in tails]==[(start+M,start+3*M),
+                (start+6*M,start+7*M),(start+11*M,start+14*M)], (
+                'C11_LATE_TERMINAL_BLOCKED_BY_INFLIGHT_PREFIX')
+            assert all(lane.authority(j,fact) for j in tails)
+            assert not store.range(symbol,Q,start,E,clock[0])
+            assert store.db.execute('SELECT payload FROM rpd_checkpoint').fetchall()==[(predecessor,)]
+            clock[0]=E+81_026
         out.clear()
         store.record(symbol,Q,quarters[-1:])
         lane.tick((fact,),occupied_ranges=lambda _symbol: ((start+6*M,start+7*M),))
