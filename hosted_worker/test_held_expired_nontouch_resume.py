@@ -1,0 +1,64 @@
+"""A late paper price may only repair a proved no-action state, never a sale."""
+from dataclasses import replace
+from types import SimpleNamespace as N
+
+from causal_bars import CausalBars, ClosedBar, MINUTE as M, QUARTER as Q
+from causal_exit_basis import Holding, NativeHoldingEvidence
+
+E=900*Q+4*M
+symbol='HOLDINGUSDT'
+pair='HOLDING/USDT:USDT'
+entry=E-90*M
+base=Holding.start(entry,100.,94.)
+base=replace(base,old=replace(base.old,last_E=E-M),atr=replace(base.atr,last_E=E-M))
+now=E+3*M
+deadline=E+M-1
+
+def case(which, *, late=True):
+    state=base
+    e=E if which!='quarter' else E-4*M
+    if which=='quarter':
+        state=replace(state,old=replace(state.old,last_E=e-M),atr=replace(state.atr,last_E=e-M))
+    if which=='queued':
+        state=replace(state,early2_pending=True)
+    receipt=e+(M+5 if late else 5)
+    low=94. if which=='touch' else 100.
+    row=ClosedBar(e-M,receipt,101.,102.,low,101.5,1.,101.5)
+    timed=[]
+    def feature(_bot,p,e0,at):
+        assert (p,e0,at)==(pair,e,e+M-1)
+        timed.append(at)
+        visible=at+1 if which=='late_feature' else at
+        return dict(loss_atr15=1.,guard_atr5=1.,guard_multiplier=2.,
+                    signed_er=.2,previous_signed_er=.2,source_at15=e//Q*Q,
+                    source_at5=e//(5*M)*(5*M),source_at_er=e//Q*Q,
+                    observed_at_ms=visible)
+    def no_order(*_):
+        raise AssertionError('C11_EXPIRED_HOLDING_MUST_NOT_DISPATCH')
+    bot=N(config={'dry_run':which!='live'},native_paper_exchange=lambda:True,
+          execute_trade_exit=no_order)
+    trade=N(pair=pair,open_rate=100.,has_open_orders=which=='pending')
+    with CausalBars(':memory:').db as db:
+        store=N(db=db,range=lambda *_:())
+        bot.policy=N(bars=store,facts=N(features=N(read_original_clock=feature)))
+        native=NativeHoldingEvidence(lambda *_a,**_k:'NOT_SCHEDULED')
+        # Exercise the real _step as-of gate for late versus on-time public
+        # inputs, with the actual native projection and original features.
+        result=native._step(bot,trade,symbol,state,row,.01,82.,which=='supplemental',now)
+    if which=='clear':
+        assert result and result.old.last_E==E and not result.queue() and not result.blocked, (
+            'C11_PROVED_EXPIRED_NONTOUCH_DID_NOT_RESUME',result)
+        assert timed==[deadline]
+        return result
+    assert result is None, ('C11_EXPIRED_UNSAFE_HOLDING_RESUMED',which,result)
+    if which=='late_feature':
+        assert timed==[deadline]
+    else:
+        assert not timed
+
+original=case('clear',late=False)
+restored=case('clear')
+assert original.pack()==restored.pack(), 'C11_EXPIRED_NONTOUCH_ALTERED_ORIGINAL_STATE'
+for why in ('touch','queued','quarter','late_feature','pending','live','supplemental'):
+    case(why)
+print('C11_EXPIRED_HOLDING_PROVED_NONTOUCH_WITHOUT_HISTORICAL_ORDER')

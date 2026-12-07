@@ -214,10 +214,17 @@ class NativeHoldingEvidence:
     def _step(self,bot,trade,symbol,state,row,tick,buffer,supplemental,now):
         E=row.open_ms+MINUTE
         # Every input must have been available during the original decision
-        # minute. A restarted process may verify a stored prefix but never
-        # backdate a new public read or turn a closed-bar touch into a fill.
+        # minute, except for independently revalidated raw prices on a
+        # provable non-action minute. Never backdate a new public read,
+        # accept late strategy features, or turn a historical touch into a fill.
         deadline=min(now,E+MINUTE-1)
-        if row.received_ms>deadline:
+        expired_raw=row.received_ms>deadline
+        if expired_raw and not (
+                now>=E+MINUTE and E%QUARTER and not supplemental and
+                bot.config.get('dry_run') is True and bot.native_paper_exchange() and
+                not trade.has_open_orders and not state.queue() and
+                not state.old.pending and not state.atr.pending and
+                row.low>max(buffer,state.floor(),state.mature.line)):
             return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE')
         store=bot.policy.bars
         features=bot.policy.facts.features
@@ -257,6 +264,15 @@ class NativeHoldingEvidence:
         result=advance_close(state,Bar(E,row.op,row.high,row.low,row.close),hour=hour,feature=feature,
             tick=tick,buffer=buffer,supplemental=supplemental,weak=lambda:self._weak(
                 bot,trade,state.old.entry_E,E,deadline),early2=early2,mature_grid=grid,past_contour=past)
+        if expired_raw:
+            # Recover only an expired ordinary minute which the original
+            # rules prove was a no-action hold. Keep receipt timestamps and
+            # strictly original-time features; no historical exit may escape.
+            if (result is None or result.blocked or not result.old.held
+                    or result.old.pending or result.atr.pending or result.queue()
+                    or result.old.hard_stop!=state.old.hard_stop or result.floor()<state.floor()):
+                return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE')
+            return result
         if not context_only or result is None:
             return result
         if (result.blocked or not result.old.held or result.old.pending or result.atr.pending
@@ -386,8 +402,16 @@ class NativeHoldingEvidence:
         now=self._refill_actionable_leading_context(bot,symbol,state,now,supp is not None)
         if state.old.last_E<active:
             first=state.old.last_E
-            # Only fill the new current minute using guarded native data. An
-            # older unsampled gap stays blocked even if the API can backfill it.
+            # Ask only for the exact first missing historical minute of
+            # a verified simulated holding. Its receipt stays at fetch time;
+            # _step independently decides if its no-action state is provable.
+            if (saved is not None and first+MINUTE<active and (first+MINUTE)%QUARTER
+                    and supp is None and not trade.has_open_orders
+                    and not state.queue() and not state.old.pending and not state.atr.pending
+                    and bot.config.get('dry_run') is True and bot.native_paper_exchange()
+                    and not store.range(symbol,MINUTE,first,first+MINUTE,now)):
+                bot.policy.candles.query(bot,symbol,MINUTE,first,first+MINUTE,1,contiguous=True)
+                now=wall_ms()
             now=self._refresh_current(bot,symbol,active,now,pair=trade.pair)
             now=self._refill_expired_leading_context(bot,symbol,state,now,supp is not None)
             count=min(30,(active-first)//MINUTE)

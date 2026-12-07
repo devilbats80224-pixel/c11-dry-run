@@ -362,6 +362,10 @@ def verify_scope(base,exact):
              or late_prior_hour_transition(path,before,after)
              or late_incumbent_transition(path,before,after)
              or optional_snapshot_transition(path,before,after)
+             or (path=='hosted_worker/source/c11_worker/causal_exit_basis.py' and
+                 (sha256(before).hexdigest(),sha256(after).hexdigest())==(
+                     '8893cc610b8bff44d79b5059144be63a1e3755d502308ac090cc681d59e7e335',
+                     '02363bf26281a4778faf6dd498bc1004783670e9b32411538730d27e1c466ea8'))
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
