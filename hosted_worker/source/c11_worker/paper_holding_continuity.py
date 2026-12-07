@@ -88,7 +88,10 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
             # OI is never reconstructed from a current reading of the venue.
             weak=('KNOWN_FALSE_PRICE' if row.close>=trade.open_rate
                   else self._weak(bot,trade,state.old.entry_E,end,observed))
-            if weak in (None,'UNKNOWN_REQUIRED_QUANTITY'):
+            # None means the route could not read its candle inputs. The
+            # original explicit UNKNOWN_REQUIRED_QUANTITY verdict, however,
+            # is handled by advance_close itself, not by an added veto here.
+            if weak is None:
                 return deny()
         finish=end//HOUR*HOUR
         hours=store.range(symbol,HOUR,finish-2*HOUR,finish,observed)
