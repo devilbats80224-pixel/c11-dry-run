@@ -31,6 +31,18 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.startup_only_transition(f,b'old',b'New'))
             self.assertFalse(mod.startup_only_transition('different.py',b'old',b'new'))
 
+    def test_held_gap_acquisition_history_receipt_requires_exact_module(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        path = 'hosted_worker/source/c11_worker/paper_holding_continuity.py'
+        old = subprocess.check_output(['git','show',f'81fb951615279106a31e345244fbfd8d779a0090:{path}'])
+        new = subprocess.check_output(['git','show',f'e335b705a9ccf26f91a04c52ddb007f106e7fe26:{path}'])
+        for artifact in (old,new):
+            self.assertTrue(mod.paper_holding_module_verified(path,artifact))
+            self.assertFalse(mod.paper_holding_module_verified(path,artifact+b'# changed'))
+            self.assertFalse(mod.paper_holding_module_verified('another.py',artifact))
+        mod.verify_scope(mod.FRESH_ANCHOR,'e335b705a9ccf26f91a04c52ddb007f106e7fe26')
+
     def test_paper_late_reuse_is_not_a_path_allowlist(self):
         from hashlib import sha256
         from unittest.mock import patch

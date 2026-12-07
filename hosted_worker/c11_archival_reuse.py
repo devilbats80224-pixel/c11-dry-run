@@ -125,7 +125,18 @@ PAPER_OPTIONAL_SNAPSHOT_ONLY = {
 
 # Reviewed simulated holding continuity only; archived dependency closure stays pinned.
 PAPER_HOLDING_REPLAY_ONLY = {'hosted_worker/source/c11_worker/native_worker.py': (('9a4e6c554d5a4e6adaa31cccff222135a8443a43bd1a208fd484d6369375172b', 'b17d58a8e2adc3d9e6b626aa613933986154347e8f2441f979f0b7574afd3979'), '5ebdb3eabd7e8cceb1a5e79ef1865492b84f85b44d368eeb63aa9578a1adff9f'), 'hosted_worker/source/c11_worker/runtime_facts.py': (('3a2fbcb338222ce8269afdb6fd1ccbdedfaa9585c0004af69819cb2946f71068', 'f8f6733890e28d02ae78a988c292034673a10ec40782e7c785e0f9657f7aa41d'), '21d42e35d10ca04f4c93676fb8ed41fe0e05909b11313242627c661e9b4b7c49')}
-PAPER_HOLDING_REPLAY_NEW = {'hosted_worker/source/c11_worker/paper_holding_continuity.py': '5e4bec7ff29ce02dd004a5ec964e63f8279c21276164872be1d58371ab185b2c'}
+PAPER_HOLDING_REPLAY_NEW = {
+    'hosted_worker/source/c11_worker/paper_holding_continuity.py': frozenset((
+        '5e4bec7ff29ce02dd004a5ec964e63f8279c21276164872be1d58371ab185b2c',
+        '226498247932df10a16d0d94b350b0dfca77d156b289781953f20c79f72a1dac',
+    )),
+}
+
+
+def paper_holding_module_verified(path, content):
+    # The archived base did not have this module. These exact bytes still
+    # have to be unreachable from every archived entry point below.
+    return sha256(content).hexdigest() in PAPER_HOLDING_REPLAY_NEW.get(path,())
 
 def optional_snapshot_transition(path,before,after):
     pin=PAPER_OPTIONAL_SNAPSHOT_ONLY.get(path)
@@ -377,7 +388,7 @@ def verify_scope(base,exact):
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
         if path in PAPER_HOLDING_REPLAY_NEW:
-            need(sha256(show(exact,path)).hexdigest()==PAPER_HOLDING_REPLAY_NEW[path],
+            need(paper_holding_module_verified(path,show(exact,path)),
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         before,after=show(base,path),show(exact,path)
