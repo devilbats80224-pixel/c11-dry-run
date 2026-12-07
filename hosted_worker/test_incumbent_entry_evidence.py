@@ -10,10 +10,10 @@ h=Path(__file__).parent
 sys.path[:0]=[str(h/'source/c11_owned_modules'),str(h/'source/c11_worker'),
               str(h/'source/c11_worker/ports'),str(h/'source/c11_worker/sizing'),str(h.parent/'native_ccxt_projection')]
 from causal_bars import CausalBars,ClosedBar,MINUTE as M,QUARTER as Q  # noqa:E402
-from causal_exit_basis import Holding,NativeHoldingEvidence  # noqa:E402
+from causal_exit_basis import Holding  # noqa:E402
 from c11_native_rules import PositionFacts,archived_buffered_liquidation  # noqa:E402
 from entry_verdict_receipt import ORDER_FACT,unavailable_order_fact  # noqa:E402
-from runtime_facts import NativeEvidence  # noqa:E402
+from runtime_facts import NativeEvidence,PaperSizingRouteEvidence  # noqa:E402
 
 E=900*Q
 PAIR='CUSTODY/USDT:USDT'
@@ -56,28 +56,58 @@ def case(mode):
              entry_journal=journal,policy=execution,config={'dry_run':True},
              campaign=lambda _:None,hard_guard=N(trim_can_resume=lambda _:True),
              execute_trade_exit=forbidden)
-    read=NativeHoldingEvidence(None)
-    worker.archived_routes=N(evidence=N(exit=read.read))
+    route=PaperSizingRouteEvidence(None)
+    read=route.holding
+    worker.archived_routes=N(evidence=route)
+    if mode.startswith('known-late') and mode!='known-late-no-snapshot':
+        with patch('time.time_ns',return_value=(E+11_000)*1_000_000):
+            assert route.exit(worker,trade,E) is not None, 'C11_ENTRY_SIZING_FIXTURE_NO_EXACT_EXIT_STATE'
+    if mode in ('known-late-ahead','known-late-pending','known-late-changed-size'):
+        plan=replace(plan,old=replace(plan.old,last_E=E+10*M),atr=replace(plan.atr,last_E=E+10*M))
+        with store.db:
+            store.db.execute('UPDATE c11_holding SET payload=? WHERE trade_id=?',(plan.pack(),trade.id))
+    if mode=='known-late-pending':
+        trade.has_open_orders=True
+    if mode=='known-late-changed-size':
+        trade.amount=9.
     bucket=[None]
     token=ORDER_FACT.set(bucket)
     try:
-        with patch('time.time_ns',return_value=(E+M+10_000 if mode=='late-minute' else E+11_000)*1_000_000):
-            result=evidence.position_state(worker,trade,E)
+        as_of=E+(Q if mode=='known-late-expired' else 663_437 if mode.startswith('known-late')
+                 else M+10_000 if mode=='late-minute' else 11_000)
+        with patch('time.time_ns',return_value=as_of*1_000_000):
+            if mode=='late-minute':
+                # Test the old risk path's original-observation cutoff directly.
+                result=route.exit(worker,trade,E)
+            else:
+                result=evidence.position_state(worker,trade,E)
     finally:
         if result is None:
             unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE')
         ORDER_FACT.reset(token)
+    with patch('time.time_ns',return_value=(E+663_437)*1_000_000):
+        if mode in ('known-late','known-late-ahead'):
+            assert read.read(worker,trade,E) is None, 'C11_EXPIRED_EXIT_BECAME_ACTIONABLE'
     want={'prior-stop':'ENTRY_FACTS_INCUMBENT_PRIOR_EXIT_UNSETTLED',
           'wrong-binding':'ENTRY_FACTS_INCUMBENT_HOLDING_BINDING_MISMATCH',
           'missing-mark':'ENTRY_FACTS_INCUMBENT_CURRENT_MARK_UNAVAILABLE',
           'missing-original-feature':'ENTRY_FACTS_INCUMBENT_ORIGINAL_FEATURE_UNAVAILABLE',
           'late-minute':'ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE',
-          'known':None}[mode]
+          'known':None,'known-late':None,'known-late-ahead':None,
+          'known-late-no-snapshot':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
+          'known-late-pending':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
+          'known-late-changed-size':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE',
+          'known-late-expired':'ENTRY_FACTS_INCUMBENT_UNAVAILABLE'}[mode]
     assert (type(result) is PositionFacts,bucket[0])==(want is None,want), (
         'C11_INCUMBENT_FIRST_CAUSE_NOT_REPORTED',mode,want,bucket[0])
+    if type(result) is PositionFacts:
+        assert (result.quantity,result.mark,result.entry,result.initial_stop)==(10.,101.,100.,94.)
     assert store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()==(plan.pack(),)
     store.db.close()
 
-for mode in ('prior-stop','wrong-binding','missing-original-feature','late-minute','missing-mark','known'):
+modes=('prior-stop','wrong-binding','missing-original-feature','late-minute','missing-mark','known',
+       'known-late','known-late-ahead','known-late-no-snapshot','known-late-pending','known-late-changed-size',
+       'known-late-expired')
+for mode in (sys.argv[1:] or modes):
     case(mode)
 print('C11_ENTRY_INCUMBENT_FIRST_EXACT_DENIAL_DISTINGUISHED_WITHOUT_ROUTE_CHANGE')

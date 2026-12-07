@@ -99,6 +99,20 @@ PAPER_LATE_PRIOR_HOUR_ONLY = {
 }
 
 
+# Paper-only late incumbent evidence. All historical entry closures still
+# have to match exactly, and any additional byte on either side fails closed.
+PAPER_LATE_INCUMBENT_ONLY = {
+    'hosted_worker/source/c11_worker/native_worker.py': ('9a4e6c554d5a4e6adaa31cccff222135a8443a43bd1a208fd484d6369375172b',
+        'b43ba668b265ae9493f9ea706ab5aa6d51e5473e1d8a3c279c1b31d5a40170b2'),
+    'hosted_worker/source/c11_worker/runtime_facts.py': ('3a2fbcb338222ce8269afdb6fd1ccbdedfaa9585c0004af69819cb2946f71068',
+        'b328e6240ac5f8b3ad8b4cdb184713a0f91c0b95591e26f436a278015352f061'),
+}
+
+
+def late_incumbent_transition(path,before,after):
+    return PAPER_LATE_INCUMBENT_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
+
+
 def late_prior_hour_transition(path,before,after):
     pinned=PAPER_LATE_PRIOR_HOUR_ONLY.get(path)
     return (pinned is not None and sha256(before).hexdigest() in pinned[0]
@@ -325,6 +339,7 @@ def verify_scope(base,exact):
              or terminal_five_projection_transition(path,before,after)
              or late_exact_anchor_transition(path,before,after)
              or late_prior_hour_transition(path,before,after)
+             or late_incumbent_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)

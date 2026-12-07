@@ -25,7 +25,7 @@ from c11_paper_recovery_runner import C11PaperRecoveryRunner
 from c11_pending_gate_v1 import Guard
 from c11_primary_decision_seam_v1.primary_seam import BoundOI, Scope
 from route_worker import ArchivedRoutes, ordered_entry_pairs
-from live_signal_evidence import RuntimeRouteEvidence
+from runtime_facts import PaperSizingRouteEvidence
 from nw5_entry import Nw5Evidence, Nw5Offer
 from native_position_observer import NativePositionObserver
 from freqtrade.persistence import PairLocks, Trade
@@ -71,7 +71,7 @@ class PaperBot(C11PaperRecoveryRunner):
     def __init__(self, config, policy, feed, observer):
         self.policy, self.feed = policy, feed
         self.observer = observer
-        self.archived_routes = ArchivedRoutes(RuntimeRouteEvidence(observer))
+        self.archived_routes = ArchivedRoutes(PaperSizingRouteEvidence(observer))
         self._sweep_offer = None
         self.nw5_evidence = Nw5Evidence()
         self.feature_warmup = FeatureWarmup()
