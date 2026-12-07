@@ -203,9 +203,9 @@ class ArchiveEvidence(unittest.TestCase):
         import subprocess
         import c11_archival_reuse as mod
         previous='fa413ac98da78d6b784ac5be1af8aa59ca6ac98f'
-        current=Path(__file__).resolve().parents[1]
+        checked_tip='317cfd85904f47c35217488ed301ca1b2802f0cc'
         for path in mod.PAPER_REVIEWED_SCOPE_RECEIPT_ONLY:
-            after=(current/path).read_bytes()
+            after=subprocess.check_output(['git','show',f'{checked_tip}:{path}'])
             for base in (mod.FRESH_ANCHOR,previous):
                 before=subprocess.check_output(['git','show',f'{base}:{path}'])
                 with self.subTest(path=path,base=base):
@@ -213,6 +213,26 @@ class ArchiveEvidence(unittest.TestCase):
                     self.assertFalse(mod.reviewed_scope_receipt_transition(path,before+b'# edit',after))
                     self.assertFalse(mod.reviewed_scope_receipt_transition(path,before,after+b'# edit'))
                     self.assertFalse(mod.reviewed_scope_receipt_transition('other.py',before,after))
+
+    def test_opg_paper_repair_has_exact_bytes_and_no_reachable_archive_delta(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        current=Path(__file__).resolve().parents[1]
+        tip='317cfd85904f47c35217488ed301ca1b2802f0cc'
+        for base in (mod.FRESH_ANCHOR,tip):
+            before_tree=mod.checkout(base)
+            after_tree=mod.checkout(tip)
+            for path in mod.PAPER_OPG_NATIVE_RETAINED_ONLY:
+                before=subprocess.check_output(['git','show',f'{base}:{path}'])
+                after=(current/path).read_bytes()
+                after_tree[path]=after
+                with self.subTest(path=path,base=base):
+                    self.assertTrue(mod.opg_native_retained_transition(path,before,after))
+                    self.assertFalse(mod.opg_native_retained_transition(path,before+b'# edit',after))
+                    self.assertFalse(mod.opg_native_retained_transition(path,before,after+b'# edit'))
+                    self.assertFalse(mod.opg_native_retained_transition('other.py',before,after))
+            for target in mod.ENTRY:
+                self.assertFalse(mod.describe(before_tree,after_tree,target)['changed_direct_or_transitive_sources'])
 
     def test_pr_gate_does_not_start_history_on_missing_proof(self):
         workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/c11-ci.yml').read_text()

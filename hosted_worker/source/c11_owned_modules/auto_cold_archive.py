@@ -585,8 +585,12 @@ class AutoColdAdmission(ColdPrefixAdmission):
         return slot.status
 
     def offer_advanced_retained(self,owner,f):
-        if get_ident()!=self.thread or f.symbol=='OPGUSDT' or not owner.tap.current(f):
+        if get_ident()!=self.thread or not owner.tap.current(f):
             return None
+        if f.symbol=='OPGUSDT':
+            retired=getattr(owner,'opg_ordinary_retained_history',None)
+            if not callable(retired) or retired(f) is not True:
+                return None
         owner.check_store()
         return self.offer_retained(owner,f,prior=snapshot(owner.store.db,f.symbol),advanced=True)
 

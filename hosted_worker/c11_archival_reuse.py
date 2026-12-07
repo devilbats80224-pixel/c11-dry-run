@@ -302,6 +302,26 @@ def reviewed_scope_receipt_transition(path,before,after):
             and sha256(after).hexdigest()==pinned[1])
 
 
+# Exact current-paper recovery bytes; archived entrypoint/import closure
+# and every existing frozen strategy input still have to match.
+PAPER_OPG_NATIVE_RETAINED_ONLY = {
+    'hosted_worker/source/c11_owned_modules/auto_cold_archive.py': (frozenset(('46d217964b9c0c2a738f063b1b83280b443f9672ccdc686d71ed931bb9ea17f6',)),
+        '714be683f491331501f2ac0d900a90a4ab838fc7b4dc0dcda0299ed86ba0ecd2'),
+    'hosted_worker/source/c11_owned_modules/cold_archive_binding.py': (frozenset(('682285fcf58637b31421c5238df8c43041fb6ed8f77f78c1116c1557de04f5d9',)),
+        '8ca34e484dfa362131bb1458d2ae8707aa2ac169399ffecef514903b845b91ee'),
+    'hosted_worker/source/c11_owned_modules/prepared_owner_history.py': (frozenset(('5ecc94b37f039832929b05aba3130955bc039410506126b43a53de1770971254', '77695331ae8356d9a7a151aeba648c44814d60c90f98ce56ab5a3c8f2993bb82')),
+        '4c3c126ecc2ddb90cc22b2fa85772acb4fa199b5278ff79f4f53cdd67335d39c'),
+    'hosted_worker/source/c11_owned_modules/reviewed_opg_selector.py': (frozenset(('2e48a91a15cb040caaec20a24513faa9de32fac64918e77f306c1fddfb46863e',)),
+        'cb07b08f152085b518faa1c5e60ffa64f3a9be89d31c1309b8e366958f8d7ea1'),
+}
+
+
+def opg_native_retained_transition(path,before,after):
+    pinned=PAPER_OPG_NATIVE_RETAINED_ONLY.get(path)
+    return (pinned is not None and sha256(before).hexdigest() in pinned[0]
+            and sha256(after).hexdigest()==pinned[1])
+
+
 def late_only_transition(path,before,after):
     reviewed=PAPER_LATE_ONLY.get(path)
     transition=(sha256(before).hexdigest(),sha256(after).hexdigest())
@@ -377,6 +397,7 @@ def verify_scope(base,exact):
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
              or reviewed_scope_receipt_transition(path,before,after)
+             or opg_native_retained_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)

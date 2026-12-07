@@ -184,9 +184,20 @@ class OpgSelector:
               for q,r in zip(group,raw,strict=True))
 
     def claims(self, s):
-        # Even stale/missing carry for this exact exceptional route must not fall
-        # through to a canonical judgment. Scope and phase are checked below.
-        return (s.pair,s.symbol)==(PAIR,SYMBOL)
+        if (s.pair,s.symbol)!=(PAIR,SYMBOL):
+            return False
+        # Keep the exceptional fence for old closes and for missing/unproven
+        # replacements. Only a distinct, independently rebuilt native segment
+        # (never the reviewed state) may enter the ordinary strategy pipeline.
+        expiry=self.source.manifest['use_until_ms']
+        now=self.wall()
+        if not expiry<s.end<=now or self.store is None or get_ident()!=self.owner:
+            return True
+        listing=self.source.prior.origin
+        proof=self.store.contract_segment(SYMBOL,listing,now)
+        return not (proof is not None and proof.open_ms>listing
+                    and expiry<=proof.proven_at_ms
+                    and proof.proven_at_ms<s.end+QUARTER)
 
     def __call__(self, s, batches, adapter):
         return self._prepare(s,batches,adapter,None)
