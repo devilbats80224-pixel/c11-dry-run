@@ -12,6 +12,7 @@ from live_signal_evidence import RuntimeRouteEvidence, owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
 from no_sqlite_busy import no_sqlite_busy
+from paper_holding_continuity import PaperHoldingContinuity
 from native_protection import FeatureSpan, active_minute_open, archived_half_window, replay_early, wall_ms
 
 
@@ -39,6 +40,7 @@ class ExitClock:
 class PaperSizingRouteEvidence(RuntimeRouteEvidence):
     def __init__(self, observer):
         super().__init__(observer)
+        self.holding=PaperHoldingContinuity(self.weak_status)
         self._pending_sizing={}
         self._saved_sizing={}
 
