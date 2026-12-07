@@ -7,11 +7,31 @@ from native_protection import wall_ms
 from policy_snapshot import Bar
 
 
-def continuity_allowed(bot, trade, state, end):
-    return (end % QUARTER and bot.config.get('dry_run') is True
+# Match the native holding reader's bounded prefix on each pass.
+GAP_SCAN_MINUTES = 30
+
+
+def holding_open_for_continuity(bot, trade, state):
+    return (bot.config.get('dry_run') is True
             and bot.native_paper_exchange() and not trade.has_open_orders
             and state.old.held and not state.blocked and not state.queue()
             and not state.old.pending and not state.atr.pending)
+
+
+def continuity_allowed(bot, trade, state, end):
+    return end % QUARTER and holding_open_for_continuity(bot,trade,state)
+
+
+def first_missing_span(store, symbol, start, stop, observed):
+    """Select one exact missing historical span, excluding the current minute."""
+    first=None
+    for left in range(start,min(stop,start+GAP_SCAN_MINUTES*MINUTE),MINUTE):
+        if store.range(symbol,MINUTE,left,left+MINUTE,observed):
+            if first is not None:
+                return first,left
+        elif first is None:
+            first=left
+    return (first,min(stop,start+GAP_SCAN_MINUTES*MINUTE)) if first is not None else None
 
 
 class PaperHoldingContinuity(NativeHoldingEvidence):
@@ -67,15 +87,16 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
             return None
         state=Holding.restore(row[0])
         first=state.old.last_E
-        end=first+MINUTE
-        if (end>=active or not continuity_allowed(bot,trade,state,end)
-                or not age_has_no_weak_sample(state.old.entry_E,end)
+        if (first>=active-MINUTE or not holding_open_for_continuity(bot,trade,state)
                 or bot.entry_journal.supplement_episode(trade) is not None):
             return None
         symbol=bot.exchange.markets[trade.pair]['id']
-        if store.range(symbol,MINUTE,first,end,wall_ms()):
-            return None
-        self._pending_gap[trade.id]=(trade,symbol,first,end)
+        # Retrieving public observations is not replaying the decision. The
+        # first old minute may already be present (late) while later minutes
+        # are absent. Leave _step's separate no-action proof unchanged.
+        span=first_missing_span(store,symbol,first,active-MINUTE,wall_ms())
+        if span is not None:
+            self._pending_gap[trade.id]=(trade,symbol,*span)
         return None
 
     def flush_after_protection(self, bot):
@@ -86,11 +107,14 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
         pending,self._pending_gap=self._pending_gap,{}
         for trade,symbol,start,end in pending.values():
             if (not bot.entry_journal.owns(trade) or trade.has_open_orders
-                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()
-                    or bot.policy.bars.range(symbol,MINUTE,start,end,wall_ms())):
+                    or bot.config.get('dry_run') is not True or not bot.native_paper_exchange()):
                 continue
+            span=first_missing_span(bot.policy.bars,symbol,start,end,wall_ms())
+            if span is None:
+                continue
+            start,end=span
             try:
-                bot.policy.candles.query(bot,symbol,MINUTE,start,end,1,contiguous=True)
+                bot.policy.candles.query(bot,symbol,MINUTE,start,end,(end-start)//MINUTE,contiguous=True)
             except (Refused,ValueError):
                 # Keep the recovery out of the original decision path. The
                 # next real protection pass can stage the same missing range.

@@ -86,3 +86,52 @@ gap._pending_gap[t.id]=(t,symbol,E-M,E)
 gap.flush_after_protection(bot)
 assert len(calls)==1
 print('C11_EXPIRED_HOLDING_PROVED_NONTOUCH_WITHOUT_HISTORICAL_ORDER')
+
+# Same shape as the midnight incident: the first old bar is already present
+# with a genuinely late receipt, three following bars are absent, and recent
+# bars are present. Fetching the current bar or skipping known first is not a
+# substitute for discovering the exact missing interior span.
+from unittest.mock import patch
+
+quarter = 1001*Q
+cursor = quarter-2*M
+current = quarter+5*M
+clock = current+10
+campaign = replace(base,old=replace(base.old,last_E=cursor,entry_E=quarter-81*M),
+                   atr=replace(base.atr,last_E=cursor))
+fixture = CausalBars(':memory:')
+db = fixture.db
+db.execute('CREATE TABLE c11_holding (trade_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
+db.execute('INSERT INTO c11_holding VALUES (?,?)',(7,campaign.pack()))
+held_trade=N(id=7,pair=pair,has_open_orders=False)
+present={cursor,quarter+2*M,quarter+3*M,quarter+4*M}
+requests=[]
+
+def exact_range(_symbol,width,l,r,asof):
+    assert _symbol==symbol and width==M and asof==clock
+    opens=range(l,r,M)
+    return tuple(ClosedBar(t,clock-1,101.,102.,100.,101.5,1.,101.5) for t in opens) if all(t in present for t in opens) else ()
+
+def query(_bot,_symbol,width,l,r,n,*,contiguous):
+    assert _symbol==symbol and width==M and contiguous and n==(r-l)//M
+    requests.append((l,r,n))
+    present.update(range(l,r,M))
+
+holding=PaperHoldingContinuity(None)
+held_bot=N(config={'dry_run':True},native_paper_exchange=lambda:True,
+           exchange=N(markets={pair:{'id':symbol}}),
+           entry_journal=N(owns=lambda t: t is held_trade,supplement_episode=lambda _t:None),
+           policy=N(bars=N(db=db,range=exact_range),candles=N(query=query)))
+with patch('paper_holding_continuity.wall_ms',return_value=clock), \
+     patch.object(NativeHoldingEvidence,'read',return_value=None):
+    assert holding.read(held_bot,held_trade,current) is None
+    assert not requests
+    holding.flush_after_protection(held_bot)
+    assert requests==[(quarter-M,quarter+2*M,3)], (
+        'C11_HELD_INTERIOR_GAPS_NOT_REQUESTED',requests)
+    assert db.execute('SELECT payload FROM c11_holding WHERE trade_id=7').fetchone()==(campaign.pack(),)
+    holding.read(held_bot,held_trade,current)
+    holding.flush_after_protection(held_bot)
+    assert len(requests)==1, 'C11_HELD_ARRIVED_MINUTES_REQUESTED_TWICE'
+db.close()
+print('C11_HELD_INTERIOR_GAPS_ACQUIRED_WITHOUT_REPLAYING_OLD_DECISIONS')
