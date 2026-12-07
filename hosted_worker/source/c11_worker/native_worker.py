@@ -154,6 +154,7 @@ class PaperBot(C11PaperRecoveryRunner):
         route=getattr(getattr(self,'archived_routes',None),'evidence',None)
         if type(route) is PaperSizingRouteEvidence:
             route.flush_entry_sizing_after_protection(self)
+            route.holding.flush_after_protection(self)
 
     def process(self):
         self._owned_protection_pairs=None

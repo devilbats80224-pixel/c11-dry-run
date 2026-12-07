@@ -123,6 +123,10 @@ PAPER_OPTIONAL_SNAPSHOT_ONLY = {
 }
 
 
+# Reviewed simulated holding continuity only; archived dependency closure stays pinned.
+PAPER_HOLDING_REPLAY_ONLY = {'hosted_worker/source/c11_worker/native_worker.py': (('9a4e6c554d5a4e6adaa31cccff222135a8443a43bd1a208fd484d6369375172b', 'b17d58a8e2adc3d9e6b626aa613933986154347e8f2441f979f0b7574afd3979'), '5ebdb3eabd7e8cceb1a5e79ef1865492b84f85b44d368eeb63aa9578a1adff9f'), 'hosted_worker/source/c11_worker/runtime_facts.py': (('3a2fbcb338222ce8269afdb6fd1ccbdedfaa9585c0004af69819cb2946f71068', 'f8f6733890e28d02ae78a988c292034673a10ec40782e7c785e0f9657f7aa41d'), '21d42e35d10ca04f4c93676fb8ed41fe0e05909b11313242627c661e9b4b7c49')}
+PAPER_HOLDING_REPLAY_NEW = {'hosted_worker/source/c11_worker/paper_holding_continuity.py': '5e4bec7ff29ce02dd004a5ec964e63f8279c21276164872be1d58371ab185b2c'}
+
 def optional_snapshot_transition(path,before,after):
     pin=PAPER_OPTIONAL_SNAPSHOT_ONLY.get(path)
     return (pin is not None and sha256(before).hexdigest() in pin[0]
@@ -352,6 +356,10 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
+        if path in PAPER_HOLDING_REPLAY_NEW:
+            need(sha256(show(exact,path)).hexdigest()==PAPER_HOLDING_REPLAY_NEW[path],
+                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         before,after=show(base,path),show(exact,path)
         need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
              or late_renewal_transition(path,before,after)
@@ -362,6 +370,9 @@ def verify_scope(base,exact):
              or late_prior_hour_transition(path,before,after)
              or late_incumbent_transition(path,before,after)
              or optional_snapshot_transition(path,before,after)
+             or (path in PAPER_HOLDING_REPLAY_ONLY and
+                 sha256(before).hexdigest() in PAPER_HOLDING_REPLAY_ONLY[path][0] and
+                 sha256(after).hexdigest()==PAPER_HOLDING_REPLAY_ONLY[path][1])
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)
