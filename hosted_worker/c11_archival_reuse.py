@@ -113,6 +113,22 @@ def late_incumbent_transition(path,before,after):
     return PAPER_LATE_INCUMBENT_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
 
 
+# Exact paper-only optional persistence scheduling follow-up. Archived entry
+# closure and required candidate image checks are still independent gates.
+PAPER_OPTIONAL_SNAPSHOT_ONLY = {
+    'hosted_worker/source/c11_worker/native_worker.py': (frozenset(('9a4e6c554d5a4e6adaa31cccff222135a8443a43bd1a208fd484d6369375172b', 'b43ba668b265ae9493f9ea706ab5aa6d51e5473e1d8a3c279c1b31d5a40170b2')),
+        'b17d58a8e2adc3d9e6b626aa613933986154347e8f2441f979f0b7574afd3979'),
+    'hosted_worker/source/c11_worker/runtime_facts.py': (frozenset(('3a2fbcb338222ce8269afdb6fd1ccbdedfaa9585c0004af69819cb2946f71068', 'b328e6240ac5f8b3ad8b4cdb184713a0f91c0b95591e26f436a278015352f061')),
+        'f8f6733890e28d02ae78a988c292034673a10ec40782e7c785e0f9657f7aa41d'),
+}
+
+
+def optional_snapshot_transition(path,before,after):
+    pin=PAPER_OPTIONAL_SNAPSHOT_ONLY.get(path)
+    return (pin is not None and sha256(before).hexdigest() in pin[0]
+            and sha256(after).hexdigest()==pin[1])
+
+
 def late_prior_hour_transition(path,before,after):
     pinned=PAPER_LATE_PRIOR_HOUR_ONLY.get(path)
     return (pinned is not None and sha256(before).hexdigest() in pinned[0]
@@ -340,6 +356,7 @@ def verify_scope(base,exact):
              or late_exact_anchor_transition(path,before,after)
              or late_prior_hour_transition(path,before,after)
              or late_incumbent_transition(path,before,after)
+             or optional_snapshot_transition(path,before,after)
              or unwired_requeue_transition(path,before,after)
              or terminal_pre_go_transition(path,before,after)
              or original_prewire_transition(path,before,after)

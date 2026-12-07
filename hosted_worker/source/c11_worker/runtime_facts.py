@@ -11,6 +11,7 @@ from causal_exit_basis import CausalExitBasis, Holding
 from live_signal_evidence import RuntimeRouteEvidence, owned_priority
 from entry_verdict_receipt import unavailable_order_fact
 from c11_native_rules import PositionFacts, archived_buffered_liquidation
+from no_sqlite_busy import no_sqlite_busy
 from native_protection import FeatureSpan, active_minute_open, archived_half_window, replay_early, wall_ms
 
 
@@ -36,11 +37,52 @@ class ExitClock:
 
 
 class PaperSizingRouteEvidence(RuntimeRouteEvidence):
+    def __init__(self, observer):
+        super().__init__(observer)
+        self._pending_sizing={}
+        self._saved_sizing={}
+
     def exit(self, bot, trade, current_bar):
         basis=super().exit(bot,trade,current_bar)
-        if bot.config.get('dry_run') is True:
-            self.record_entry_sizing(bot,trade,basis,wall_ms())
+        # The protected exit must be able to evaluate the returned basis
+        # immediately. Staging is memory-only, without SQLite reads or writes.
+        now=wall_ms()
+        if (bot.config.get('dry_run') is True and self._usable_sizing_basis(trade,basis,now)
+                and self._saved_sizing.get(trade.id)!=basis.active):
+            prior=self._pending_sizing.get(trade.id)
+            if prior is None or prior[1].active!=basis.active:
+                try:
+                    self._pending_sizing[trade.id]=(trade,basis,now,self._sizing_trade_identity(trade))
+                except (TypeError,ValueError):
+                    pass
         return basis
+
+    def flush_entry_sizing_after_protection(self, bot):
+        if not self._pending_sizing or bot.config.get('dry_run') is not True:
+            return
+        now=wall_ms()
+        self._saved_sizing={trade_id:end for trade_id,end in self._saved_sizing.items()
+                            if end<=now<end+QUARTER}
+        db=bot.policy.bars.db
+        if db.in_transaction:
+            return
+        for trade_id,(trade,basis,observed,identity) in tuple(self._pending_sizing.items()):
+            if (not basis.active<=wall_ms()<basis.active+MINUTE or not trade.is_open
+                    or trade.has_open_orders or trade.is_short):
+                self._pending_sizing.pop(trade_id,None)
+                continue
+            try:
+                if self._sizing_trade_identity(trade)!=identity:
+                    self._pending_sizing.pop(trade_id,None)
+                    continue
+                # Optional storage does not inherit the native busy timeout.
+                with no_sqlite_busy(db):
+                    saved=self.record_entry_sizing(bot,trade,basis,observed)
+            except (sqlite3.Error,TypeError,ValueError):
+                saved=False
+            if saved:
+                self._saved_sizing[trade_id]=basis.active
+                self._pending_sizing.pop(trade_id,None)
 
     @staticmethod
     def _sizing_trade_identity(trade):
@@ -56,15 +98,16 @@ class PaperSizingRouteEvidence(RuntimeRouteEvidence):
                 and (held.old.last_E,held.atr.last_E)==(end,end)
                 and held.old.entry==trade.open_rate and held.old.hard_stop==trade.initial_stop_loss)
 
+    def _usable_sizing_basis(self, trade, basis, as_of):
+        return (type(basis) is CausalExitBasis and not basis.active%QUARTER
+                and basis.active<=as_of<basis.active+MINUTE and not basis.fresh_trail_touch
+                and basis.previous_close is not None and math.isfinite(basis.previous_close)
+                and basis.previous_close>0 and self._sizing_clear(basis.state,trade,basis.active))
+
     def record_entry_sizing(self, bot, trade, basis, as_of):
-        # Keep the already verified quarter mark and its protection state together.
-        # This is not an exit permission and is never synthesized after the minute.
-        if (type(basis) is not CausalExitBasis or basis.active%QUARTER
-                or not basis.active<=as_of<basis.active+MINUTE or basis.fresh_trail_touch
-                or basis.previous_close is None or not math.isfinite(basis.previous_close)
-                or not basis.previous_close>0
-                or not self._sizing_clear(basis.state,trade,basis.active)):
-            return
+        # Keep the verified mark and protection together, never backdated.
+        if not self._usable_sizing_basis(trade,basis,as_of):
+            return False
         db=bot.policy.bars.db
         try:
             row=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
@@ -79,6 +122,7 @@ class PaperSizingRouteEvidence(RuntimeRouteEvidence):
                            'identity=excluded.identity,payload=excluded.payload,mark=excluded.mark,observed_ms=excluded.observed_ms '
                            'WHERE excluded.end_ms>c11_incumbent_entry_close.end_ms',
                            (trade.id,basis.active,row[0],self._sizing_trade_identity(trade),row[1],basis.previous_close,as_of))
+            return True
         except (sqlite3.Error, ValueError):
             # Losing the entry-only cache must not prevent the existing risk exit.
             return
