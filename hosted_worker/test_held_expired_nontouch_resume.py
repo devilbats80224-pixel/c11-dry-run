@@ -135,3 +135,41 @@ with patch('paper_holding_continuity.wall_ms',return_value=clock), \
     assert len(requests)==1, 'C11_HELD_ARRIVED_MINUTES_REQUESTED_TWICE'
 db.close()
 print('C11_HELD_INTERIOR_GAPS_ACQUIRED_WITHOUT_REPLAYING_OLD_DECISIONS')
+
+# Closed quarter arrived late. Rebuild only a no-order prefix with the original
+# kernel, then require the ordinary current-minute path again.
+resume_e=1200*Q
+start=resume_e-M
+actual=resume_e+8*M
+fresh_state=Holding.start(resume_e-45*M,100.,94.)
+fresh_state=replace(fresh_state,old=replace(fresh_state.old,last_E=start),
+                    atr=replace(fresh_state.atr,last_E=start))
+def quarter_resume(*, feature_ready=True, low=100., mode=True, entered=None):
+    e=resume_e
+    s=fresh_state
+    if entered is not None:
+        s=replace(s,old=replace(s.old,entry_E=entered))
+    feature=dict(loss_atr15=1.,guard_atr5=1.,guard_multiplier=2.,
+                 signed_er=.2,previous_signed_er=.2,source_at15=e,source_at5=e,
+                 source_at_er=e,observed_at_ms=actual-1)
+    def warm(_bot,_pair,at,*,allow_fetch):
+        assert at==e and allow_fetch is False
+        return ('ATR_ER_KNOWN',feature) if feature_ready else ('ATR_ER_CONTIGUOUS_INPUT_PENDING',None)
+    b=N(config={'dry_run':mode},native_paper_exchange=lambda:True,
+        policy=N(bars=N(range=lambda *_:()),
+                 facts=N(features=N(read_original_clock=lambda *_:None,warm=warm))))
+    t=N(id=1,pair=pair,open_rate=100.,has_open_orders=False)
+    candle=ClosedBar(start,actual-1,101.,102.,low,101.5,1.,101.5)
+    return PaperHoldingContinuity(lambda *_a,**_k:None)._step(b,t,symbol,s,candle,.01,82.,False,actual)
+
+p=quarter_resume()
+assert p is not None and p.old.last_E==resume_e and p.atr.last_E==resume_e and not p.queue(), (
+    'C11_EXPIRED_QUARTER_CANNOT_RESUME_FROM_VERIFIED_NO_ACTION',p)
+assert quarter_resume(feature_ready=False) is None
+assert quarter_resume(low=94.) is None
+assert quarter_resume(mode=False) is None
+# A scheduled weak sample may be reconstructed from price alone if that
+# price is above entry; early2 never reconstructs from an empty context.
+assert quarter_resume(entered=resume_e-90*M) is not None
+assert quarter_resume(entered=resume_e-30*M) is None
+print('C11_NIGHT_GAP_QUARTER_RETROSPECTIVE_NO_ACTION_ONLY')

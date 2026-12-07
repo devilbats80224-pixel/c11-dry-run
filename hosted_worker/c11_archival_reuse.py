@@ -129,6 +129,7 @@ PAPER_HOLDING_REPLAY_NEW = {
     'hosted_worker/source/c11_worker/paper_holding_continuity.py': frozenset((
         '5e4bec7ff29ce02dd004a5ec964e63f8279c21276164872be1d58371ab185b2c',
         '226498247932df10a16d0d94b350b0dfca77d156b289781953f20c79f72a1dac',
+        'f4cef9c3cfd84d7774fa566b277106735359e0b0e0e16e9aab4bf5bad75b8471',
     )),
 }
 
