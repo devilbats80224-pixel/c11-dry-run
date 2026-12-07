@@ -307,6 +307,11 @@ def late_only_transition(path,before,after):
     if reviewed is not None and followup is not None and (
             transition[0] in reviewed and transition[1]==followup):
         return True
+    # Exact append-only allowance for disjoint live paper data preparation.
+    # Historical entrypoint dependency closure below must still be identical.
+    if (path=='hosted_worker/source/c11_owned_modules/native_minute_admission_loop.py' and reviewed is not None and
+            transition[0] in (*reviewed,followup) and transition[1]=='2b0aba0d46f52ea5ac0a230174683d4e6bad428f1b4735cd3346dc838c4f5a3a'):
+        return True
     diagnostics=PAPER_LATE_DIAGNOSTICS_ONLY.get(path)
     return (reviewed is not None and diagnostics is not None
             and transition[1]==diagnostics[1]
