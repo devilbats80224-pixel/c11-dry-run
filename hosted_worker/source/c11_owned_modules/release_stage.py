@@ -192,7 +192,7 @@ def _installed_optional_opg_review(pins, now_ms):
     return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
 
 
-def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
@@ -208,6 +208,7 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
     from outer_seed_lock import ScopedSeedFactory
     import native_worker
     verify_activation_assets()
+    runtime_scope, mount_identity = destination or (REVIEWED_SCOPE, REVIEWED_MOUNT)
     from outer_seed_lock import private_identity,LEDGER,GUARD_PATH,LOCK
     for p in (LEDGER,GUARD_PATH,LOCK):private_identity(p)
     seed=c11_locked_scope()
@@ -241,7 +242,7 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof):
        if revision is not None and now()>=revision.manifest['use_until_ms']:
            status('OPG_HISTORY_REVIEW_EXPIRED_NO_AUTHORITY')
        status('VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE')
-       run_locked(REVIEWED_SCOPE,REVIEWED_MOUNT,PaperState,verify_state_file,open_intake,startup_config,
+       run_locked(runtime_scope,mount_identity,PaperState,verify_state_file,open_intake,startup_config,
                   build_policy,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
@@ -343,21 +344,79 @@ def _standing_entry_inputs():
 PAPER_HOST_MOUNT='/run/c11-paper-handoff'
 
 
-def _run_docker_paper_envelope(envelope):
-    import time
-    from binding import canonical
+def _paper_envelope_shape(envelope, *, detached):
+    if type(envelope) is not dict:
+        return False
+    fields={'schema','paper_record','history_quarantine'}
+    if envelope.get('schema')=='C11_DOCKER_PAPER_ENVELOPE_V2':
+        if detached is not True or type(envelope.get('destination_profile')) is not dict:
+            return False
+        fields.add('destination_profile')
+    elif envelope.get('schema')!='C11_DOCKER_PAPER_ENVELOPE_V1':
+        return False
+    return (set(envelope)==fields and type(envelope['paper_record']) is dict
+            and type(envelope['history_quarantine']) is list)
+
+
+def _validated_paper_destination(profile, base_scope, *, binding_for, read_verified):
+    if (type(profile) is not dict or set(profile)!={'publication_mount','generation_floor'}
+            or base_scope.get('mode')!='C11_PAPER_ONLY'
+            or base_scope.get('ledger')!='/c11-paper/trades.c11.paper.sqlite'):
+        raise PermissionError('C11_PAPER_DESTINATION_PROFILE_REFUSED')
+    m=profile['publication_mount']
+    floor=profile['generation_floor']
+    if (type(m) is not list or len(m)!=4 or any(type(x) is not int or not 0<x<2**64 for x in m)
+            or type(floor) is not int or not 0<floor<2**53):
+        raise PermissionError('C11_PAPER_DESTINATION_PROFILE_REFUSED')
+    mount=tuple(m)
+    binding=binding_for(mount)
+    if binding==base_scope['publication_binding']:
+        raise PermissionError('C11_PAPER_DESTINATION_PROFILE_REFUSED')
+    read_verified(mount,floor)
+    return dict(base_scope,publication_binding=binding,generation_floor=floor),mount
+
+
+def _check_paper_destination_feed(mount, floor, *, require_fresh=True):
+    import secrets
+    from bridge_protocol import Refused
+    from docker_publication import Publication
+    try:
+        p=Publication(Path('/oi20-docker-publication'),501,2000,floor,
+                      expected_mount=mount,require_readonly=True)
+        try:
+            if require_fresh:
+                frame=p.response(secrets.token_hex(16))
+                if frame['status'] not in ('FRESH','FRESH_PARTIAL') or not frame['rows']:
+                    raise PermissionError('C11_PAPER_DESTINATION_FEED_REFUSED')
+        finally:
+            p.close()
+    except Refused as e:
+        raise PermissionError('C11_PAPER_DESTINATION_FEED_REFUSED') from e
+
+
+def _paper_envelope_scope(envelope, *, detached, require_fresh):
     from c11_v4_pin import REVIEWED_SCOPE
-    from one_shot import DockerPaperOneShot
-    if (set(envelope)!={'schema','paper_record','history_quarantine'}
-            or envelope['schema']!='C11_DOCKER_PAPER_ENVELOPE_V1'
-            or type(envelope['paper_record']) is not dict
-            or type(envelope['history_quarantine']) is not list):
+    if not _paper_envelope_shape(envelope,detached=detached):
         raise PermissionError('C11_DOCKER_PAPER_HANDOFF_ENVELOPE_REFUSED')
     quarantine=tuple(envelope['history_quarantine'])
     if (any(type(x) is not str or not x for x in quarantine)
             or len(set(quarantine))!=len(quarantine)):
         raise PermissionError('C11_DOCKER_PAPER_HISTORY_SCOPE_REFUSED')
-    scope=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,
+    if 'destination_profile' not in envelope:
+        return REVIEWED_SCOPE,quarantine,None
+    from docker_observer import binding_for
+    destination=_validated_paper_destination(envelope['destination_profile'],REVIEWED_SCOPE,
+                     binding_for=binding_for,
+                     read_verified=lambda m,f:_check_paper_destination_feed(m,f,require_fresh=require_fresh))
+    return destination[0],quarantine,destination
+
+
+def _run_docker_paper_envelope(envelope, *, detached=False):
+    import time
+    from binding import canonical
+    from one_shot import DockerPaperOneShot
+    runtime_scope,quarantine,destination=_paper_envelope_scope(envelope,detached=detached,require_fresh=True)
+    scope=sha256(canonical(dict(runtime_scope=runtime_scope,
                                 history_quarantine=quarantine))).hexdigest()
     record=canonical(envelope['paper_record'])
     now=lambda:time.time_ns()//1_000_000
@@ -365,8 +424,10 @@ def _run_docker_paper_envelope(envelope):
     probe._check_current()
     probe._check_binding()
     image=check(verify_cold_content=False)
-    return _activate_verified(image,now,quarantine,lambda seed:
-        DockerPaperOneShot(seed,record,RUNTIME_SHA,CATALOG_SHA,now,scope))
+    prepare=lambda seed: DockerPaperOneShot(seed,record,RUNTIME_SHA,CATALOG_SHA,now,scope)
+    if destination is None:
+        return _activate_verified(image,now,quarantine,prepare)
+    return _activate_verified(image,now,quarantine,prepare,destination=destination)
 
 
 def activate_docker_paper(expected_pin):
@@ -411,7 +472,7 @@ def activate_detached_docker_paper():
     try:
         if AUTH_SHA is not None:
             raise PermissionError('C11_DOCKER_PAPER_HOST_CONFLICTING_AUTHORITY')
-        return _run_docker_paper_envelope(_read_detached_paper_envelope())
+        return _run_docker_paper_envelope(_read_detached_paper_envelope(),detached=True)
     except (Hold,ImportError,OSError,ValueError,TypeError,KeyError):
         print('C11_DOCKER_PAPER_HOST_HANDOFF_REFUSED',file=sys.stderr,flush=True)
         return 2

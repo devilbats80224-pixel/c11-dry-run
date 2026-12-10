@@ -168,7 +168,7 @@ jobs:
           PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
         run: |
           log="$RUNNER_TEMP/c11-paper-docker-handoff.log"
-          if ! python3 -B -m unittest -v release_regressions/test_paper_docker_handoff.py release_regressions/test_paper_host_migration.py release_regressions/test_paper_archive_copy_transition.py >"$log" 2>&1; then
+          if ! python3 -B -m unittest -v release_regressions/test_paper_docker_handoff.py release_regressions/test_paper_host_migration.py release_regressions/test_paper_archive_copy_transition.py release_regressions/test_paper_destination_profile.py >"$log" 2>&1; then
             {
               echo '### Paper Docker handoff planning regression'
               echo 'Step: compare verified candidate and independent paper-ledger restore.'

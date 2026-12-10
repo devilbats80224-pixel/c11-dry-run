@@ -134,7 +134,7 @@ def reconcile_shutdown_mark_only(*, before, stopped, before_book, stopped_book, 
 
 
 def prepare_seal(ci, backup, current, rollback, offline, *, read_scope, authorizes,
-                 verified_runtime, verified_catalog, now_ms):
+                 verified_runtime, verified_catalog, now_ms, destination_profile=None):
     """Render bytes for a small read-only image layer after holder approval.
 
     The Docker operator must recheck the same verified image and authenticated
@@ -168,8 +168,22 @@ def prepare_seal(ci, backup, current, rollback, offline, *, read_scope, authoriz
                candidate_runtime=verified_runtime,catalog_digest=verified_catalog,
                scope_digest=scope_hash,ledger_digest=current['ledger_binding'],
                nonce=secrets.token_hex(32),expires_ms=now_ms+120_000)
-    record=canonical(dict(schema='C11_DOCKER_PAPER_ENVELOPE_V1',paper_record=proof,
-                          history_quarantine=held_scope['history_quarantine']))
+    envelope=dict(schema='C11_DOCKER_PAPER_ENVELOPE_V1',paper_record=proof,
+                  history_quarantine=held_scope['history_quarantine'])
+    if destination_profile is not None:
+        profile=deepcopy(destination_profile)
+        reason='C11_DOCKER_HANDOFF_DESTINATION_SCOPE_MISMATCH'
+        require(type(profile) is dict and set(profile)=={'publication_mount','generation_floor'},reason)
+        mount,floor=profile['publication_mount'],profile['generation_floor']
+        require(type(mount) is list and len(mount)==4
+                and all(type(n) is int and 0<n<2**64 for n in mount)
+                and type(floor) is int and 0<floor<2**53,reason)
+        query='ef5fea69e4bea1b579e2857dcf8dcc65f7516edecad0e0310a7b3a2ff377b815'
+        binding=hashlib.sha256(canonical(['docker-oi20-v1',query,*mount])).hexdigest()
+        require(held_scope['runtime_scope'].get('publication_binding')==binding
+                and held_scope['runtime_scope'].get('generation_floor')==floor,reason)
+        envelope.update(schema='C11_DOCKER_PAPER_ENVELOPE_V2',destination_profile=profile)
+    record=canonical(envelope)
     require(len(record)<=8192 and len(canonical(proof))<=2048,'C11_DOCKER_HANDOFF_SEAL_TOO_BIG')
     return plan,record,hashlib.sha256(record).hexdigest()
 

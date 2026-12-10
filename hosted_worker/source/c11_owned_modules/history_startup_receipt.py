@@ -138,10 +138,9 @@ def require_owner_history_receipt(r,baked_authority):
 def require_docker_paper_child_parent(peer):
     """Verify the same launched paper owner before enabling public-only child I/O."""
     from binding import canonical,load
-    from c11_v4_pin import REVIEWED_SCOPE
     from one_shot import DockerPaperOneShot,native_ledger_binding
     from outer_seed_lock import ROOT,private_identity
-    from release_stage import _read_detached_paper_envelope
+    from release_stage import _read_detached_paper_envelope, _paper_envelope_scope
     from stage_pin import AUTH_SHA,CATALOG_SHA,RUNTIME_SHA
     from time import monotonic_ns,time_ns
 
@@ -159,16 +158,11 @@ def require_docker_paper_child_parent(peer):
                 or json.loads(runtime)['files'].get(str(_ENTRY))!=sha256(_ENTRY.read_bytes()).hexdigest()):
             raise Hold(denied)
         e=_read_detached_paper_envelope()
-        if (set(e)!={'schema','paper_record','history_quarantine'}
-                or e['schema']!='C11_DOCKER_PAPER_ENVELOPE_V1'
-                or type(e['history_quarantine']) is not list
-                or any(type(x) is not str or not x for x in e['history_quarantine'])
-                or len(set(e['history_quarantine']))!=len(e['history_quarantine'])):
-            raise Hold(denied)
+        runtime_scope,quarantine,_=_paper_envelope_scope(e,detached=True,require_fresh=False)
         record=canonical(e['paper_record'])
         candidate=load(record,2048)
-        scope=sha256(canonical(dict(runtime_scope=REVIEWED_SCOPE,
-                                    history_quarantine=e['history_quarantine']))).hexdigest()
+        scope=sha256(canonical(dict(runtime_scope=runtime_scope,
+                                    history_quarantine=quarantine))).hexdigest()
         nonce=candidate['nonce']
         if type(nonce) is not str or not _HEX.fullmatch(nonce):
             raise Hold(denied)
