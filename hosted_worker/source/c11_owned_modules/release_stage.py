@@ -418,18 +418,26 @@ def _paper_envelope_scope(envelope, *, detached, require_fresh):
     return destination[0],quarantine,destination
 
 
+def _paper_envelope_scope_digest(envelope, runtime_scope, quarantine):
+    # Main and its public-only children must verify the same signed scope.
+    # Do not read this proof from child IPC; use the detached host envelope.
+    from binding import canonical
+    scoped=dict(runtime_scope=runtime_scope,history_quarantine=quarantine)
+    if envelope['schema']=='C11_DOCKER_PAPER_ENVELOPE_V3':
+        scoped['held_resume']=envelope['held_resume']
+    return sha256(canonical(scoped)).hexdigest()
+
+
 def _run_docker_paper_envelope(envelope, *, detached=False):
     import time
     from binding import canonical
     from one_shot import DockerPaperOneShot
     runtime_scope,quarantine,destination=_paper_envelope_scope(envelope,detached=detached,require_fresh=True)
-    scoped=dict(runtime_scope=runtime_scope,history_quarantine=quarantine)
     held_resume=None
     if envelope['schema']=='C11_DOCKER_PAPER_ENVELOPE_V3':
         from paper_held_current_risk_resume import ReviewedHeldResume
         held_resume=ReviewedHeldResume(envelope['held_resume'])
-        scoped['held_resume']=envelope['held_resume']
-    scope=sha256(canonical(scoped)).hexdigest()
+    scope=_paper_envelope_scope_digest(envelope,runtime_scope,quarantine)
     record=canonical(envelope['paper_record'])
     now=lambda:time.time_ns()//1_000_000
     probe=DockerPaperOneShot(None,record,RUNTIME_SHA,CATALOG_SHA,now,scope)

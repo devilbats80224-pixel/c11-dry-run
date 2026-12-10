@@ -140,7 +140,8 @@ def require_docker_paper_child_parent(peer):
     from binding import canonical,load
     from one_shot import DockerPaperOneShot,native_ledger_binding
     from outer_seed_lock import ROOT,private_identity
-    from release_stage import _read_detached_paper_envelope, _paper_envelope_scope
+    from release_stage import (_read_detached_paper_envelope, _paper_envelope_scope,
+                               _paper_envelope_scope_digest)
     from stage_pin import AUTH_SHA,CATALOG_SHA,RUNTIME_SHA
     from time import monotonic_ns,time_ns
 
@@ -161,8 +162,7 @@ def require_docker_paper_child_parent(peer):
         runtime_scope,quarantine,_=_paper_envelope_scope(e,detached=True,require_fresh=False)
         record=canonical(e['paper_record'])
         candidate=load(record,2048)
-        scope=sha256(canonical(dict(runtime_scope=runtime_scope,
-                                    history_quarantine=quarantine))).hexdigest()
+        scope=_paper_envelope_scope_digest(e,runtime_scope,quarantine)
         nonce=candidate['nonce']
         if type(nonce) is not str or not _HEX.fullmatch(nonce):
             raise Hold(denied)
