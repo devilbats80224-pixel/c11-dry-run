@@ -126,11 +126,14 @@ PAPER_OPTIONAL_SNAPSHOT_ONLY = {
 # Reviewed simulated holding continuity only; archived dependency closure stays pinned.
 PAPER_HOLDING_REPLAY_ONLY = {'hosted_worker/source/c11_worker/native_worker.py': (('9a4e6c554d5a4e6adaa31cccff222135a8443a43bd1a208fd484d6369375172b', 'b17d58a8e2adc3d9e6b626aa613933986154347e8f2441f979f0b7574afd3979'), '5ebdb3eabd7e8cceb1a5e79ef1865492b84f85b44d368eeb63aa9578a1adff9f'), 'hosted_worker/source/c11_worker/runtime_facts.py': (('3a2fbcb338222ce8269afdb6fd1ccbdedfaa9585c0004af69819cb2946f71068', 'f8f6733890e28d02ae78a988c292034673a10ec40782e7c785e0f9657f7aa41d'), '21d42e35d10ca04f4c93676fb8ed41fe0e05909b11313242627c661e9b4b7c49')}
 PAPER_HOLDING_REPLAY_NEW = {
+    'hosted_worker/source/c11_worker/paper_held_current_risk_resume.py': frozenset(('79fe77b1ee7e072e14c5fa4ff766b0cc9c6ff0b3527b9c3096b7f65bac79102e',)),
     'hosted_worker/source/c11_worker/paper_holding_continuity.py': frozenset((
         '5e4bec7ff29ce02dd004a5ec964e63f8279c21276164872be1d58371ab185b2c',
         '226498247932df10a16d0d94b350b0dfca77d156b289781953f20c79f72a1dac',
         'f4cef9c3cfd84d7774fa566b277106735359e0b0e0e16e9aab4bf5bad75b8471',
         '23d9df189fc55a57de696d64fb3ed7dc8747bbd7ade3c7b17a395685924887fd',
+        # Exact current-only detached paper resumption.
+        'f25635e7dfaa8b71fd464a22ad9675e56bc15c7a04e289508fd95d5861682d93',
         # Closed-hour recovery changes only the live paper continuity reader.
         '07757614624cff7bcb24f17f0cc31587dda2b695dfb0fc543b9d987e880e92f2',
     )),

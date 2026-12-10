@@ -192,7 +192,7 @@ def _installed_optional_opg_review(pins, now_ms):
     return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
 
 
-def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None):
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
@@ -242,8 +242,13 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
        if revision is not None and now()>=revision.manifest['use_until_ms']:
            status('OPG_HISTORY_REVIEW_EXPIRED_NO_AUTHORITY')
        status('VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE')
+       def policy_factory(root):
+           policy=build_policy(root)
+           if held_resume is not None:
+               policy.reviewed_held_resume=held_resume
+           return policy
        run_locked(runtime_scope,mount_identity,PaperState,verify_state_file,open_intake,startup_config,
-                  build_policy,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
+                  build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
     except Exception as exc:
@@ -348,10 +353,12 @@ def _paper_envelope_shape(envelope, *, detached):
     if type(envelope) is not dict:
         return False
     fields={'schema','paper_record','history_quarantine'}
-    if envelope.get('schema')=='C11_DOCKER_PAPER_ENVELOPE_V2':
+    if envelope.get('schema') in ('C11_DOCKER_PAPER_ENVELOPE_V2','C11_DOCKER_PAPER_ENVELOPE_V3'):
         if detached is not True or type(envelope.get('destination_profile')) is not dict:
             return False
         fields.add('destination_profile')
+        if envelope.get('schema')=='C11_DOCKER_PAPER_ENVELOPE_V3':
+            fields.add('held_resume')
     elif envelope.get('schema')!='C11_DOCKER_PAPER_ENVELOPE_V1':
         return False
     return (set(envelope)==fields and type(envelope['paper_record']) is dict
@@ -416,8 +423,13 @@ def _run_docker_paper_envelope(envelope, *, detached=False):
     from binding import canonical
     from one_shot import DockerPaperOneShot
     runtime_scope,quarantine,destination=_paper_envelope_scope(envelope,detached=detached,require_fresh=True)
-    scope=sha256(canonical(dict(runtime_scope=runtime_scope,
-                                history_quarantine=quarantine))).hexdigest()
+    scoped=dict(runtime_scope=runtime_scope,history_quarantine=quarantine)
+    held_resume=None
+    if envelope['schema']=='C11_DOCKER_PAPER_ENVELOPE_V3':
+        from paper_held_current_risk_resume import ReviewedHeldResume
+        held_resume=ReviewedHeldResume(envelope['held_resume'])
+        scoped['held_resume']=envelope['held_resume']
+    scope=sha256(canonical(scoped)).hexdigest()
     record=canonical(envelope['paper_record'])
     now=lambda:time.time_ns()//1_000_000
     probe=DockerPaperOneShot(None,record,RUNTIME_SHA,CATALOG_SHA,now,scope)
@@ -427,6 +439,8 @@ def _run_docker_paper_envelope(envelope, *, detached=False):
     prepare=lambda seed: DockerPaperOneShot(seed,record,RUNTIME_SHA,CATALOG_SHA,now,scope)
     if destination is None:
         return _activate_verified(image,now,quarantine,prepare)
+    if held_resume is not None:
+        return _activate_verified(image,now,quarantine,prepare,destination=destination,held_resume=held_resume)
     return _activate_verified(image,now,quarantine,prepare,destination=destination)
 
 

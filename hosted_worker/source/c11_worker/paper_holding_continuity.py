@@ -1,6 +1,7 @@
 """Original-rule, no-action continuity for an expired simulated holding minute."""
 from causal_bars import FIVE, HOUR, MINUTE, QUARTER
-from causal_exit_basis import Holding, NativeHoldingEvidence, advance_close, contour_context
+from causal_exit_basis import CausalExitBasis, Holding, NativeHoldingEvidence, advance_close, contour_context
+from paper_held_current_risk_resume import ReviewedHeldResume
 from bridge_protocol import Refused
 from entry_verdict_receipt import unavailable_order_fact
 from native_protection import wall_ms
@@ -9,6 +10,11 @@ from policy_snapshot import Bar, Unknown
 
 # Match the native holding reader's bounded prefix on each pass.
 GAP_SCAN_MINUTES = 30
+
+
+class _ResumeReady(Exception):
+    def __init__(self,basis):
+        self.basis=basis
 
 
 def holding_open_for_continuity(bot, trade, state):
@@ -39,6 +45,7 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
         super().__init__(weak_reader)
         self._pending_gap={}
         self._pending_context={}
+        self._resume_context=None
 
     def _step(self, bot, trade, symbol, state, row, tick, buffer, supplemental, now):
         end=row.open_ms+MINUTE
@@ -145,8 +152,34 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
             if not store.range(symbol,width,right-width,right,now):
                 self._pending_context[(trade.id,width,right)]=(trade,symbol,width,right-width,right)
 
+    def _refill_expired_leading_context(self,bot,symbol,state,now,supplemental):
+        scope=getattr(bot.policy,'reviewed_held_resume',None)
+        if self._resume_context is not None and not supplemental and type(scope) is ReviewedHeldResume:
+            trade,active=self._resume_context
+            if scope.trade_id==trade.id:
+                store=bot.policy.bars
+                # Native read reached this hook only after its campaign, fill,
+                # stop/buffer, confirmed holding and exact binding checks.
+                row=store.db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',
+                                     (trade.id,)).fetchone()
+                if row is not None and row[1]==state.pack():
+                    recovered=scope.apply(bot,trade,symbol,row[0],row[1],active,now)
+                    if recovered is not None:
+                        previous,highs=contour_context(store,symbol,active,wall_ms())
+                        basis=CausalExitBasis(trade.id,trade.pair,recovered.old.entry_E,
+                            active,recovered,previous,highs) if wall_ms()<active+MINUTE else None
+                        raise _ResumeReady(basis)
+        return super()._refill_expired_leading_context(bot,symbol,state,now,supplemental)
+
     def read(self, bot, trade, active):
-        current=super().read(bot,trade,active)
+        outer=self._resume_context
+        self._resume_context=(trade,active)
+        try:
+            current=super().read(bot,trade,active)
+        except _ResumeReady as event:
+            return event.basis
+        finally:
+            self._resume_context=outer
         if current is not None:
             return current
         # This override may fetch one public candle, never alter observed
