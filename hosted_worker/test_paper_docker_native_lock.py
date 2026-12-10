@@ -132,6 +132,26 @@ class DockerPaperNativeLockTest(TestCase):
                 with patch('release_stage._check_paper_destination_feed') as verify:
                     require_docker_paper_child_parent((1,1000,2000))
                     verify.assert_called_once_with(mount,7,require_fresh=False)
+                    # A v3 operator proof signs the exact held-resume data too.
+                    # Child authorization must derive that same scope, not v2's.
+                    destination=dict(publication_mount=list(mount),generation_floor=7)
+                    resume=dict(schema='C11_REVIEWED_HELD_RESUME_V1',trade_id=7,
+                                binding='a'*64,incumbent_hash='b'*64,
+                                missed_close=900_000,missed_low=1.,proved_state='synthetic',
+                                not_before=960_000,expires_ms=1_020_000)
+                    signed_scope=sha256(canonical(dict(runtime_scope=target_scope,
+                        history_quarantine=[],held_resume=resume))).hexdigest()
+                    v3_record=dict(target_record,nonce='e'*64,scope_digest=signed_scope)
+                    DockerPaperOneShot(scope,canonical(v3_record),manifest,CATALOG_SHA,
+                        lambda:time_ns()//1_000_000,signed_scope).consume(writer)
+                    detach.return_value=dict(schema='C11_DOCKER_PAPER_ENVELOPE_V3',
+                        history_quarantine=[],paper_record=v3_record,
+                        destination_profile=destination,held_resume=resume)
+                    require_docker_paper_child_parent((1,1000,2000))
+                    detach.return_value['held_resume']=dict(resume,trade_id=8)
+                    with self.assertRaisesRegex(ValueError,'C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE'):
+                        require_docker_paper_child_parent((1,1000,2000))
+                    detach.return_value['held_resume']=resume
                     detach.return_value['destination_profile']['generation_floor']=8
                     with self.assertRaises(ValueError):
                         require_docker_paper_child_parent((1,1000,2000))
