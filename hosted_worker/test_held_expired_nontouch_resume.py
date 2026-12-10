@@ -176,3 +176,39 @@ assert quarter_resume(entered=resume_e-90*M,low=98.,close=99.) is None
 known_unknown=quarter_resume(entered=resume_e-90*M,low=98.,close=99.,weak='UNKNOWN_REQUIRED_QUANTITY')
 assert known_unknown is not None and known_unknown.weak_run==0 and not known_unknown.queue()
 print('C11_NIGHT_GAP_QUARTER_RETROSPECTIVE_NO_ACTION_ONLY')
+
+# A timely retained minute can fail its first +4% transition because one
+# completed hour was absent. Prove native repair without an old execution.
+from causal_bars import HOUR
+hour_end=E//HOUR*HOUR
+periods=(
+    ClosedBar(hour_end-2*HOUR,hour_end-HOUR+1,100.,104.,98.,101.,10.,1000.),
+    ClosedBar(hour_end-HOUR,now-1,101.,108.,100.,105.,20.,2000.),
+)
+feature=dict(loss_atr15=1.,guard_atr5=1.,guard_multiplier=2.,
+             signed_er=.2,previous_signed_er=.2,source_at15=E//Q*Q,
+             source_at5=E//(5*M)*(5*M),source_at_er=E//Q*Q,
+             observed_at_ms=E+100)
+def held_hour(available, clock, low=101.2, paper=True):
+    native=PaperHoldingContinuity(lambda *_a,**_k:'NOT_SCHEDULED')
+    def ranges(_,width,a,b,at):
+        if width!=HOUR:
+            return ()
+        rows=tuple(row for row in periods[:available] if a<=row.open_ms<b and row.received_ms<=at)
+        return rows if len(rows)==(b-a)//width else ()
+    bot=N(config={'dry_run':paper},native_paper_exchange=lambda:True,
+          policy=N(bars=N(range=ranges),facts=N(features=N(read_original_clock=lambda *_:feature))))
+    trade=N(id=32,pair=pair,open_rate=100.,has_open_orders=False)
+    bar=ClosedBar(E-M,E+200,104.,106.,low,104.5,10.,1045.)
+    step=native._step(bot,trade,symbol,base,bar,.01,82.,False,clock)
+    return step,native._pending_context
+out,staged=held_hour(1,E+1000)
+assert out is None and set(staged)=={(32,HOUR,hour_end)}, 'C11_TIMELY_HELD_HOUR_GAP_NOT_STAGED'
+out,staged=held_hour(1,now)
+assert out is None and set(staged)=={(32,HOUR,hour_end)}, 'C11_EXPIRED_HELD_HOUR_GAP_NOT_STAGED'
+out,staged=held_hour(2,now)
+assert out is not None and out.old.last_E==out.atr.last_E==E and out.old.gate=='PASS'
+assert not staged and out.old.hard_stop==94. and not out.queue() and not out.blocked and out.old.held
+out,_=held_hour(2,now,low=94.)
+assert out is None or out.blocked, 'C11_LATE_HOUR_CANNOT_INVENT_A_HISTORICAL_FILL'
+print('C11_RETAINED_HOUR_CONTEXT_RESTORES_PROVED_NO_ACTION_ONLY')

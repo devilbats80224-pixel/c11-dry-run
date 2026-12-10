@@ -44,7 +44,16 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
         end=row.open_ms+MINUTE
         deadline=min(now,end+MINUTE-1)
         if now < end+MINUTE:
-            return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+            try:
+                return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+            except Unknown as exc:
+                if (str(exc)!='STRICT_COMPLETED_HOUR_REQUIRED' or supplemental
+                        or not holding_open_for_continuity(bot,trade,state)):
+                    raise
+                # Let the ordinary current protection run first. Request only
+                # the missing completed-hour context, with real receipt clocks.
+                self._stage_context(trade,symbol,HOUR,end,bot.policy.bars,now,count=2)
+                return None
         deny=lambda:unavailable_order_fact('ENTRY_FACTS_INCUMBENT_ORIGINAL_MINUTE_LATE')
         safe=(end<=row.received_ms<=now and not supplemental
               and holding_open_for_continuity(bot,trade,state)
@@ -63,13 +72,27 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
         feature=original(bot,trade.pair,end,deadline) if callable(original) else None
         if feature is not None and feature['observed_at_ms']>deadline:
             feature=None
+        late_hour_context=False
         if row.received_ms<=deadline and (feature is not None or not callable(warm)):
-            return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+            try:
+                return super()._step(bot,trade,symbol,state,row,tick,buffer,supplemental,now)
+            except Unknown as exc:
+                if str(exc)!='STRICT_COMPLETED_HOUR_REQUIRED' or not non_generation:
+                    raise
+                # A timely price and feature are not sufficient if the newly
+                # activated one-hour gate never received both original inputs.
+                finish=end//HOUR*HOUR
+                if len(store.range(symbol,HOUR,finish-2*HOUR,finish,now))!=2:
+                    self._stage_context(trade,symbol,HOUR,end,store,now,count=2)
+                    return deny()
+                late_hour_context=True
 
-        # Existing proved original-clock, non-generation path.
-        strict=feature is not None and non_generation
+        # The late-hour exception is a no-action state proof. Use the original
+        # feature and original minute grid; only the two completed hours may
+        # come from the independently observed late context.
+        strict=feature is not None and non_generation and not late_hour_context
         observed=deadline if strict else now
-        if not strict:
+        if not strict and not late_hour_context:
             # Reconstruct position state only, and only from closed historical
             # public inputs. The next open may not be interpreted as an old
             # executable quote; any old order or uncertainty blocks recovery.
@@ -97,14 +120,15 @@ class PaperHoldingContinuity(NativeHoldingEvidence):
         hours=store.range(symbol,HOUR,finish-2*HOUR,finish,observed)
         hour=(dict(end_E=finish,available_E=finish,last=hours[-1].quote,previous=hours[-2].quote)
               if len(hours)==2 else dict(end_E=None,available_E=None,last=None,previous=None))
-        minutes=store.range(symbol,MINUTE,end-30*MINUTE,end,observed) if not strict else ()
+        clock_for_minutes=deadline if late_hour_context else observed
+        minutes=store.range(symbol,MINUTE,end-30*MINUTE,end,clock_for_minutes) if not strict else ()
         grid=(tuple(r.open_ms+MINUTE for r in minutes),
               tuple((r.op,r.high,r.low,r.close) for r in minutes))
         try:
             result=advance_close(state,Bar(end,row.op,row.high,row.low,row.close),hour=hour,feature=feature,
                 tick=tick,buffer=buffer,supplemental=False,weak=lambda:weak,
                 early2=lambda *_:None,mature_grid=grid,
-                past_contour=contour_context(store,symbol,end-MINUTE,observed))
+                past_contour=contour_context(store,symbol,end-MINUTE,clock_for_minutes))
         except Unknown:
             if not strict:
                 self._stage_context(trade,symbol,HOUR,end,store,now,count=2)
