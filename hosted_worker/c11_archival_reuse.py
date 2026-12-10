@@ -131,6 +131,8 @@ PAPER_HOLDING_REPLAY_NEW = {
         '226498247932df10a16d0d94b350b0dfca77d156b289781953f20c79f72a1dac',
         'f4cef9c3cfd84d7774fa566b277106735359e0b0e0e16e9aab4bf5bad75b8471',
         '23d9df189fc55a57de696d64fb3ed7dc8747bbd7ade3c7b17a395685924887fd',
+        # Closed-hour recovery changes only the live paper continuity reader.
+        '07757614624cff7bcb24f17f0cc31587dda2b695dfb0fc543b9d987e880e92f2',
     )),
 }
 
