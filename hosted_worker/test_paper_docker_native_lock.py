@@ -119,6 +119,22 @@ class DockerPaperNativeLockTest(TestCase):
                 detach.return_value=dict(full,paper_record=dict(record,nonce='8'*64))
                 with self.assertRaises(ValueError):
                     require_docker_paper_child_parent((1,1000,2000))
+                from docker_observer import binding_for
+                mount=(900,1001,900,1002)
+                target_scope=dict(REVIEWED_SCOPE, publication_binding=binding_for(mount), generation_floor=7)
+                target_digest=sha256(canonical(dict(runtime_scope=target_scope,history_quarantine=[]))).hexdigest()
+                target_record=dict(record,nonce='9'*64,scope_digest=target_digest,expires_ms=time_ns()//1_000_000+10_000)
+                DockerPaperOneShot(scope,canonical(target_record),manifest,CATALOG_SHA,
+                    lambda:time_ns()//1_000_000,target_digest).consume(writer)
+                detach.return_value=dict(schema='C11_DOCKER_PAPER_ENVELOPE_V2',
+                    history_quarantine=[],paper_record=target_record,
+                    destination_profile=dict(publication_mount=list(mount),generation_floor=7))
+                with patch('release_stage._check_paper_destination_feed') as verify:
+                    require_docker_paper_child_parent((1,1000,2000))
+                    verify.assert_called_once_with(mount,7,require_fresh=False)
+                    detach.return_value['destination_profile']['generation_floor']=8
+                    with self.assertRaises(ValueError):
+                        require_docker_paper_child_parent((1,1000,2000))
                 detach.side_effect=PermissionError('untrusted mount')
                 with self.assertRaises(ValueError):
                     require_docker_paper_child_parent((1,1000,2000))
