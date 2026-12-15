@@ -172,3 +172,40 @@ def prepare_fresh_review(*, ci, backup, current, rollback, scope, predecessor,
         scope_digest=digest(scope),candidate_runtime=candidate_runtime,catalog_digest=catalog_digest,
         ci_evidence=digest(ci),old_backup=digest(backup),predecessor_digest=digest(predecessor),
         proof_digest=digest(evidence),candidate_base_image=plan['image'],rollback_image=rollback))
+
+
+def prepare_fresh_authorization_expectation(*, review, scope, policy, now_ms):
+    """Map the independently reviewed scope to the worker's expected wire fields.
+
+    The future protected broker must load both review and owner intent under
+    its own trust and locks. This function never reads policy, signs, grants,
+    spends a nonce, or uses the running service.
+    """
+    refused='C11_FRESH_HOST_OWNER_INTENT_MISMATCH'
+    require(type(review) is dict and set(review)=={'state','operation','bindings'}
+            and review['state']=='FRESH_PAPER_REVIEW_NOT_AUTHORIZED'
+            and review['operation']=='paper_only_fresh_epoch',refused)
+    b=review['bindings']
+    require(type(b) is dict and set(b)=={'scope_digest','candidate_runtime','catalog_digest','ci_evidence',
+                'old_backup','predecessor_digest','proof_digest','candidate_base_image','rollback_image'}
+            and all(type(v) is str and re.fullmatch(
+                r'sha256:[a-f0-9]{64}' if k.endswith('_image') else r'[a-f0-9]{64}',v)
+                for k,v in b.items()),refused)
+    require(type(scope) is dict and scope.get('dry_run') is True
+            and type(scope.get('wallet_usdt')) is int and scope['wallet_usdt']==1000
+            and scope.get('mode')=='FRESH_PAPER_EPOCH_V1' and digest(scope)==b['scope_digest']
+            and scope.get('old_snapshot_receipt_sha')==b['old_backup'],refused)
+    require(type(policy) is dict and set(policy)=={'schema','operation','state','review_digest',
+            'scope_digest','policy_revision','owner_nonce','starts_ms','expires_ms'}
+            and policy['schema']=='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1'
+            and policy['operation']==review['operation'] and policy['state']=='active'
+            and policy['review_digest']==digest(review) and policy['scope_digest']==b['scope_digest']
+            and type(policy['owner_nonce']) is str and re.fullmatch(r'[a-f0-9]{64}',policy['owner_nonce'])
+            and type(policy['policy_revision']) is int and 0<policy['policy_revision']<2**53
+            and type(now_ms) is int and all(type(policy[k]) is int for k in ('starts_ms','expires_ms'))
+            and 0<=policy['starts_ms']<=now_ms<policy['expires_ms']<=policy['starts_ms']+120_000,refused)
+    expected=dict(scope=json.loads(json.dumps(scope)),candidate_runtime=b['candidate_runtime'],
+                  catalog_digest=b['catalog_digest'],ci_evidence=b['ci_evidence'],
+                  rollback_image=b['rollback_image'],owner_nonce=policy['owner_nonce'],
+                  policy_revision=policy['policy_revision'],policy_digest=digest(policy))
+    return {'state':'FRESH_PAPER_EXPECTATION_NOT_AUTHORIZED','expected':expected}

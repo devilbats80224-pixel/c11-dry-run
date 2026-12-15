@@ -92,9 +92,6 @@ class Review(unittest.TestCase):
         self.assertTrue(authorize(ask))
         self.assertFalse(authorize(ask))
 
-if __name__=='__main__':
-    unittest.main()
-
 
 class FreshAccountReview(unittest.TestCase):
     # Disposable test data; none of these records can authorize a launch.
@@ -137,3 +134,36 @@ class FreshAccountReview(unittest.TestCase):
         for changes in cases:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.make(**changes)
+
+    def test_fresh_policy_preflight_is_distinct_and_bound_to_review_and_scope(self):
+        from independent_release_review import digest, prepare_fresh_authorization_expectation
+        review=self.make()
+        def scope():
+            return dict(mode='FRESH_PAPER_EPOCH_V1', dry_run=True, wallet_usdt=1000,
+                        old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                        ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                        native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        policy=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+                    state='active',review_digest=digest(review),scope_digest=digest(scope()),
+                    policy_revision=3,owner_nonce='4'*64,starts_ms=1000,expires_ms=61000)
+        def check(**overrides):
+            return prepare_fresh_authorization_expectation(**(dict(review=review, scope=scope(),
+                policy=policy, now_ms=1100)|overrides))
+        result=check()
+        self.assertEqual(result['state'],'FRESH_PAPER_EXPECTATION_NOT_AUTHORIZED')
+        self.assertEqual(result['expected'],dict(scope=scope(),candidate_runtime='6'*64,
+            catalog_digest='7'*64,ci_evidence=digest(CI),rollback_image=OLD,
+            owner_nonce='4'*64,policy_digest=digest(policy),policy_revision=3))
+        for bad in (
+            dict(policy=policy|{'operation':'paper_only_cutover'}),
+            dict(policy=policy|{'state':'revoked'}),
+            dict(scope=scope()|{'new_volume_identity':'f'*64}),
+            dict(review=review|{'bindings':review['bindings']|{'old_backup':'2'*64}}),
+            dict(policy=policy|{'policy_revision':True}),
+            dict(policy=policy|{'expires_ms':999999}),
+            dict(now_ms=61000),dict(now_ms=999)):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                check(**bad)
+
+if __name__=='__main__':
+    unittest.main()
