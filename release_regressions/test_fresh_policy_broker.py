@@ -61,10 +61,22 @@ class FreshBroker(TestCase):
             alternate=new_broker()
             alternate('d'*64,ticket)
             def consume(broker, challenge):
+                req_read, req_write=os.pipe()
+                rsp_read, rsp_write=os.pipe()
                 try:
-                    return broker.consume(challenge,ticket,'b'*64,'a'*64,digest(scope))
+                    os.write(req_write,relay.frame(dict(schema='C11_FRESH_POLICY_CONSUME_V1',
+                        challenge=challenge,receipt_sha256=ticket,owner_nonce='b'*64,
+                        volume_identity='a'*64,scope_digest=digest(scope))))
+                    relay.relay_fresh_policy_exchange(req_read,rsp_write,broker)
+                    answer=json.loads(os.read(rsp_read,4096))
+                    self.assertEqual(answer['schema'],'C11_FRESH_POLICY_CONSUME_REPLY_V1')
+                    self.assertEqual(json.loads(bytes.fromhex(answer['status']))['challenge'],challenge)
+                    return True
                 except PermissionError:
                     return False
+                finally:
+                    for fd in (req_read,req_write,rsp_read,rsp_write):
+                        os.close(fd)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 left=pool.submit(consume,responder,'c'*64)
                 right=pool.submit(consume,alternate,'d'*64)

@@ -108,3 +108,25 @@ def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, chall
         return owner_nonce_is_unspent(d['owner_nonce'], _digest(ticket)) is True
     except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, OSError):
         return False
+
+
+def verify_fresh_consumption(ticket,expected,status,signature,policy_key,*,started_ms,now_ms,challenge=None):
+    """A committed broker receipt is immutable but belongs to this process lifetime only."""
+    if (not _supported_pin(policy_key) or type(expected) is not dict
+            or not valid_scope(expected.get('scope')) or type(started_ms) is not int or type(now_ms) is not int):
+        return False
+    try:
+        d=load(status,4096)
+        return (set(d)=={'schema','operation','owner_nonce','ticket_sha256','new_volume_identity',
+                         'scope_digest','challenge','at_ms'}
+                and status==canonical(d) and d['schema']=='C11_PAPER_FRESH_EPOCH_CONSUMED_V1'
+                and d['operation']==PURPOSE and d['owner_nonce']==expected['owner_nonce']
+                and d['ticket_sha256']==_digest(ticket)
+                and d['new_volume_identity']==expected['scope']['new_volume_identity']
+                and d['scope_digest']==_digest(canonical(expected['scope']))
+                and type(d['challenge']) is str and HASH.fullmatch(d['challenge']) is not None
+                and (challenge is None or challenge==d['challenge'])
+                and type(d['at_ms']) is int and 0<=started_ms<=d['at_ms']<=now_ms
+                and _verify_signature(policy_key,signature,status))
+    except (TypeError,KeyError,ValueError,UnicodeError,OSError):
+        return False

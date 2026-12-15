@@ -158,6 +158,74 @@ class CryptoReceipt(unittest.TestCase):
         self.assertEqual(self.calls,[])
         self.assertTrue(self.admit(files))
 
+    def test_consumed_receipt_crosses_worker_pipe_but_not_restart_boundary(self):
+        import json,os,threading
+        from fresh_epoch_receipt import verify_fresh_consumption
+        from standing_launch_wire import PolicyWire
+        raw=canonical(self.ticket)
+        expected=canonical(dict(schema='C11_FRESH_POLICY_CONSUME_V1',challenge=self.challenge,
+            receipt_sha256=sha256(raw).hexdigest(),owner_nonce=self.expected['owner_nonce'],
+            volume_identity=self.scope['new_volume_identity'],scope_digest=self.ticket['scope_digest']))+b'\n'
+        status=canonical(dict(schema='C11_PAPER_FRESH_EPOCH_CONSUMED_V1',operation=PURPOSE,
+            owner_nonce=self.expected['owner_nonce'],ticket_sha256=sha256(raw).hexdigest(),
+            new_volume_identity=self.scope['new_volume_identity'],scope_digest=self.ticket['scope_digest'],
+            challenge=self.challenge,at_ms=400))
+        rr,rw=os.pipe()
+        qr,qw=os.pipe()
+        received=[]
+        def broker():
+            try:
+                received.append(os.read(qr,512))
+                os.write(rw,canonical(dict(schema='C11_FRESH_POLICY_CONSUME_REPLY_V1',
+                         status=status.hex(),signature=self.p.sign(status).hex()))+b'\n')
+            finally:
+                os.close(qr)
+                os.close(rw)
+        thread=threading.Thread(target=broker)
+        thread.start()
+        try:
+            reply,sig=PolicyWire(rr,qw).consume_fresh(self.challenge,sha256(raw).hexdigest(),
+                self.expected['owner_nonce'],self.scope['new_volume_identity'],self.ticket['scope_digest'])
+        finally:
+            os.close(qw)
+            os.close(rr)
+            thread.join(3)
+        self.assertEqual(received,[expected])
+        self.assertTrue(verify_fresh_consumption(raw,self.expected,reply,sig,self.pk,started_ms=399,now_ms=500))
+        self.assertFalse(verify_fresh_consumption(raw,self.expected,reply,sig,self.pk,started_ms=401,now_ms=500))
+        self.assertFalse(verify_fresh_consumption(raw,self.expected,reply,sig,self.rk,started_ms=399,now_ms=500))
+        self.assertFalse(verify_fresh_consumption(raw,self.expected,reply,sig,self.pk,
+                                                started_ms=399,now_ms=500,challenge='6'*64))
+
+    def test_actual_child_verifier_uses_signed_marker_and_rejects_prior_process(self):
+        from time import time_ns
+        from unittest.mock import patch
+        import history_startup_receipt as startup
+        import outer_seed_lock as outer
+        import release_stage
+        files=self.admission_fixture()
+        now=time_ns()//1_000_000
+        marker=files.root/('c11-fresh-epoch-'+self.expected['owner_nonce']+'.consumed')
+        def install(at):
+            ticket=canonical(self.ticket | {'issued_ms':at-200,'expires_ms':at+500})
+            status=canonical(dict(schema='C11_PAPER_FRESH_EPOCH_CONSUMED_V1',operation=PURPOSE,
+                owner_nonce=self.expected['owner_nonce'],ticket_sha256=sha256(ticket).hexdigest(),
+                new_volume_identity=self.scope['new_volume_identity'],scope_digest=self.ticket['scope_digest'],
+                challenge=self.challenge,at_ms=at))
+            marker.write_bytes(canonical(dict(schema='C11_FRESH_DURABLE_CONSUMPTION_V1',
+                status=status.hex(),signature=self.p.sign(status).hex())))
+            marker.chmod(0o600)
+            return self.expected,ticket,self.r.sign(ticket),self.rk,self.pk,{'fixture':True}
+        backup=canonical({'fixture':True})
+        self.scope['old_snapshot_receipt_sha']=sha256(backup).hexdigest()
+        self.ticket['scope_digest']=sha256(canonical(self.scope)).hexdigest()
+        with patch.multiple(outer,ROOT=files.root,LEDGER=files.ledger,LOCK=files.lock), \
+             patch.object(release_stage,'_load_detached_fresh',return_value=install(now)) as read:
+            startup._require_fresh_docker_child_envelope({})
+            read.return_value=install(now-86400000)
+            with self.assertRaisesRegex(startup.Hold,'C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE'):
+                startup._require_fresh_docker_child_envelope({})
+
 
 if __name__ == '__main__':
     unittest.main()

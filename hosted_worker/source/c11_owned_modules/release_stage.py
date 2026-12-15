@@ -448,21 +448,10 @@ def _probe_detached_fresh_policy(ticket, verified, key, clock):
         raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED') from None
 
 
-def _review_detached_fresh(envelope):
-    """Authenticate and preflight a detached fresh scope, but never start it.
-
-    A real fresh launch also needs the independently enrolled live policy,
-    atomic consumption and a fresh-aware native child receipt. Do not fall
-    back to the existing same-account authorization if any is unavailable.
-    """
-    import fcntl,re,time
+def _load_detached_fresh(envelope):
+    import re
     import stage_pin
-    from binding import canonical, Hold
-    from bridge_protocol import Refused
-    from fresh_epoch_receipt import inspect_signed_fresh_ticket
-    from fresh_epoch_readonly import CAUSAL, verify_fresh_epoch
-    from startup_status import file_info
-    from paper_runtime import private_mount,ROOT,LOCK
+    from binding import Hold
     from c11_v4_pin import REVIEWED_SCOPE
     from docker_observer import binding_for
 
@@ -491,9 +480,7 @@ def _review_detached_fresh(envelope):
     signature=hexbytes(envelope['signature'],72)
     backup=envelope['old_backup_receipt']
     mount=envelope['publication_mount']
-    clock=lambda:time.time_ns()//1_000_000
-    current=lambda: inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock())
-    if (current() is None or (expected['candidate_runtime'],expected['catalog_digest'])!=(RUNTIME_SHA,CATALOG_SHA)
+    if (type(expected) is not dict or (expected['candidate_runtime'],expected['catalog_digest'])!=(RUNTIME_SHA,CATALOG_SHA)
             or type(backup) is not dict or type(mount) is not list or len(mount)!=4
             or any(type(v) is not int or not 0<v<2**64 for v in mount)):
         raise Hold(reason)
@@ -501,6 +488,28 @@ def _review_detached_fresh(envelope):
     if (binding_for(tuple(mount))!=fresh['publication_binding']
             or fresh['wallet_usdt']!=REVIEWED_SCOPE['wallet_usdt']):
         raise Hold(reason)
+    return expected,ticket,signature,release_key,policy_key,backup
+
+
+def _review_detached_fresh(envelope):
+    """Authenticate and preflight a detached fresh scope, but never start it.
+
+    A real fresh launch also needs the independently enrolled live policy,
+    atomic consumption and a fresh-aware native child receipt. Do not fall
+    back to the existing same-account authorization if any is unavailable.
+    """
+    import fcntl,time
+    from binding import canonical, Hold
+    from bridge_protocol import Refused
+    from fresh_epoch_receipt import inspect_signed_fresh_ticket
+    from fresh_epoch_readonly import CAUSAL,verify_fresh_epoch
+    from startup_status import file_info
+    from paper_runtime import private_mount,ROOT,LOCK
+    expected,ticket,signature,release_key,policy_key,backup=_load_detached_fresh(envelope)
+    fresh=expected['scope']
+    clock=lambda:time.time_ns()//1_000_000
+    current=lambda:inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock())
+    reason='C11_FRESH_DETACHED_EVIDENCE_REFUSED'
     # Acquire the very same lock as PaperState, without its create option.
     # A read-only review cannot create or repair any missing target file.
     try:

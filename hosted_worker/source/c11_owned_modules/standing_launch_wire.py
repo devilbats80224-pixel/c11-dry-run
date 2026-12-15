@@ -30,9 +30,21 @@ class PolicyWire:
         if self._closed or get_ident()!=self._thread or not all(
                 type(v) is str and _DIGEST.fullmatch(v) for v in (challenge,digest)):
             raise Hold(_REFUSED)
+        return self._exchange(dict(schema='C11_POLICY_PROBE_V1',challenge=challenge,receipt_sha256=digest),
+                              'C11_POLICY_REPLY_V1')
+
+    def consume_fresh(self, challenge, digest, nonce, volume, scope):
+        if self._closed or get_ident()!=self._thread or not all(
+                type(v) is str and _DIGEST.fullmatch(v) for v in (challenge,digest,nonce,volume,scope)):
+            raise Hold(_REFUSED)
+        return self._exchange(dict(schema='C11_FRESH_POLICY_CONSUME_V1',challenge=challenge,
+                              receipt_sha256=digest,owner_nonce=nonce,volume_identity=volume,scope_digest=scope),
+                              'C11_FRESH_POLICY_CONSUME_REPLY_V1')
+
+    def _exchange(self, frame, response_schema):
         deadline=monotonic()+self._timeout
         try:
-            request=canonical(dict(schema='C11_POLICY_PROBE_V1',challenge=challenge,receipt_sha256=digest))+b'\n'
+            request=canonical(frame)+b'\n'
             if not select.select([], [self._out], [], max(0.,deadline-monotonic()))[1]:
                 raise Hold(_REFUSED)
             if os.write(self._out,request)!=len(request):
@@ -53,7 +65,7 @@ class PolicyWire:
             wire=bytes(reply[:-1])
             record=load(wire,_MAX_FRAME)
             if (wire!=canonical(record) or set(record)!={'schema','status','signature'}
-                    or record['schema']!='C11_POLICY_REPLY_V1'):
+                    or record['schema']!=response_schema):
                 raise Hold(_REFUSED)
             status,signature=record['status'],record['signature']
             if (type(status) is not str or not 2<=len(status)<=8192 or not _HEX.fullmatch(status)
