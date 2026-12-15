@@ -58,8 +58,21 @@ class FreshBroker(TestCase):
                     served.result(3)
             status,_=responder('c'*64,ticket)
             self.assertEqual(json.loads(status)['challenge'],'c'*64)
-            alternate=new_broker()
+            attach_binding=dict(container_id='6'*64,runtime_image='sha256:'+'5'*64,
+                                new_volume_identity='a'*64,publication_binding='1'*64)
+            alternate=relay.FreshEpochAttachSession(ticket,broker=new_broker(),approved_binding=attach_binding,
+                                                    read_binding=lambda:dict(attach_binding))
             alternate('d'*64,ticket)
+            diagnostic, writer=os.pipe()
+            request, req_write=os.pipe()
+            reply, reply_write=os.pipe()
+            try:
+                os.write(writer,relay.frame(dict(schema='c11-reviewed-startup-info-v1',state='NATIVE_RUN_ENTERED')))
+                with self.assertRaisesRegex(ValueError,'C11_HOST_STARTUP_DIAGNOSTIC_FRAME'):
+                    alternate.await_native_run(request,reply_write,diagnostic,timeout_s=1)
+            finally:
+                for fd in (diagnostic,writer,request,req_write,reply,reply_write):
+                    os.close(fd)
             def consume(broker, challenge):
                 req_read, req_write=os.pipe()
                 rsp_read, rsp_write=os.pipe()
@@ -83,6 +96,9 @@ class FreshBroker(TestCase):
                 self.assertEqual(sorted((left.result(),right.result())),[False,True])
             with self.assertRaises(PermissionError):
                 responder('9'*64,ticket)
+            attach_binding['runtime_image']='sha256:'+'1'*64
+            with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_ATTACH_BINDING'):
+                alternate('8'*64,ticket)
             with sqlite3.connect(db) as conn:
                 self.assertEqual(conn.execute('SELECT nonce,ticket,volume,scope FROM spent_fresh_epoch').fetchall(),
                                  [('b'*64,ticket,'a'*64,digest(scope))])

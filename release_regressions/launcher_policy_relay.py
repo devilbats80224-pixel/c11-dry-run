@@ -270,6 +270,63 @@ class MacStandingAttachSession:
         raise RuntimeError('C11_HOST_NATIVE_RUN_NOT_ENTERED')
 
 
+class FreshEpochAttachSession(MacStandingAttachSession):
+    """Drive the separately reviewed fresh attach, never create or start it.
+
+    The qualified bootstrap supplies an independent readback of this exact
+    attached OCI/config/volume identity. Request frames never supply trust.
+    """
+    def __init__(self, receipt_sha256, *, broker, approved_binding, read_binding):
+        from copy import deepcopy
+        super().__init__(receipt_sha256)
+        expected={'container_id','runtime_image','new_volume_identity','publication_binding'}
+        if (type(approved_binding) is not dict or set(approved_binding)!=expected
+                or any(type(approved_binding[k]) is not str or not _HASH.fullmatch(approved_binding[k])
+                       for k in expected-{'runtime_image'})
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}',approved_binding.get('runtime_image',''))):
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        self._broker=broker
+        self._binding=deepcopy(approved_binding)
+        self._read_binding=read_binding
+        self._probe=None
+        self._require_binding()
+
+    def _require_binding(self):
+        if self._read_binding()!=self._binding:
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+
+    def __call__(self,challenge,digest):
+        self._require_binding()
+        if self._probe is not None or self._seen or digest!=self._receipt_sha256:
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        response=self._broker(challenge,digest)
+        self._require_binding()
+        self._probe=challenge
+        return response
+
+    def consume_signed(self,challenge,digest,nonce,volume,scope):
+        self._require_binding()
+        if (challenge!=self._probe or self._seen or digest!=self._receipt_sha256
+                or volume!=self._binding['new_volume_identity']):
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        response=self._broker.consume_signed(challenge,digest,nonce,volume,scope)
+        self._require_binding()
+        # The inherited diagnostic gate only opens after committed consume,
+        # not on the liveness probe or on a worker's unsupported readiness.
+        self._seen.add(challenge)
+        return response
+
+    def _exchange(self,request_fd,reply_fd,timeout,allow_eof):
+        return relay_fresh_policy_exchange(request_fd,reply_fd,self,timeout_s=timeout,
+                                           allow_clean_eof=allow_eof)
+
+    def await_native_run(self,request_fd,reply_fd,diagnostic_fd,*,timeout_s=45):
+        self._require_binding()
+        result=super().await_native_run(request_fd,reply_fd,diagnostic_fd,timeout_s=timeout_s)
+        self._require_binding()
+        return result
+
+
 def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_ids=_darwin_peer_ids):
     """Serve one connected request using independently supplied release and policy authorities.
 

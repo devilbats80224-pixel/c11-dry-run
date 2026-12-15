@@ -1,6 +1,7 @@
 """Smoke a temporary package, never an app, LaunchDaemon or installable grant."""
 from hashlib import sha256
 import json
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,16 +47,30 @@ def review(root, expected):
 def main(signing_probe,verification_binary):
     with TemporaryDirectory(prefix='c11-fresh-offline-review-') as tmp:
         root=Path(tmp)
-        pkg=root/'review'
-        pkg.mkdir()
-        py=pkg/'release_regressions'
+        pkg=root/'PaperFreshRelease.app'
+        mac=pkg/'Contents/MacOS'
+        assets=pkg/'Contents/Resources'
+        daemons=pkg/'Contents/Library/LaunchDaemons'
+        for directory in (mac,assets,daemons):
+            directory.mkdir(parents=True)
+        py=assets/'release_regressions'
         py.mkdir()
+        label='org.pokadot.paper-fresh-release'
+        (pkg/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=label,
+            CFBundlePackageType='APPL',CFBundleExecutable='paper-fresh-review-probe',
+            CFBundleVersion='1',CFBundleShortVersionString='1.0')))
+        spec=dict(Label=label,BundleProgram='Contents/MacOS/paper-fresh-review-probe',
+                  RunAtLoad=False,Disabled=True)
+        daemon=daemons/(label+'.plist')
+        daemon.write_bytes(plistlib.dumps(spec))
+        if plistlib.loads(daemon.read_bytes())!=spec or label=='org.pokadot.paper-release':
+            raise ValueError('C11_FRESH_PACKAGE_LABEL_COLLISION')
         for name in FIXED:
             shutil.copyfile(HOST/name,py/name)
         for source,name in RUNTIME:
             shutil.copyfile(ROOT/source,py/name)
-        for source,name in ((signing_probe,'fresh-epoch-probe'),(verification_binary,'signature-verifier')):
-            binary=pkg/name
+        for source,name in ((signing_probe,'paper-fresh-review-probe'),(verification_binary,'signature-verifier')):
+            binary=mac/name
             shutil.copyfile(source,binary)
             binary.chmod(0o500)
         expected=hashed(pkg)
@@ -77,15 +92,19 @@ def main(signing_probe,verification_binary):
             raise AssertionError('C11_FRESH_PACKAGE_DRIFT_NOT_CAUGHT')
         damaged.write_bytes(original)
         review(pkg,expected)
-        native=subprocess.check_output([str(pkg/'fresh-epoch-probe'),'--self-test-isolated-signers'],text=True).strip()
+        native=subprocess.check_output([str(mac/'paper-fresh-review-probe'),'--self-test-isolated-signers'],text=True).strip()
         if native!=EXPECTED:
             raise ValueError('C11_FRESH_PACKAGED_NATIVE_WITNESS_UNPROVEN')
-        subprocess.run([str(pkg/'signature-verifier'),'--self-test'],check=True,capture_output=True)
+        subprocess.run([str(mac/'signature-verifier'),'--self-test'],check=True,capture_output=True)
+        for args in ([],['--register'],['--run-service']):
+            inactive=subprocess.run([str(mac/'paper-fresh-review-probe'),*args],capture_output=True)
+            if inactive.returncode!=2 or b'C11_FRESH_EPOCH_NATIVE_ENVELOPE_REFUSED' not in inactive.stderr:
+                raise ValueError('C11_FRESH_PACKAGE_RUNTIME_UNEXPECTEDLY_ENABLED')
         # Explicit package-only imports, no inherited Python environment.
         subprocess.run([sys.executable,'-I','-B','-c',
             'import sys,unittest;sys.path[:0]=[sys.argv[1],sys.argv[2]];'
             'unittest.main(module=None,argv=["unittest",*sys.argv[3:]])',
-            str(pkg),str(py),'release_regressions.test_fresh_policy_broker',
+            str(assets),str(py),'release_regressions.test_fresh_policy_broker',
             'release_regressions.test_paper_docker_handoff','release_regressions.test_independent_release_review',
             'release_regressions.test_mac_admin_registration'],cwd=root,check=True)
         review(pkg,expected)
