@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT=Path(__file__).resolve().parents[2]
 HOST=ROOT/'release_regressions'
-FIXED=('launcher_policy_relay.py','independent_release_review.py','host_release_readiness.py',
+FIXED=('fresh_policy_boot.py','launcher_policy_relay.py','independent_release_review.py','host_release_readiness.py',
        'pin_postmerge_parent.py','paper_docker_handoff.py','mac_admin_registration.py',
        'check_effective_launch.py','test_fresh_policy_broker.py','test_paper_docker_handoff.py',
        'test_independent_release_review.py','test_mac_admin_registration.py','test_mac_policy_boot.py',

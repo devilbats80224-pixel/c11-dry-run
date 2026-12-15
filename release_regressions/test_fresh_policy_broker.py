@@ -102,3 +102,69 @@ class FreshBroker(TestCase):
             with sqlite3.connect(db) as conn:
                 self.assertEqual(conn.execute('SELECT nonce,ticket,volume,scope FROM spent_fresh_epoch').fetchall(),
                                  [('b'*64,ticket,'a'*64,digest(scope))])
+
+    def test_protected_fresh_bootstrap_runs_real_two_phase_attach_and_rejects_restart(self):
+        from release_regressions.fresh_policy_boot import serve_protected_fresh_attach,LABEL
+        from release_regressions.test_independent_release_review import FreshAccountReview,BACKUP
+        review=FreshAccountReview().make()
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                   old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                   ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                   native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        policy=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+                    state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+                    owner_nonce='4'*64,starts_ms=1000,expires_ms=61000)
+        roles=dict(release_public_key='04'+'1'*128,policy_public_key='04'+'2'*128)
+        hashes=dict.fromkeys(('service_artifact_sha256','native_release_signer_sha256',
+            'native_policy_signer_sha256','native_verifier_sha256','fresh_registry_schema_sha256'),'7'*64)
+        installed=dict(schema='C11_FRESH_PROTECTED_INSTALLED_V1',label=LABEL,state='active',
+                  reviewed_artifacts_sha256=digest(hashes),role_pins_sha256=digest(roles),
+                  approved_review_sha256=digest(review),scope_sha256=digest(scope))
+        attach=dict(container_id='6'*64,runtime_image='sha256:'+'5'*64,
+                    new_volume_identity=scope['new_volume_identity'],publication_binding=scope['publication_binding'])
+        ticket=relay.frame(dict(schema='C11_PAPER_FRESH_EPOCH_RELEASE_V1',operation='paper_only_fresh_epoch',
+             issued_ms=1000,expires_ms=2000,owner_nonce=policy['owner_nonce'],scope_digest=digest(scope)))[:-1]
+        signed=b'isolated-ticket-fixture'
+        ticket_hash=sha256(ticket).hexdigest()
+        challenge='c'*64
+
+        with TemporaryDirectory() as tmp:
+            db=Path(tmp)/'registry.sqlite'
+            with sqlite3.connect(db) as conn:
+                conn.execute('CREATE TABLE spent_fresh_epoch (nonce TEXT PRIMARY KEY, ticket TEXT NOT NULL, volume TEXT NOT NULL UNIQUE, scope TEXT NOT NULL)')
+            req_r, req_w=os.pipe()
+            rsp_r, rsp_w=os.pipe()
+            diag_r, diag_w=os.pipe()
+            try:
+                args=dict(review=review,scope=scope,receipt=ticket,signature=signed,
+                          read_enrolled_roles=lambda:dict(roles),read_installed_registration=lambda:dict(installed),
+                          read_artifact_hashes=lambda:dict(hashes),read_policy=lambda:dict(policy),
+                          read_attach=lambda:dict(attach),staged_attach=attach,
+                          request_fd=req_r,reply_fd=rsp_w,diagnostic_fd=diag_r,
+                          native_verify=lambda b,s,k,e,t:(b,s,k,e['scope'],t)==
+                              (ticket,signed,bytes.fromhex(roles['release_public_key']),scope,1200),
+                          native_policy_sign=lambda b,k:sha256(b+k).digest(),
+                          open_registry=lambda:sqlite3.connect(db,isolation_level=None),clock_ms=lambda:1200,timeout_s=2)
+                bad=installed|{'label':'org.pokadot.paper-release'}
+                with self.assertRaisesRegex(PermissionError,'C11_PROTECTED_FRESH_BOOTSTRAP_REFUSED'):
+                    serve_protected_fresh_attach(**(args|{'read_installed_registration':lambda:bad}))
+                probe=dict(schema='C11_POLICY_PROBE_V1',challenge=challenge,receipt_sha256=ticket_hash)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    running=pool.submit(serve_protected_fresh_attach,**args)
+                    os.write(req_w,relay.frame(probe))
+                    witness=json.loads(os.read(rsp_r,4096))
+                    self.assertEqual(json.loads(bytes.fromhex(witness['status']))['challenge'],challenge)
+                    os.write(req_w,relay.frame(probe|dict(schema='C11_FRESH_POLICY_CONSUME_V1',
+                             owner_nonce=policy['owner_nonce'],volume_identity=scope['new_volume_identity'],
+                             scope_digest=digest(scope))))
+                    committed=json.loads(os.read(rsp_r,4096))
+                    self.assertEqual(committed['schema'],'C11_FRESH_POLICY_CONSUME_REPLY_V1')
+                    self.assertEqual(json.loads(bytes.fromhex(committed['status']))['at_ms'],1200)
+                    os.write(diag_w,relay.frame(dict(schema='c11-reviewed-startup-info-v1',state='NATIVE_RUN_ENTERED')))
+                    self.assertEqual(running.result(3),'NATIVE_RUN_ENTERED')
+                os.write(req_w,relay.frame(probe|{'challenge':'d'*64}))
+                with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'):
+                    serve_protected_fresh_attach(**args)
+            finally:
+                for fd in (req_r,req_w,rsp_r,rsp_w,diag_r,diag_w):
+                    os.close(fd)
