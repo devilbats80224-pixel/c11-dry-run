@@ -37,7 +37,7 @@ jobs:
           log="$RUNNER_TEMP/c11-release-focused.log"
           if ! {
             python3 -B -m unittest discover -s release_regressions -p 'test_mac_enrollment*.py' &&
-            python3 -B -m unittest release_regressions/test_independent_release_review.py release_regressions/test_mac_admin_registration.py release_regressions/test_mac_policy_boot.py release_regressions/test_mac_first_enrollment_apply.py release_regressions/test_mac_release_issuance.py
+            python3 -B -m unittest release_regressions/test_independent_release_review.py release_regressions/test_fresh_policy_broker.py release_regressions/test_mac_admin_registration.py release_regressions/test_mac_policy_boot.py release_regressions/test_mac_first_enrollment_apply.py release_regressions/test_mac_release_issuance.py
           } >"$log" 2>&1; then
             {
               echo '### C11 focused release validation failed'
@@ -151,7 +151,7 @@ jobs:
           PYTHONPATH: release_regressions:hosted_worker/source/c11_owned_modules
         run: |
           log="$RUNNER_TEMP/c11-issuer-regression.log"
-          if ! python3 -B -m unittest -v release_regressions/test_mac_release_issuance.py release_regressions/test_mac_protected_issuer_entry.py >"$log" 2>&1; then
+          if ! python3 -B -m unittest -v release_regressions/test_mac_release_issuance.py release_regressions/test_mac_protected_issuer_entry.py release_regressions/test_fresh_policy_broker.py >"$log" 2>&1; then
             {
               echo '### C11 automatic issuance regression failed'
               echo 'Step: verify version-only request, current enrolled policy and protected issuer boundary.'

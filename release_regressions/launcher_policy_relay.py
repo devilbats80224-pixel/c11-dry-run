@@ -650,6 +650,118 @@ def serve_enrolled_mac_paper_release_once(receipt, signature, *, expected, relea
         verified_receipt=lambda request_digest: request_digest == digest, issue=respond)
 
 
+def bind_verified_fresh_epoch_broker(receipt, signature, *, expected, read_policy,
+                                     verify_ticket, sign_policy, now_ms, open_registry):
+    """Protected host responder for a single independently reviewed fresh scope.
+
+    Load callbacks only at trusted bootstrap: the wire can supply a challenge
+    and ticket identity, never a key, pathname, binding or authority. The
+    registry is pre-provisioned and shared across accounts; never create an
+    authority store on demand. Consumption is separate from witness issuance.
+    """
+    from contextlib import closing
+    from copy import deepcopy
+    from hashlib import sha256
+    import sqlite3
+    from threading import RLock
+    from independent_release_review import digest
+
+    denied='C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'
+    purpose='paper_only_fresh_epoch'
+    if (type(receipt) is not bytes or not 1<=len(receipt)<=8192
+            or type(signature) is not bytes or not 8<=len(signature)<=72
+            or type(expected) is not dict):
+        raise PermissionError(denied)
+    pinned=deepcopy(expected)
+    ticket_hash=sha256(receipt).hexdigest()
+    try:
+        doc=json.loads(receipt)
+        scope_hash=digest(pinned['scope'])
+        volume=pinned['scope']['new_volume_identity']
+        nonce=pinned['owner_nonce']
+        if (frame(doc)[:-1]!=receipt or doc['schema']!='C11_PAPER_FRESH_EPOCH_RELEASE_V1'
+                or doc['operation']!=purpose or doc['owner_nonce']!=nonce or doc['scope_digest']!=scope_hash
+                or not all(type(x) is str and _HASH.fullmatch(x) for x in (volume,nonce,scope_hash))):
+            raise ValueError
+    except (TypeError,KeyError,ValueError) as exc:
+        raise PermissionError(denied) from exc
+
+    def demand_current():
+        now=now_ms()
+        if (type(now) is not int or not doc['issued_ms']<=now<doc['expires_ms']
+                or verify_ticket(receipt,signature,deepcopy(pinned),now) is not True):
+            raise PermissionError(denied)
+        policy=read_policy()
+        if (type(policy) is not dict or policy.get('schema')!='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1'
+                or policy.get('operation')!=purpose or policy.get('state')!='active'
+                or policy.get('owner_nonce')!=nonce or policy.get('scope_digest')!=scope_hash
+                or policy.get('policy_revision')!=pinned['policy_revision']
+                or not policy['starts_ms']<=now<policy['expires_ms']
+                or digest(policy)!=pinned['policy_digest']):
+            raise PermissionError(denied)
+        return now,min(doc['expires_ms'],policy['expires_ms'],now+5000)
+
+    def demand_unused(db):
+        if db.execute('SELECT 1 FROM spent_fresh_epoch WHERE nonce=? OR volume=?',
+                      (nonce,volume)).fetchone() is not None:
+            raise PermissionError(denied)
+
+    class BoundBroker:
+        def __init__(self):
+            self._lock=RLock()
+            self._pending=None
+
+        def __call__(self,challenge,digest_requested):
+            if type(challenge) is not str or not _HASH.fullmatch(challenge) or digest_requested!=ticket_hash:
+                raise PermissionError(denied)
+            with self._lock:
+                self._pending=None
+                observed,expires=demand_current()
+                try:
+                    with closing(open_registry()) as db:
+                        demand_unused(db)
+                    status=frame(dict(schema='C11_PAPER_FRESH_EPOCH_CURRENT_POLICY_V1',
+                        operation=purpose,state='active',owner_nonce=nonce,ticket_sha256=ticket_hash,
+                        challenge=challenge,observed_ms=observed,expires_ms=expires))[:-1]
+                    signed=sign_policy(status)
+                    now,_=demand_current()
+                    if not (observed<=now<expires and type(signed) is bytes and 8<=len(signed)<=72):
+                        raise PermissionError(denied)
+                    with closing(open_registry()) as db:
+                        demand_unused(db)
+                except sqlite3.Error as exc:
+                    raise PermissionError(denied) from exc
+                self._pending=(challenge,expires)
+                return status,signed
+
+        def consume(self,challenge,digest_requested,nonce_requested,volume_requested,scope_requested):
+            with self._lock:
+                pending,self._pending=self._pending,None
+                if (pending is None or challenge!=pending[0]
+                        or (digest_requested,nonce_requested,volume_requested,scope_requested)
+                            !=(ticket_hash,nonce,volume,scope_hash)):
+                    raise PermissionError(denied)
+                try:
+                    with closing(open_registry()) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        now,_=demand_current()
+                        if not now<pending[1]:
+                            raise PermissionError(denied)
+                        demand_unused(db)
+                        db.execute('INSERT INTO spent_fresh_epoch (nonce,ticket,volume,scope) VALUES (?,?,?,?)',
+                                   (nonce,ticket_hash,volume,scope_hash))
+                        db.commit()
+                except sqlite3.Error as exc:
+                    raise PermissionError(denied) from exc
+                return True
+
+        def serve(self,accepted_client,*,allowed_uid):
+            return serve_policy_connection(accepted_client,allowed_uid=allowed_uid,
+                verified_receipt=lambda offered:offered==ticket_hash,issue=self)
+
+    return BoundBroker()
+
+
 def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, verified_code_identity):
     """Preflight proposed bundle bytes; never register, start, or grant policy.
 
