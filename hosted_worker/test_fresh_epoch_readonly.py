@@ -95,6 +95,17 @@ class Validation(unittest.TestCase):
             finally:
                 wrong.unlink()
 
+    def test_native_history_identity_requires_empty_store_when_present(self):
+        from causal_bars import CausalBars
+        path = self.root / 'causal-candles.sqlite'
+        CausalBars(path).db.close()
+        path.chmod(0o600)
+        self.check()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO segment VALUES ('FAKE', 1, 2)")
+        with self.assertRaisesRegex(Refused, 'C11_FRESH_EPOCH_PRIOR_STATE'):
+            self.check()
+
     def test_resume_journal_symlink_must_fail_even_if_dangling(self):
         (self.root / 'intents.sqlite').symlink_to(self.root / 'absent-old-db')
         with self.assertRaisesRegex(Refused, 'C11_FRESH_EPOCH_PRIOR_STATE'):

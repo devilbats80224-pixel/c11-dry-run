@@ -24,7 +24,10 @@ OBSERVER_BINDING = 'C11_FRESH_EPOCH_OBSERVER_BINDING'
 PRIOR_STATE = 'C11_FRESH_EPOCH_PRIOR_STATE'
 # A new account must have no older submission, sizing, risk or native-market
 # state copiable from the old writable account. Public inputs are separate.
-_PRIOR_ACCOUNT_DATABASES = ('intents.sqlite', 'paper-evidence.sqlite', 'hard-stop.sqlite', 'causal-candles.sqlite')
+_PRIOR_ACCOUNT_DATABASES = ('intents.sqlite', 'paper-evidence.sqlite', 'hard-stop.sqlite')
+CAUSAL = 'causal-candles.sqlite'
+_CAUSAL_SCHEMA = frozenset(('segment', 'retained_bootstrap_contract', 'rpd_checkpoint',
+    'rpd_quarter_anchor', 'rpd_closed_sample_v2', 'feature_status', 'candle'))
 _SQLITE_SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 
@@ -53,8 +56,8 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
         need(os.path.samestat(fd, file_info(lock, IDENTITY)), IDENTITY)
 
     def check_no_prior_account_state():
-        for basename in _PRIOR_ACCOUNT_DATABASES:
-            for suffix in _SQLITE_SUFFIXES:
+        for basename in (*_PRIOR_ACCOUNT_DATABASES, CAUSAL):
+            for suffix in (_SQLITE_SUFFIXES[1:] if basename == CAUSAL else _SQLITE_SUFFIXES):
                 try:
                     # lstat also sees a broken link and never follows it.
                     (root / (basename + suffix)).lstat()
@@ -72,8 +75,25 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
         except sqlite3.Error as exc:
             raise Refused(failure) from exc
 
+    def check_causal():
+        path = root / CAUSAL
+        if not os.path.lexists(path):
+            return None
+        before = file_info(path, PRIOR_STATE)
+        # Native history must attest this inode. Allow the schema needed by
+        # the authentic history factory, never any rows inherited from a run.
+        rows = query(path, "SELECT type, name FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_'",
+                     (), PRIOR_STATE)
+        need(set(rows) == {('table', name) for name in _CAUSAL_SCHEMA}, PRIOR_STATE)
+        for name in sorted(_CAUSAL_SCHEMA):
+            need(query(path, f'SELECT 1 FROM "{name}" LIMIT 1', (), PRIOR_STATE) == [], PRIOR_STATE)
+        after = file_info(path, PRIOR_STATE)
+        need(os.path.samestat(before, after), PRIOR_STATE)
+        return after.st_dev, after.st_ino
+
     match_files()
     check_no_prior_account_state()
+    causal_identity = check_causal()
     need(query(ledger, 'SELECT (SELECT COUNT(*) FROM trades), (SELECT COUNT(*) FROM orders)',
                (), LEDGER_EMPTY) == [(0, 0)], LEDGER_EMPTY)
     dev, inode = scope['ledger_identity']
@@ -89,3 +109,4 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
                          OBSERVER_BINDING) == [(0,)], OBSERVER_BINDING)
     match_files()
     check_no_prior_account_state()
+    need(check_causal() == causal_identity, PRIOR_STATE)
