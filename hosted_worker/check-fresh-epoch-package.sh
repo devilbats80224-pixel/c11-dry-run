@@ -3,9 +3,10 @@
 set -eu
 [ "$#" -eq 2 ] || exit 64
 image=$1
-out=$2
+out=$(CDPATH= cd -- "$2" && pwd)
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-set --
+python3 "$d/../release_regressions/package_a1_fresh_boot.py" "$out/a1-fresh-boot.pyz"
+set -- --mount "type=bind,src=$out/a1-fresh-boot.pyz,dst=/ci/a1-fresh-boot.pyz,readonly"
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
 done
@@ -17,7 +18,12 @@ if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
     -e C11_TEST_OFFLINE_NATIVE_LEDGER=1 -e C11_TEST_PACKAGED_FRESH_EPOCH=1 "$@" --entrypoint python "$image" -B -c '
-import importlib.util,sys,unittest
+import importlib.util,sys,unittest,subprocess
+launcher="/ci/a1-fresh-boot.pyz"
+probe=subprocess.run([sys.executable,"-E",launcher,"--help"],capture_output=True,text=True)
+assert probe.returncode==0 and "--signing-fd" in probe.stdout, "C11_PACKAGED_A1_BOOT_ENTRY_MISSING"
+blocked=subprocess.run([sys.executable,"-E",launcher,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
+assert blocked.returncode==1 and blocked.stderr.strip()=="C11_A1_FRESH_DESCRIPTOR_REFUSED", "C11_PACKAGED_A1_UNENROLLED_DID_NOT_REFUSE"
 sys.path[:0]=["/opt/c11_owned_modules","/ci"]
 for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt"):
     module=importlib.util.find_spec(name)
