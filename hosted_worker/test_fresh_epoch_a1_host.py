@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 import os
 import sqlite3
+import socket
+from a1_fresh_boot import run
 
 from binding import canonical
 from fresh_epoch_receipt import (PURPOSE, SCHEMA, inspect_signed_fresh_ticket,
@@ -23,7 +25,7 @@ class A1FreshProtected(TestCase):
         roles=dict(release_public_key=rk.hex(),policy_public_key=pk.hex())
         with TemporaryDirectory() as tmp:
             root=Path(tmp)
-            old,new,registry=(root/k for k in ('archive.sqlite','target.sqlite','registry.sqlite'))
+            old,new,registry=(root/k for k in ('archive.sqlite','target.sqlite','fresh-registry.sqlite'))
             for p,rows in ((old,(17,)),(new,())):
                 with sqlite3.connect(p) as conn:
                     conn.execute('CREATE TABLE trades (id INTEGER PRIMARY KEY)')
@@ -94,10 +96,46 @@ class A1FreshProtected(TestCase):
                         serve_a1_guarded_fresh_attach(**(args|bad))
                 with sqlite3.connect(registry) as conn:
                     self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
+                registry.chmod(0o600)
+                records=dict(review=review,scope=scope,roles=roles,registration=installed,
+                    artifacts=artifacts,policy=owner,**{'staged-attach':attach,'actual-attach':attach,
+                    'operator-review':operator,'oci-proof':oci,'account-proof':accounts()})
+                for name, value in records.items():
+                    path=root/(name+'.json')
+                    path.write_bytes(canonical(value))
+                    path.chmod(0o400)
+                for name, value in (('release-receipt',ticket),('release-signature',signed)):
+                    path=root/name
+                    path.write_bytes(value)
+                    path.chmod(0o400)
+                rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+                parent,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+                self.addCleanup(os.close,rootfd)
+                self.addCleanup(parent.close)
+                self.addCleanup(child.close)
+                protected=dict(directory_fd=rootfd,signing_fd=parent.fileno(),request_fd=req_r,
+                               reply_fd=rsp_w,diagnostic_fd=diag_r,_owner=os.getuid(),_clock=lambda:1200)
+                with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
+                    run(**(protected|{'_owner':os.getuid()+1}))
+                (root/'registration.json').chmod(0o600)
+                with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
+                    run(**protected)
+                (root/'registration.json').chmod(0o400)
+                pid=os.fork()
+                if pid==0:
+                    try:
+                        parent.close()
+                        child.settimeout(5)
+                        for _ in range(2):
+                            child.sendall(policy.sign(child.recv(4096)))
+                    except Exception:
+                        os._exit(1)
+                    os._exit(0)
+                child.close()
                 wire=PolicyWire(rsp_r,req_w)
                 h=sha256(ticket).hexdigest()
                 with ThreadPoolExecutor(max_workers=1) as pool:
-                    running=pool.submit(serve_a1_guarded_fresh_attach,**args)
+                    running=pool.submit(run,**protected)
                     w,ws=wire('2'*64,h)
                     verified=inspect_signed_fresh_ticket(ticket,signed,rk,expected,1200)
                     self.assertTrue(verify_fresh_policy_witness(ticket,verified,'2'*64,w,ws,pk,1200))
@@ -106,9 +144,10 @@ class A1FreshProtected(TestCase):
                     self.assertFalse(verify_fresh_consumption(ticket,expected,c,cs,rk,started_ms=1100,now_ms=1200))
                     os.write(diag_w,canonical(dict(schema='c11-reviewed-startup-info-v1',state='NATIVE_RUN_ENTERED'))+b'\n')
                     self.assertEqual(running.result(4),'NATIVE_RUN_ENTERED')
+                self.assertEqual(os.waitpid(pid,0),(pid,0))
                 os.write(req_w,canonical(dict(schema='C11_POLICY_PROBE_V1',challenge='3'*64,receipt_sha256=h))+b'\n')
                 with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'):
-                    serve_a1_guarded_fresh_attach(**args)
+                    run(**protected)
                 self.assertEqual((old.read_bytes(),new.read_bytes()),(old_bytes,new_bytes))
             finally:
                 for fd in (req_r,req_w,rsp_r,rsp_w,diag_r,diag_w):

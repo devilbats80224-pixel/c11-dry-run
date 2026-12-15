@@ -9,7 +9,7 @@ set --
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
 done
-for host in fresh_policy_boot.py independent_release_review.py launcher_policy_relay.py host_release_readiness.py; do
+for host in a1_fresh_boot.py fresh_policy_boot.py independent_release_review.py launcher_policy_relay.py host_release_readiness.py; do
     set -- "$@" --mount "type=bind,src=$d/../release_regressions/$host,dst=/ci/$host,readonly"
 done
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
