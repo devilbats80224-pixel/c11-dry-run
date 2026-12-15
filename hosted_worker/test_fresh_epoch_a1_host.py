@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 import os
+import json
 import sqlite3
 import socket
 import subprocess
@@ -38,8 +39,9 @@ class A1FreshProtected(TestCase):
                 with sqlite3.connect(p) as conn:
                     conn.execute('CREATE TABLE trades (id INTEGER PRIMARY KEY)')
                     conn.executemany('INSERT INTO trades VALUES (?)',((n,) for n in rows))
-            with sqlite3.connect(registry) as conn:
-                conn.execute('CREATE TABLE spent_fresh_epoch(nonce TEXT PRIMARY KEY,ticket TEXT NOT NULL,volume TEXT NOT NULL UNIQUE,scope TEXT NOT NULL)')
+            if not root_supervisor:
+                with sqlite3.connect(registry) as conn:
+                    conn.execute('CREATE TABLE spent_fresh_epoch(nonce TEXT PRIMARY KEY,ticket TEXT NOT NULL,volume TEXT NOT NULL UNIQUE,scope TEXT NOT NULL)')
             old_bytes,new_bytes=old.read_bytes(),new.read_bytes()
             backup=digest(dict(archive_sha=sha256(old_bytes).hexdigest()))
             zero=digest(dict(target_sha=sha256(new_bytes).hexdigest(),rows=0))
@@ -102,9 +104,10 @@ class A1FreshProtected(TestCase):
                             dict(read_account_proof=lambda:accounts()|{'zero_rows_proof_sha256':'f'*64})):
                     with self.assertRaisesRegex(PermissionError,'C11_PROTECTED_FRESH_BOOTSTRAP_REFUSED'):
                         serve_a1_guarded_fresh_attach(**(args|bad))
-                with sqlite3.connect(registry) as conn:
-                    self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
-                registry.chmod(0o600)
+                if not root_supervisor:
+                    with sqlite3.connect(registry) as conn:
+                        self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
+                    registry.chmod(0o600)
                 records=dict(review=review,scope=scope,roles=roles,registration=installed,
                     artifacts=artifacts,policy=owner,**{'staged-attach':attach,'actual-attach':attach,
                     'operator-review':operator,'oci-proof':oci,'account-proof':accounts()})
@@ -117,7 +120,19 @@ class A1FreshProtected(TestCase):
                     path.write_bytes(value)
                     path.chmod(0o400)
                 rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
-                parent,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+                if root_supervisor:
+                    server=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+                    parent=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+                    self.addCleanup(server.close)
+                    sockpath=root/'policy.sock'
+                    server.bind(str(sockpath))
+                    sockpath.chmod(0o600)
+                    server.listen(1)
+                    parent.connect(str(sockpath))
+                    child,_=server.accept()
+                    server.close()
+                else:
+                    parent,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
                 self.addCleanup(os.close,rootfd)
                 self.addCleanup(parent.close)
                 self.addCleanup(child.close)
@@ -129,13 +144,14 @@ class A1FreshProtected(TestCase):
                 with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
                     run(**protected)
                 (root/'registration.json').chmod(0o400)
-                def run_supervisor():
+                def run_supervisor(overrides=None):
                     def artifact_supervise():
+                        settings=protected| (overrides or {})
                         command=[str(venv_python),'-I','/ci/a1-fresh-supervise.pyz']
                         handles=[]
                         for key in ('directory_fd','signing_fd','request_fd','reply_fd','diagnostic_fd'):
-                            handles.append(protected[key])
-                            command += ['--'+key.replace('_','-'),str(protected[key])]
+                            handles.append(settings[key])
+                            command += ['--'+key.replace('_','-'),str(settings[key])]
                         env=dict(os.environ,PYTHONUSERBASE='/home/ftuser')
                         return subprocess.run(command,env=env,pass_fds=handles,timeout=7,capture_output=True,text=True)
                     return artifact_supervise()
@@ -150,6 +166,21 @@ class A1FreshProtected(TestCase):
                     (venv/'lib'/version/'site-packages').symlink_to(
                         Path('/home/ftuser/.local/lib')/version/'site-packages')
                     (venv/'pyvenv.cfg').write_text('home = /usr/local/bin\ninclude-system-site-packages = false\n')
+                    registry_cli=[str(venv_python),'-I','/ci/a1-fresh-supervise.pyz','--registry-tool']
+                    registry_args=['--directory-fd',str(rootfd),'--registry','fresh-registry.sqlite',
+                                   '--purpose',PURPOSE]
+                    def provision(tool,*tail):
+                        result=subprocess.run(registry_cli+[tool]+registry_args+list(tail),
+                                              pass_fds=(rootfd,),capture_output=True,text=True,timeout=3)
+                        self.assertEqual(result.returncode,0,result.stderr)
+                        return json.loads(result.stdout)
+                    self.assertFalse(registry.exists())
+                    self.assertEqual(provision('initialize')['state'],'A1_FRESH_REGISTRY_CREATED')
+                    preflight=provision('preflight','--policy-socket','policy.sock')
+                    self.assertEqual(preflight['state'],'A1_FRESH_REGISTRY_SOCKET_CHECKED_NOT_AUTHORIZED')
+                    self.assertEqual(preflight['registry_inode'],registry.stat().st_ino)
+                    self.assertEqual(preflight['socket_inode'],sockpath.stat().st_ino)
+                    self.assertEqual(preflight['consumed_count'],0)
                     artifact=root/'a1-fresh-boot.pyz'
                     artifact.write_bytes(Path('/ci/a1-fresh-boot.pyz').read_bytes())
                     artifact.chmod(0o400)
@@ -174,6 +205,21 @@ class A1FreshProtected(TestCase):
                     auth.chmod(0o400)
                     with sqlite3.connect(registry) as conn:
                         self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
+                    # A real policy socket with an incorrect rollback image
+                    # or exchanged FD cannot mint a new-scope witness.
+                    oci_file=root/'oci-proof.json'
+                    oci_file.unlink()
+                    oci_file.write_bytes(canonical(oci|{'rollback_image':runtime}))
+                    oci_file.chmod(0o400)
+                    refused=run_supervisor()
+                    self.assertEqual((refused.returncode,refused.stderr.strip()),(1,'C11_A1_FRESH_SUPERVISOR_REFUSED'))
+                    oci_file.unlink()
+                    oci_file.write_bytes(canonical(oci))
+                    oci_file.chmod(0o400)
+                    refused=run_supervisor({'signing_fd':diag_r,'diagnostic_fd':parent.fileno()})
+                    self.assertEqual((refused.returncode,refused.stderr.strip()),(1,'C11_A1_FRESH_SUPERVISOR_REFUSED'))
+                    self.assertEqual(provision('preflight','--policy-socket','policy.sock')['consumed_count'],0)
+                    self.assertEqual((old.read_bytes(),new.read_bytes()),(old_bytes,new_bytes))
                     # The other side of the isolated worker transport receives
                     # only these three pipes, never signer or directory authority.
                     worker_fds=(req_w,rsp_r,diag_w)
@@ -215,6 +261,8 @@ class A1FreshProtected(TestCase):
                 with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'):
                     run(**protected)
                 self.assertEqual((old.read_bytes(),new.read_bytes()),(old_bytes,new_bytes))
+                if root_supervisor:
+                    self.assertEqual(provision('preflight','--policy-socket','policy.sock')['consumed_count'],1)
             finally:
                 for fd in (req_r,req_w,rsp_r,rsp_w,diag_r,diag_w):
                     os.close(fd)
