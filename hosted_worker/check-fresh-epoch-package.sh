@@ -1,13 +1,26 @@
 #!/bin/sh
 # Use the verified Worker package; bind tests and independent host adapter, never Worker source.
 set -eu
-[ "$#" -eq 2 ] || exit 64
+[ "$#" -eq 3 ] || exit 64
 image=$1
 out=$(CDPATH= cd -- "$2" && pwd)
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-python3 "$d/../release_regressions/package_a1_fresh_boot.py" "$out/a1-fresh-boot.pyz"
-python3 "$d/../release_regressions/package_a1_fresh_boot.py" "$out/a1-fresh-supervise.pyz" --supervisor
-set -- --mount "type=bind,src=$out/a1-fresh-supervise.pyz,dst=/ci/a1-fresh-supervise.pyz,readonly" --mount "type=bind,src=$out/a1-fresh-boot.pyz,dst=/ci/a1-fresh-boot.pyz,readonly"
+artifact=$(CDPATH= cd -- "$3" && pwd)
+if ! (cd "$artifact" &&
+      sha256sum --check SHA256SUMS >/dev/null &&
+      test ! -L a1-fresh-boot.pyz && test ! -L a1-fresh-supervise.pyz &&
+      test "$(grep -Ec '^[0-9a-f]{64}  a1-fresh-(boot|supervise)\.pyz$' SHA256SUMS)" = 2 &&
+      test "$(grep -Ec '^[0-9a-f]{64}  a1-fresh-boot\.pyz$' SHA256SUMS)" = 1 &&
+      test "$(grep -Ec '^[0-9a-f]{64}  a1-fresh-supervise\.pyz$' SHA256SUMS)" = 1 &&
+      test -f a1-fresh-boot.pyz && test -f a1-fresh-supervise.pyz); then
+    printf '%s\n' '### C11 fresh host install package' \
+        '- Step: verify published archive manifest on exact Worker test runner.' \
+        '- Expected: one checked manifest entry per regular host package.' \
+        '- Actual: C11_PACKAGED_A1_PUBLISHED_HOST_PROOF_MISMATCH' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    echo 'C11_PACKAGED_A1_PUBLISHED_HOST_PROOF_MISMATCH' >&2
+    exit 2
+fi
+set -- --mount "type=bind,src=$artifact/a1-fresh-supervise.pyz,dst=/ci/a1-fresh-supervise.pyz,readonly" --mount "type=bind,src=$artifact/a1-fresh-boot.pyz,dst=/ci/a1-fresh-boot.pyz,readonly"
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
 done

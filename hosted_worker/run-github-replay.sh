@@ -123,9 +123,13 @@ if [ "$2" = build ] || [ "$2" = build-only ]; then
     rm "$out/image.tar"
     cp "$out/input.tgz" "$artifact/input.tgz"
     cp "$out/warm-input.tgz" "$artifact/warm-input.tgz"
+    # Same archive as the independently attested OCI, without owner consent,
+    # enrollment, protected evidence files, registry, keys or live state.
+    python3 -I -B "$d/../release_regressions/package_a1_fresh_boot.py" "$artifact/a1-fresh-boot.pyz"
+    python3 -I -B "$d/../release_regressions/package_a1_fresh_boot.py" "$artifact/a1-fresh-supervise.pyz" --supervisor
     (cd "$artifact" &&
         printf '%s  %s\n' "$fixture_sha" input.tgz "$warm_sha" warm-input.tgz | sha256sum -c - &&
-        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz >SHA256SUMS)
+        sha256sum image.tar.gz image.iid runtime.sha source.sha input.tgz warm-input.tgz a1-fresh-boot.pyz a1-fresh-supervise.pyz >SHA256SUMS)
 else
     # The envelope was authenticated before any local image is accepted.
     image=$(cat "$artifact/image.iid")
@@ -188,7 +192,7 @@ else
 fi
 if [ "$2" = build-only ]; then exit 0; fi
 if [ "$2" = build-proof ] || [ "$2" = build ]; then
-    sh "$d/check-fresh-epoch-package.sh" "$image" "$out"
+    sh "$d/check-fresh-epoch-package.sh" "$image" "$out" "$artifact"
 fi
 if [ "$2" = build-proof ]; then prepare_full_history; fi
 if [ "$2" = build ] || [ "$2" = build-proof ]; then
