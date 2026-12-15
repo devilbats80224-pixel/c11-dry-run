@@ -20,14 +20,19 @@ for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt
     assert module is not None and module.origin.startswith("/opt/"), "C11_PACKAGED_FRESH_MODULE_MISSING: "+name
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-assert result.wasSuccessful() and not result.skipped and result.testsRun==30, "C11_PACKAGED_FRESH_CASES_FAILED"
+expected=32
+assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
+    "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
+    (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
+)
 print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
 ' >"$out/fresh-epoch-package.log" 2>&1; then
     reason=$(grep -Eo 'C11_[A-Z0-9_]+' "$out/fresh-epoch-package.log" | head -1 || true)
+    counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, no skipped tests.' \
-        "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}." \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 32 cases, no skipped tests.' \
+        "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
     exit 2
