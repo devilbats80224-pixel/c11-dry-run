@@ -30,3 +30,41 @@ class FreshDetachedRoute(TestCase):
              mock.patch.object(release_stage, '_read_standing_record', side_effect=AssertionError('untrusted reads')):
             with self.assertRaisesRegex(Hold, 'C11_FRESH_DETACHED_TRUST_NOT_ENROLLED'):
                 release_stage._run_docker_paper_envelope(fresh, detached=True)
+
+    def test_protected_wire_accepts_only_same_fresh_challenge_and_policy(self):
+        from hashlib import sha256
+        import json, os, threading
+        from binding import canonical
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from fresh_epoch_receipt import POLICY_SCHEMA, PURPOSE
+        key=Ed25519PrivateKey.generate()
+        pin=key.public_key().public_bytes_raw()
+        ticket=b'disposable signed ticket test identity'
+        d=dict(owner_nonce='a'*64,issued_ms=1000,expires_ms=2000)
+        for mutation in ({}, {'operation':'paper_only_cutover'}, {'challenge':'f'*64}):
+            ask, send=os.pipe()
+            recv, answer=os.pipe()
+            def broker():
+                try:
+                    request=json.loads(os.read(ask,512))
+                    proof=canonical(dict(schema=POLICY_SCHEMA,operation=PURPOSE,state='active',
+                        owner_nonce=d['owner_nonce'],ticket_sha256=sha256(ticket).hexdigest(),
+                        challenge=request['challenge'],observed_ms=1100,expires_ms=1300) | mutation)
+                    os.write(answer,canonical(dict(schema='C11_POLICY_REPLY_V1',status=proof.hex(),
+                                                    signature=key.sign(proof).hex()))+b'\n')
+                finally:
+                    os.close(ask)
+                    os.close(answer)
+            peer=threading.Thread(target=broker)
+            peer.start()
+            try:
+                with mock.patch.object(release_stage, '_fresh_policy_wire_fds', return_value=(recv, send)):
+                    if mutation:
+                        with self.assertRaisesRegex(Hold,'C11_FRESH_DETACHED_POLICY_REFUSED'):
+                            release_stage._probe_detached_fresh_policy(ticket,d,pin,lambda:1200)
+                    else:
+                        release_stage._probe_detached_fresh_policy(ticket,d,pin,lambda:1200)
+            finally:
+                os.close(recv)
+                os.close(send)
+                peer.join(3)

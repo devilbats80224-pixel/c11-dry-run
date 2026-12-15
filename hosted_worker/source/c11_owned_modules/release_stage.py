@@ -428,6 +428,26 @@ def _paper_envelope_scope_digest(envelope, runtime_scope, quarantine):
     return sha256(canonical(scoped)).hexdigest()
 
 
+def _fresh_policy_wire_fds():
+    # Same protected attach transport as standing policy. No environment
+    # override or URL can choose an authority; the signed domain stays fresh.
+    return 0,1
+
+
+def _probe_detached_fresh_policy(ticket, verified, key, clock):
+    from secrets import token_hex
+    from binding import Hold
+    from standing_launch_wire import PolicyWire
+    from fresh_epoch_receipt import verify_fresh_policy_witness
+    challenge=token_hex(32)
+    try:
+        status,sig=PolicyWire(*_fresh_policy_wire_fds())(challenge,sha256(ticket).hexdigest())
+        if verify_fresh_policy_witness(ticket,verified,challenge,status,sig,key,clock()) is not True:
+            raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED')
+    except (Hold, OSError):
+        raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED') from None
+
+
 def _review_detached_fresh(envelope):
     """Authenticate and preflight a detached fresh scope, but never start it.
 
@@ -471,8 +491,8 @@ def _review_detached_fresh(envelope):
     signature=hexbytes(envelope['signature'],72)
     backup=envelope['old_backup_receipt']
     mount=envelope['publication_mount']
-    current=lambda: inspect_signed_fresh_ticket(ticket,signature,release_key,expected,
-                                                 time.time_ns()//1_000_000)
+    clock=lambda:time.time_ns()//1_000_000
+    current=lambda: inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock())
     if (current() is None or (expected['candidate_runtime'],expected['catalog_digest'])!=(RUNTIME_SHA,CATALOG_SHA)
             or type(backup) is not dict or type(mount) is not list or len(mount)!=4
             or any(type(v) is not int or not 0<v<2**64 for v in mount)):
@@ -492,6 +512,11 @@ def _review_detached_fresh(envelope):
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             if current() is None:
                 raise Hold(reason)
+            verify_fresh_epoch(ROOT,fd,fresh,canonical(backup))
+            verified=current()
+            if verified is None:
+                raise Hold(reason)
+            _probe_detached_fresh_policy(ticket,verified,policy_key,clock)
             verify_fresh_epoch(ROOT,fd,fresh,canonical(backup))
         finally:
             os.close(fd)

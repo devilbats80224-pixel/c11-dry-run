@@ -69,6 +69,28 @@ def inspect_signed_fresh_ticket(ticket, release_sig, release_key, expected, now_
         return None
 
 
+def verify_fresh_policy_witness(ticket, d, challenge, status, policy_sig, policy_key, now_ms):
+    """Check broker liveness for a prior independently verified release ticket."""
+    if not _supported_pin(policy_key) or type(challenge) is not str or not HASH.fullmatch(challenge):
+        return False
+    try:
+        ping = load(status, 4096)
+        if (set(ping) != {'schema', 'operation', 'state', 'owner_nonce', 'ticket_sha256',
+                          'challenge', 'observed_ms', 'expires_ms'}
+                or status != canonical(ping) or ping['schema'] != POLICY_SCHEMA
+                or ping['operation'] != PURPOSE or ping['state'] != 'active'
+                or ping['owner_nonce'] != d['owner_nonce'] or ping['ticket_sha256'] != _digest(ticket)
+                or ping['challenge'] != challenge or type(ping['observed_ms']) is not int
+                or type(ping['expires_ms']) is not int
+                or not d['issued_ms'] <= ping['observed_ms'] <= now_ms < ping['expires_ms'] <= d['expires_ms']
+                or now_ms - ping['observed_ms'] > 5_000
+                or not _verify_signature(policy_key, policy_sig, status)):
+            return False
+        return True
+    except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, OSError):
+        return False
+
+
 def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, challenge,
                                status, policy_sig, policy_key, now_ms, owner_nonce_is_unspent):
     """Validate two signatures and the route only; caller still owns consumption and file proof."""
@@ -81,17 +103,7 @@ def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, chall
         d = inspect_signed_fresh_ticket(ticket, release_sig, release_key, expected, now_ms)
         if d is None:
             return False
-        ping = load(status, 4096)
-        if (set(ping) != {'schema', 'operation', 'state', 'owner_nonce', 'ticket_sha256',
-                          'challenge', 'observed_ms', 'expires_ms'}
-                or status != canonical(ping) or ping['schema'] != POLICY_SCHEMA
-                or ping['operation'] != PURPOSE or ping['state'] != 'active'
-                or ping['owner_nonce'] != d['owner_nonce'] or ping['ticket_sha256'] != _digest(ticket)
-                or ping['challenge'] != challenge or type(ping['observed_ms']) is not int
-                or type(ping['expires_ms']) is not int
-                or not d['issued_ms'] <= ping['observed_ms'] <= now_ms < ping['expires_ms'] <= d['expires_ms']
-                or now_ms - ping['observed_ms'] > 5_000
-                or not _verify_signature(policy_key, policy_sig, status)):
+        if not verify_fresh_policy_witness(ticket,d,challenge,status,policy_sig,policy_key,now_ms):
             return False
         return owner_nonce_is_unspent(d['owner_nonce'], _digest(ticket)) is True
     except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, OSError):
