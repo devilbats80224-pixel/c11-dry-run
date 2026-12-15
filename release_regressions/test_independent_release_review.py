@@ -98,7 +98,7 @@ class FreshAccountReview(unittest.TestCase):
     def make(self, **changes):
         from independent_release_review import digest, prepare_fresh_review
         scope = dict(mode='FRESH_PAPER_EPOCH_V1', dry_run=True, wallet_usdt=1000,
-                     old_snapshot_receipt_sha=digest(BACKUP), new_volume_identity='8'*64,
+                     old_snapshot_receipt_sha=digest(changes.get('backup',BACKUP)), new_volume_identity='8'*64,
                      ledger_identity=[1,11], lock_identity=[1,12], archive_identity=[1,13],
                      native_row_zero_proof_sha='9'*64, publication_binding='a'*64, generation_floor=12)
         zero = dict(state='FRESH_NATIVE_EMPTY_READONLY', scope_digest=digest(scope),
@@ -119,6 +119,13 @@ class FreshAccountReview(unittest.TestCase):
         self.assertEqual(review['bindings']['candidate_base_image'],IMAGE)
         self.assertNotIn('signature',review)
         self.assertNotIn('launch',review)
+
+    def test_fresh_review_refuses_an_open_incumbent_even_with_matched_backup(self):
+        # Same-ledger continuity permits existing holds. This distinct
+        # fresh manager must not approve abandoning an open position.
+        held=dict(BACKUP,open=1)
+        with self.assertRaisesRegex(ValueError,'C11_FRESH_HOST_INCUMBENT_NOT_FLAT'):
+            self.make(backup=held,current=held)
 
     def test_rejects_old_resume_mismatched_feed_or_untrusted_empty_proof(self):
         cases = [

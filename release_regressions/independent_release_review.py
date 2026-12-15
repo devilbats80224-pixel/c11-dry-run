@@ -136,6 +136,7 @@ def prepare_fresh_review(*, ci, backup, current, rollback, scope, predecessor,
     ledger proof. This planning function is not an installed protected issuer.
     """
     plan=plan_paper_launch(ci,backup,current,rollback)
+    require(plan['open']==0, 'C11_FRESH_HOST_INCUMBENT_NOT_FLAT')
     require(all(r.get('state')=='EXACT_READONLY_RESTORE' for r in (backup,current)),
             'C11_FRESH_HOST_OLD_BACKUP_TYPE')
     pins=('old_snapshot_receipt_sha','new_volume_identity','native_row_zero_proof_sha','publication_binding')

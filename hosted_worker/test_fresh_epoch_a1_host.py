@@ -82,7 +82,7 @@ class A1FreshProtected(TestCase):
                     incumbent_backup_sha256=digest(dict(archive_sha=sha256(old.read_bytes()).hexdigest())),
                     new_volume_identity=scope['new_volume_identity'],
                     zero_rows_proof_sha256=digest(dict(target_sha=sha256(new.read_bytes()).hexdigest(),rows=0)),
-                    old_writer_count=0,fresh_writer_count=1,orders_pending=0,unconfirmed=0)
+                    old_writer_count=0,fresh_writer_count=1,positions_open=0,orders_pending=0,unconfirmed=0)
 
             req_r,req_w=os.pipe()
             rsp_r,rsp_w=os.pipe()
@@ -101,6 +101,10 @@ class A1FreshProtected(TestCase):
                 for bad in (dict(read_operator_review=lambda:operator|{'incumbent_backup_sha256':'f'*64}),
                             dict(read_final_oci=lambda:oci|{'runtime_image':base}),
                             dict(read_account_proof=lambda:accounts()|{'old_writer_count':1}),
+                            dict(read_account_proof=lambda:accounts()|{'positions_open':1}),
+                            dict(read_account_proof=lambda:accounts()|{'positions_open':False}),
+                            dict(read_account_proof=lambda:accounts()|{'orders_pending':1}),
+                            dict(read_account_proof=lambda:accounts()|{'unconfirmed':1}),
                             dict(read_account_proof=lambda:accounts()|{'zero_rows_proof_sha256':'f'*64})):
                     with self.assertRaisesRegex(PermissionError,'C11_PROTECTED_FRESH_BOOTSTRAP_REFUSED'):
                         serve_a1_guarded_fresh_attach(**(args|bad))
