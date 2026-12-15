@@ -43,14 +43,12 @@ def valid_scope(s):
     return len(set(ids)) == 3 and len({v[0] for v in ids}) == 1
 
 
-def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, challenge,
-                               status, policy_sig, policy_key, now_ms, owner_nonce_is_unspent):
-    """Validate two signatures and the route only; caller still owns consumption and file proof."""
-    if (not _supported_pin(release_key) or not _supported_pin(policy_key) or release_key == policy_key
-            or type(expected) is not dict or set(expected) != (_BINDINGS - {'scope_digest'}) | {'scope'}
-            or type(now_ms) is not int or type(challenge) is not str or not HASH.fullmatch(challenge)
-            or not valid_scope(expected['scope'])):
-        return False
+def inspect_signed_fresh_ticket(ticket, release_sig, release_key, expected, now_ms):
+    """Verify immutable release intent; cannot confer current launch authority."""
+    if (not _supported_pin(release_key) or type(expected) is not dict
+            or set(expected) != (_BINDINGS - {'scope_digest'}) | {'scope'}
+            or type(now_ms) is not int or not valid_scope(expected['scope'])):
+        return None
     try:
         d = load(ticket, 8192)
         if (set(d) != _BINDINGS | {'schema', 'operation', 'issuer', 'issued_ms', 'expires_ms'}
@@ -65,6 +63,23 @@ def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, chall
                 or type(d['issued_ms']) is not int or type(d['expires_ms']) is not int
                 or not 0 <= d['issued_ms'] <= now_ms < d['expires_ms'] <= d['issued_ms'] + 120_000
                 or not _verify_signature(release_key, release_sig, ticket)):
+            return None
+        return d
+    except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, OSError):
+        return None
+
+
+def verify_current_fresh_epoch(ticket, release_sig, release_key, expected, challenge,
+                               status, policy_sig, policy_key, now_ms, owner_nonce_is_unspent):
+    """Validate two signatures and the route only; caller still owns consumption and file proof."""
+    if (not _supported_pin(release_key) or not _supported_pin(policy_key) or release_key == policy_key
+            or type(expected) is not dict or set(expected) != (_BINDINGS - {'scope_digest'}) | {'scope'}
+            or type(now_ms) is not int or type(challenge) is not str or not HASH.fullmatch(challenge)
+            or not valid_scope(expected['scope'])):
+        return False
+    try:
+        d = inspect_signed_fresh_ticket(ticket, release_sig, release_key, expected, now_ms)
+        if d is None:
             return False
         ping = load(status, 4096)
         if (set(ping) != {'schema', 'operation', 'state', 'owner_nonce', 'ticket_sha256',

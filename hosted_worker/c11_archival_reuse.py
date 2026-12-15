@@ -148,7 +148,7 @@ PAPER_FRESH_EPOCH_NEW = {
     'hosted_worker/source/c11_worker/fresh_epoch_readonly.py':
         '85a1b11b8715b56be8d77440e47e5177e44807a02123d1cdb2413e827bb9678e',
     'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
-        'b4c3c1efeee84d7ae092f1a8958912499ce88451957b510de1e79db95e66d72b',
+        '93fbe9c4dafe564da57548dcfee0346c9f0b0540f4378d194379cf5c38940341',
 }
 
 

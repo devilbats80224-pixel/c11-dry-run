@@ -428,7 +428,83 @@ def _paper_envelope_scope_digest(envelope, runtime_scope, quarantine):
     return sha256(canonical(scoped)).hexdigest()
 
 
+def _review_detached_fresh(envelope):
+    """Authenticate and preflight a detached fresh scope, but never start it.
+
+    A real fresh launch also needs the independently enrolled live policy,
+    atomic consumption and a fresh-aware native child receipt. Do not fall
+    back to the existing same-account authorization if any is unavailable.
+    """
+    import fcntl,re,time
+    import stage_pin
+    from binding import canonical, Hold
+    from bridge_protocol import Refused
+    from fresh_epoch_receipt import inspect_signed_fresh_ticket
+    from fresh_epoch_readonly import CAUSAL, verify_fresh_epoch
+    from startup_status import file_info
+    from paper_runtime import private_mount,ROOT,LOCK
+    from c11_v4_pin import REVIEWED_SCOPE
+    from docker_observer import binding_for
+
+    reason='C11_FRESH_DETACHED_EVIDENCE_REFUSED'
+    if set(envelope) != {'schema','expected','ticket','signature','old_backup_receipt','publication_mount'}:
+        raise Hold(reason)
+    pin=getattr(stage_pin,'FRESH_TRUST_SHA',None)
+    if type(pin) is not str or not re.fullmatch('[a-f0-9]{64}',pin):
+        raise Hold('C11_FRESH_DETACHED_TRUST_NOT_ENROLLED')
+    trust,raw=_read_standing_record('/opt/c11_owned_modules','fresh_public_trust.json',1024,must_be_root=True)
+    if (sha256(raw).hexdigest()!=pin or set(trust)!={'schema','release_public_key','policy_public_key'}
+            or trust['schema']!='C11_FRESH_DETACHED_TRUST_V1'):
+        raise Hold(reason)
+
+    def hexbytes(value,limit):
+        if type(value) is not str or not 0<len(value)<=limit*2 or not re.fullmatch('(?:[0-9a-f]{2})+',value):
+            raise Hold(reason)
+        return bytes.fromhex(value)
+
+    release_key=hexbytes(trust['release_public_key'],65)
+    policy_key=hexbytes(trust['policy_public_key'],65)
+    if release_key==policy_key:
+        raise Hold(reason)
+    expected=envelope['expected']
+    ticket=hexbytes(envelope['ticket'],8192)
+    signature=hexbytes(envelope['signature'],72)
+    backup=envelope['old_backup_receipt']
+    mount=envelope['publication_mount']
+    current=lambda: inspect_signed_fresh_ticket(ticket,signature,release_key,expected,
+                                                 time.time_ns()//1_000_000)
+    if (current() is None or (expected['candidate_runtime'],expected['catalog_digest'])!=(RUNTIME_SHA,CATALOG_SHA)
+            or type(backup) is not dict or type(mount) is not list or len(mount)!=4
+            or any(type(v) is not int or not 0<v<2**64 for v in mount)):
+        raise Hold(reason)
+    fresh=expected['scope']
+    if (binding_for(tuple(mount))!=fresh['publication_binding']
+            or fresh['wallet_usdt']!=REVIEWED_SCOPE['wallet_usdt']):
+        raise Hold(reason)
+    # Acquire the very same lock as PaperState, without its create option.
+    # A read-only review cannot create or repair any missing target file.
+    try:
+        private_mount()
+        file_info(LOCK,reason)
+        file_info(ROOT/CAUSAL,reason)
+        fd=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if current() is None:
+                raise Hold(reason)
+            verify_fresh_epoch(ROOT,fd,fresh,canonical(backup))
+        finally:
+            os.close(fd)
+    except (Refused, OSError):
+        raise Hold(reason) from None
+    raise Hold('C11_FRESH_DETACHED_LIVE_ADMISSION_UNAVAILABLE')
+
+
 def _run_docker_paper_envelope(envelope, *, detached=False):
+    if type(envelope) is dict and envelope.get('schema')=='C11_DOCKER_FRESH_REVIEW_V1':
+        if detached is not True:
+            raise PermissionError('C11_FRESH_DETACHED_MOUNT_REQUIRED')
+        return _review_detached_fresh(envelope)
     import time
     from binding import canonical
     from one_shot import DockerPaperOneShot
