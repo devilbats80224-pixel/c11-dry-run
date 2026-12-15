@@ -94,3 +94,46 @@ class Review(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class FreshAccountReview(unittest.TestCase):
+    # Disposable test data; none of these records can authorize a launch.
+    def make(self, **changes):
+        from independent_release_review import digest, prepare_fresh_review
+        scope = dict(mode='FRESH_PAPER_EPOCH_V1', dry_run=True, wallet_usdt=1000,
+                     old_snapshot_receipt_sha=digest(BACKUP), new_volume_identity='8'*64,
+                     ledger_identity=[1,11], lock_identity=[1,12], archive_identity=[1,13],
+                     native_row_zero_proof_sha='9'*64, publication_binding='a'*64, generation_floor=12)
+        zero = dict(state='FRESH_NATIVE_EMPTY_READONLY', scope_digest=digest(scope),
+                    volume_identity=scope['new_volume_identity'], proof_sha=scope['native_row_zero_proof_sha'],
+                    wallet_usdt=1000, trades=0, orders=0, pending=0, held=0)
+        predecessor = dict(volume_identity='e'*64, publication_binding=scope['publication_binding'],
+                           generation_floor=scope['generation_floor'], runtime_scope_sha='f'*64)
+        args=dict(ci=CI, backup=BACKUP, current=BACKUP, rollback=OLD, scope=scope,
+                  predecessor=predecessor, candidate_runtime='6'*64, catalog_digest='7'*64,
+                  verify_artifact=lambda _: 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED',
+                  read_zero_proof=lambda _: zero)
+        return prepare_fresh_review(**(args | changes))
+
+    def test_only_fresh_exact_bound_evidence_can_be_reviewed(self):
+        review=self.make()
+        self.assertEqual(review['state'],'FRESH_PAPER_REVIEW_NOT_AUTHORIZED')
+        self.assertEqual(review['operation'],'paper_only_fresh_epoch')
+        self.assertEqual(review['bindings']['candidate_base_image'],IMAGE)
+        self.assertNotIn('signature',review)
+        self.assertNotIn('launch',review)
+
+    def test_rejects_old_resume_mismatched_feed_or_untrusted_empty_proof(self):
+        cases = [
+            dict(current=dict(BACKUP,unconfirmed=1)),
+            dict(verify_artifact=lambda _: True),
+            dict(read_zero_proof=lambda _: True),
+            dict(read_zero_proof=lambda _: {'wallet_usdt':1000,'orders':0,'trades':0}),
+            dict(predecessor=dict(volume_identity='8'*64, publication_binding='a'*64,
+                                  generation_floor=12, runtime_scope_sha='f'*64)),
+            dict(predecessor=dict(volume_identity='e'*64, publication_binding='b'*64,
+                                  generation_floor=12, runtime_scope_sha='f'*64)),
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.make(**changes)

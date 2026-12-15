@@ -125,3 +125,50 @@ def installed_policy_authorizer():
     return current_policy_authorizer(
         read_policy=lambda: protected_read(_read_protected_policy,_BASE+('standing.json',)),
         read_enrollment=lambda: protected_read(read_enrollment,_ENROLLMENT))
+
+
+def prepare_fresh_review(*, ci, backup, current, rollback, scope, predecessor,
+                         candidate_runtime, catalog_digest, verify_artifact, read_zero_proof):
+    """Bind a fresh-account review, never authorize, sign, stop, or start anything.
+
+    The caller must independently read CI provenance, the before/current old
+    ledger receipts, the deployed predecessor binding, and the frozen candidate
+    ledger proof. This planning function is not an installed protected issuer.
+    """
+    plan=plan_paper_launch(ci,backup,current,rollback)
+    require(all(r.get('state')=='EXACT_READONLY_RESTORE' for r in (backup,current)),
+            'C11_FRESH_HOST_OLD_BACKUP_TYPE')
+    pins=('old_snapshot_receipt_sha','new_volume_identity','native_row_zero_proof_sha','publication_binding')
+    roles=('ledger_identity','lock_identity','archive_identity')
+    hexdigest=lambda v: type(v) is str and re.fullmatch(r'[a-f0-9]{64}',v)
+    require(type(scope) is dict and set(scope)==set(pins+roles+('mode','dry_run','wallet_usdt','generation_floor'))
+            and scope['mode']=='FRESH_PAPER_EPOCH_V1' and scope['dry_run'] is True
+            and type(scope['wallet_usdt']) is int and scope['wallet_usdt']==1000
+            and type(scope['generation_floor']) is int and 0<scope['generation_floor']<2**53
+            and all(hexdigest(scope[k]) for k in pins)
+            and all(type(scope[k]) is list and len(scope[k])==2
+                    and all(type(x) is int and 0<x<2**64 for x in scope[k]) for k in roles)
+            and len({tuple(scope[k]) for k in roles})==3
+            and len({scope[k][0] for k in roles})==1, 'C11_FRESH_HOST_SCOPE_INVALID')
+    require(scope['old_snapshot_receipt_sha']==digest(backup),'C11_FRESH_HOST_OLD_BACKUP_MISMATCH')
+    require(type(predecessor) is dict and set(predecessor)=={'volume_identity','publication_binding','generation_floor','runtime_scope_sha'}
+            and hexdigest(predecessor['volume_identity']) and hexdigest(predecessor['runtime_scope_sha'])
+            and predecessor['volume_identity']!=scope['new_volume_identity']
+            and predecessor['publication_binding']==scope['publication_binding']
+            and type(predecessor['generation_floor']) is int
+            and predecessor['generation_floor']==scope['generation_floor'], 'C11_FRESH_HOST_PREDECESSOR_MISMATCH')
+    head, artifact=ci.get('head'),ci.get('github_artifact_digest')
+    require(type(head) is str and re.fullmatch(r'[a-f0-9]{40}',head)
+            and type(artifact) is str and re.fullmatch(r'sha256:[a-f0-9]{64}',artifact)
+            and all(hexdigest(v) for v in (candidate_runtime,catalog_digest))
+            and verify_artifact(ci)=='GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED', 'C11_FRESH_HOST_ARTIFACT_UNPROVEN')
+    evidence=read_zero_proof(scope)
+    expected_zero=dict(state='FRESH_NATIVE_EMPTY_READONLY',scope_digest=digest(scope),
+                       volume_identity=scope['new_volume_identity'],proof_sha=scope['native_row_zero_proof_sha'],
+                       wallet_usdt=1000,trades=0,orders=0,pending=0,held=0)
+    require(type(evidence) is dict and evidence==expected_zero and all(type(evidence[k]) is int
+            for k in ('wallet_usdt','trades','orders','pending','held')),'C11_FRESH_HOST_ZERO_PROOF_MISMATCH')
+    return dict(state='FRESH_PAPER_REVIEW_NOT_AUTHORIZED',operation='paper_only_fresh_epoch',bindings=dict(
+        scope_digest=digest(scope),candidate_runtime=candidate_runtime,catalog_digest=catalog_digest,
+        ci_evidence=digest(ci),old_backup=digest(backup),predecessor_digest=digest(predecessor),
+        proof_digest=digest(evidence),candidate_base_image=plan['image'],rollback_image=rollback))
