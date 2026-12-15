@@ -1,0 +1,115 @@
+"""Network-none Linux A1 host adapter with distinct real ephemeral Ed25519 roles."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+import os
+import sqlite3
+
+from binding import canonical
+from fresh_epoch_receipt import (PURPOSE, SCHEMA, inspect_signed_fresh_ticket,
+                                 verify_fresh_policy_witness, verify_fresh_consumption)
+from standing_launch_wire import PolicyWire
+from fresh_policy_boot import A1_LABEL,serve_a1_guarded_fresh_attach
+from independent_release_review import digest,prepare_fresh_authorization_expectation
+
+
+class A1FreshProtected(TestCase):
+    def test_real_distinct_ed25519_bound_old_new_and_no_replay(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as Key
+        release,policy=Key.generate(),Key.generate()
+        rk,pk=release.public_key().public_bytes_raw(),policy.public_key().public_bytes_raw()
+        roles=dict(release_public_key=rk.hex(),policy_public_key=pk.hex())
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            old,new,registry=(root/k for k in ('archive.sqlite','target.sqlite','registry.sqlite'))
+            for p,rows in ((old,(17,)),(new,())):
+                with sqlite3.connect(p) as conn:
+                    conn.execute('CREATE TABLE trades (id INTEGER PRIMARY KEY)')
+                    conn.executemany('INSERT INTO trades VALUES (?)',((n,) for n in rows))
+            with sqlite3.connect(registry) as conn:
+                conn.execute('CREATE TABLE spent_fresh_epoch(nonce TEXT PRIMARY KEY,ticket TEXT NOT NULL,volume TEXT NOT NULL UNIQUE,scope TEXT NOT NULL)')
+            old_bytes,new_bytes=old.read_bytes(),new.read_bytes()
+            backup=digest(dict(archive_sha=sha256(old_bytes).hexdigest()))
+            zero=digest(dict(target_sha=sha256(new_bytes).hexdigest(),rows=0))
+            scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                       old_snapshot_receipt_sha=backup,new_volume_identity='8'*64,
+                       ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                       native_row_zero_proof_sha=zero,publication_binding='a'*64,generation_floor=12)
+            ci='a'*64
+            base,rollback,runtime=('sha256:'+c*64 for c in ('1','2','3'))
+            review=dict(state='FRESH_PAPER_REVIEW_NOT_AUTHORIZED',operation=PURPOSE,bindings=dict(
+                scope_digest=digest(scope),candidate_runtime='6'*64,catalog_digest='7'*64,
+                ci_evidence=ci,old_backup=backup,predecessor_digest='e'*64,proof_digest='f'*64,
+                candidate_base_image=base,rollback_image=rollback))
+            owner=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation=PURPOSE,
+                state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+                owner_nonce='4'*64,starts_ms=1000,expires_ms=61000)
+            expected=prepare_fresh_authorization_expectation(review=review,scope=scope,
+                                                             policy=owner,now_ms=1200)['expected']
+            ticket=canonical({k:v for k,v in expected.items() if k!='scope'} | dict(schema=SCHEMA,
+                operation=PURPOSE,issuer=sha256(rk).hexdigest(),scope_digest=digest(scope),issued_ms=1000,expires_ms=2000))
+            signed=release.sign(ticket)
+            attach=dict(container_id='6'*64,runtime_image=runtime,new_volume_identity=scope['new_volume_identity'],
+                        publication_binding=scope['publication_binding'])
+            artifacts=dict.fromkeys(('service_artifact_sha256','native_release_signer_sha256',
+                'native_policy_signer_sha256','native_verifier_sha256','fresh_registry_schema_sha256'),'7'*64)
+            installed=dict(schema='C11_FRESH_PROTECTED_INSTALLED_V1',label=A1_LABEL,state='active',
+                reviewed_artifacts_sha256=digest(artifacts),role_pins_sha256=digest(roles),
+                approved_review_sha256=digest(review),scope_sha256=digest(scope))
+            operator=dict(schema='C11_A1_OPERATOR_FRESH_CUTOVER_REVIEW_V1',operation=PURPOSE,
+                state='approved_fresh_scope',review_sha256=digest(review),scope_sha256=digest(scope),
+                incumbent_backup_sha256=backup,fresh_volume_identity=scope['new_volume_identity'],
+                candidate_base_image=base,final_runtime_image=runtime)
+            oci=dict(state='C11_A1_ATTESTED_FINAL_IMAGE_VERIFIED',candidate_base_image=base,
+                     ci_evidence=ci,runtime_image=runtime,runtime_scope_sha256=digest(scope),rollback_image=rollback)
+
+            def accounts():
+                return dict(state='C11_A1_FRESH_TARGET_AND_OLD_ARCHIVE_RECONCILED',
+                    incumbent_backup_sha256=digest(dict(archive_sha=sha256(old.read_bytes()).hexdigest())),
+                    new_volume_identity=scope['new_volume_identity'],
+                    zero_rows_proof_sha256=digest(dict(target_sha=sha256(new.read_bytes()).hexdigest(),rows=0)),
+                    old_writer_count=0,fresh_writer_count=1,orders_pending=0,unconfirmed=0)
+
+            req_r,req_w=os.pipe()
+            rsp_r,rsp_w=os.pipe()
+            diag_r,diag_w=os.pipe()
+            try:
+                args=dict(read_operator_review=lambda:dict(operator),read_final_oci=lambda:dict(oci),
+                    read_account_proof=accounts,review=review,scope=scope,staged_attach=attach,
+                    receipt=ticket,signature=signed,read_enrolled_roles=lambda:dict(roles),
+                    read_installed_registration=lambda:dict(installed),read_artifact_hashes=lambda:dict(artifacts),
+                    read_policy=lambda:dict(owner),read_attach=lambda:dict(attach),request_fd=req_r,reply_fd=rsp_w,
+                    diagnostic_fd=diag_r,native_verify=lambda data,sig,key,expected,now:
+                        inspect_signed_fresh_ticket(data,sig,key,expected,now) is not None,
+                    native_policy_sign=lambda body,key:policy.sign(body) if key==pk else b'',
+                    open_registry=lambda:sqlite3.connect(registry.as_uri()+'?mode=rw',uri=True,isolation_level=None),
+                    clock_ms=lambda:1200,timeout_s=3)
+                for bad in (dict(read_operator_review=lambda:operator|{'incumbent_backup_sha256':'f'*64}),
+                            dict(read_final_oci=lambda:oci|{'runtime_image':base}),
+                            dict(read_account_proof=lambda:accounts()|{'old_writer_count':1}),
+                            dict(read_account_proof=lambda:accounts()|{'zero_rows_proof_sha256':'f'*64})):
+                    with self.assertRaisesRegex(PermissionError,'C11_PROTECTED_FRESH_BOOTSTRAP_REFUSED'):
+                        serve_a1_guarded_fresh_attach(**(args|bad))
+                with sqlite3.connect(registry) as conn:
+                    self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
+                wire=PolicyWire(rsp_r,req_w)
+                h=sha256(ticket).hexdigest()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    running=pool.submit(serve_a1_guarded_fresh_attach,**args)
+                    w,ws=wire('2'*64,h)
+                    verified=inspect_signed_fresh_ticket(ticket,signed,rk,expected,1200)
+                    self.assertTrue(verify_fresh_policy_witness(ticket,verified,'2'*64,w,ws,pk,1200))
+                    c,cs=wire.consume_fresh('2'*64,h,owner['owner_nonce'],scope['new_volume_identity'],digest(scope))
+                    self.assertTrue(verify_fresh_consumption(ticket,expected,c,cs,pk,started_ms=1100,now_ms=1200))
+                    self.assertFalse(verify_fresh_consumption(ticket,expected,c,cs,rk,started_ms=1100,now_ms=1200))
+                    os.write(diag_w,canonical(dict(schema='c11-reviewed-startup-info-v1',state='NATIVE_RUN_ENTERED'))+b'\n')
+                    self.assertEqual(running.result(4),'NATIVE_RUN_ENTERED')
+                os.write(req_w,canonical(dict(schema='C11_POLICY_PROBE_V1',challenge='3'*64,receipt_sha256=h))+b'\n')
+                with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'):
+                    serve_a1_guarded_fresh_attach(**args)
+                self.assertEqual((old.read_bytes(),new.read_bytes()),(old_bytes,new_bytes))
+            finally:
+                for fd in (req_r,req_w,rsp_r,rsp_w,diag_r,diag_w):
+                    os.close(fd)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Use the already verified immutable package; bind tests only, never source.
+# Use the verified Worker package; bind tests and independent host adapter, never Worker source.
 set -eu
 [ "$#" -eq 2 ] || exit 64
 image=$1
@@ -8,6 +8,9 @@ d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 set --
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
+done
+for host in fresh_policy_boot.py independent_release_review.py launcher_policy_relay.py host_release_readiness.py; do
+    set -- "$@" --mount "type=bind,src=$d/../release_regressions/$host,dst=/ci/$host,readonly"
 done
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt=no-new-privileges --user 1000:2000 \
@@ -21,7 +24,7 @@ for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt
     assert module is not None and module.origin.startswith("/opt/"), "C11_PACKAGED_FRESH_MODULE_MISSING: "+name
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=45
+expected=46
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -32,7 +35,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 45 cases, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 46 cases, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
