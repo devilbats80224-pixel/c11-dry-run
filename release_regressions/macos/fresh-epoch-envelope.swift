@@ -1,4 +1,4 @@
-// Validation-only native probe. No installed mode, signing, registry or keychain.
+// Offline native verification and ephemeral signing proof; no installed mode or keychain.
 import CoreFoundation
 import CryptoKit
 import Foundation
@@ -83,7 +83,113 @@ func validate(_ raw: Data, now: UInt64) throws {
     else { throw Invalid.envelope }
 }
 
+func validatedTicket(_ packet: Data, now: UInt64) throws -> (Record,Data,Data) {
+    try validate(packet, now: now)
+    let envelope = try record(packet)
+    guard let wire=envelope["ticket_hex"] as? String, let pin=envelope["release_pin"] as? String
+    else { throw Invalid.envelope }
+    let ticket=try bytes(wire,limit:4096)
+    return (try record(ticket),ticket,try bytes(pin,limit:65))
+}
+
+func exactFreshReleaseSignature(_ packet: Data, now: UInt64,
+                                key: P256.Signing.PrivateKey) throws -> Data {
+    let (_,ticket,pin)=try validatedTicket(packet,now:now)
+    guard key.publicKey.x963Representation==pin else { throw Invalid.envelope }
+    return try key.signature(for:ticket).derRepresentation
+}
+
+func exactFreshWitnessSignature(_ raw: Data, packet: Data, releaseSignature: Data,
+                                policyPin: Data, challenge: String, now: UInt64,
+                                key: P256.Signing.PrivateKey) throws -> Data {
+    let (ticket,ticketBytes,releasePin)=try validatedTicket(packet,now:now)
+    let release=try P256.Signing.PublicKey(x963Representation:releasePin)
+    let releaseProof=try P256.Signing.ECDSASignature(derRepresentation:releaseSignature)
+    guard policyPin != releasePin, key.publicKey.x963Representation==policyPin,
+          release.isValidSignature(releaseProof,for:ticketBytes), isHex(challenge,64)
+    else { throw Invalid.envelope }
+    let d=try record(raw)
+    let common:Set<String>=["schema","operation","owner_nonce","ticket_sha256","challenge"]
+    guard d["operation"] as? String=="paper_only_fresh_epoch",
+          d["owner_nonce"] as? String==ticket["owner_nonce"] as? String,
+          d["ticket_sha256"] as? String==hex(SHA256.hash(data:ticketBytes)),
+          d["challenge"] as? String==challenge,
+          let issued=number(ticket["issued_ms"]), let expiry=number(ticket["expires_ms"])
+    else { throw Invalid.envelope }
+    switch d["schema"] as? String {
+    case "C11_PAPER_FRESH_EPOCH_CURRENT_POLICY_V1":
+        guard Set(d.keys)==common.union(["state","observed_ms","expires_ms"]),
+              d["state"] as? String=="active", let at=number(d["observed_ms"]),
+              let exp=number(d["expires_ms"]), issued<=at, at<=now, now<exp,
+              exp<=expiry, exp-at<=5_000 else { throw Invalid.envelope }
+    case "C11_PAPER_FRESH_EPOCH_CONSUMED_V1":
+        let envelope=try record(packet)
+        guard Set(d.keys)==common.union(["new_volume_identity","scope_digest","at_ms"]),
+              let expected=envelope["expected"] as? Record, let scope=expected["scope"] as? Record,
+              d["new_volume_identity"] as? String==scope["new_volume_identity"] as? String,
+              d["scope_digest"] as? String==ticket["scope_digest"] as? String,
+              let at=number(d["at_ms"]), issued<=at, at<=now, now-at<=5_000 else { throw Invalid.envelope }
+    default: throw Invalid.envelope
+    }
+    return try key.signature(for:raw).derRepresentation
+}
+
+func isolatedSigningProof() throws {
+    let release=P256.Signing.PrivateKey(), policy=P256.Signing.PrivateKey()
+    let pin=release.publicKey.x963Representation, trust=policy.publicKey.x963Representation
+    let id=String(repeating:"a",count:64), challenge=String(repeating:"b",count:64)
+    let scope:Record=["mode":"FRESH_PAPER_EPOCH_V1","dry_run":true,"wallet_usdt":1000,
+        "generation_floor":6,"old_snapshot_receipt_sha":id,"new_volume_identity":id,
+        "native_row_zero_proof_sha":id,"publication_binding":id,"ledger_identity":[1,2],
+        "lock_identity":[1,3],"archive_identity":[1,4]]
+    var bindings:Record=["candidate_runtime":id,"catalog_digest":id,"ci_evidence":id,"owner_nonce":id,
+        "policy_digest":id,"policy_revision":5,"rollback_image":"sha256:"+id]
+    var ticket=bindings
+    ticket["schema"]="C11_PAPER_FRESH_EPOCH_RELEASE_V1"
+    ticket["operation"]="paper_only_fresh_epoch"
+    ticket["issuer"]=hex(SHA256.hash(data:pin))
+    ticket["scope_digest"]=hex(SHA256.hash(data:try encoded(scope)))
+    ticket["issued_ms"]=900; ticket["expires_ms"]=2000
+    bindings["scope"]=scope
+    func packet(_ ticket: Record) throws -> Data {
+        try encoded(["schema":"C11_FRESH_EPOCH_ENVELOPE_PREFLIGHT_V1",
+             "release_pin":hex(pin),"expected":bindings,"ticket_hex":hex(try encoded(ticket))])
+    }
+    let raw=try packet(ticket)
+    let sig=try exactFreshReleaseSignature(raw,now:1000,key:release)
+    let base:Record=["operation":"paper_only_fresh_epoch","owner_nonce":id,
+        "ticket_sha256":hex(SHA256.hash(data:try encoded(ticket))),"challenge":challenge]
+    var witness=base
+    witness["schema"]="C11_PAPER_FRESH_EPOCH_CURRENT_POLICY_V1"
+    witness["state"]="active"; witness["observed_ms"]=1000; witness["expires_ms"]=1500
+    var consume=base
+    consume["schema"]="C11_PAPER_FRESH_EPOCH_CONSUMED_V1"
+    consume["new_volume_identity"]=id; consume["scope_digest"]=ticket["scope_digest"]
+    consume["at_ms"]=1000
+    for row in [witness,consume] {
+        let body=try encoded(row)
+        let signature=try exactFreshWitnessSignature(body,packet:raw,releaseSignature:sig,
+                            policyPin:trust,challenge:challenge,now:1000,key:policy)
+        guard policy.publicKey.isValidSignature(
+                try P256.Signing.ECDSASignature(derRepresentation:signature),for:body),
+              (try? exactFreshWitnessSignature(body,packet:raw,releaseSignature:sig,
+                            policyPin:pin,challenge:challenge,now:1000,key:release)) == nil,
+              (try? exactFreshWitnessSignature(body,packet:raw,releaseSignature:sig,
+                            policyPin:trust,challenge:id,now:1000,key:policy)) == nil
+        else { throw Invalid.envelope }
+    }
+    ticket["operation"]="paper_only_cutover"
+    guard (try? exactFreshReleaseSignature(packet(ticket),now:1000,key:release)) == nil
+    else { throw Invalid.envelope }
+}
+
+
 do {
+    if CommandLine.arguments == [CommandLine.arguments[0], "--self-test-isolated-signers"] {
+        try isolatedSigningProof()
+        print("C11_FRESH_EPHEMERAL_RELEASE_POLICY_CONSUME_ROLE_SEPARATION_PASS")
+        exit(0)
+    }
     guard CommandLine.arguments == [CommandLine.arguments[0], "--validate-test-envelope"],
           let input = try FileHandle.standardInput.read(upToCount:8193),
           (try FileHandle.standardInput.read(upToCount:1) ?? Data()).isEmpty
