@@ -75,11 +75,11 @@ def unpublish(ctx,receipt):
     receipt.revoke();_AUTH.reset(ctx)
 
 def _native_proof_kind(one_shot):
-    from one_shot import DockerPaperOneShot,OneShot,StandingOneShot
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot,OneShot,StandingOneShot
     proof_type=type(one_shot)
-    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot):
+    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot):
         raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
-    return proof_type in (StandingOneShot,DockerPaperOneShot)
+    return proof_type in (StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot)
 
 def trusted_site(state,one_shot):
     _native_proof_kind(one_shot)
@@ -106,8 +106,8 @@ def consume_then_publish(one_shot,state,cleanup,history_startup):
     mark=one_shot.consume(state)
     after=trusted_site(state,one_shot)
     if before!=after:raise Hold('HISTORY_CANONICAL_IDENTITY_CHANGED')
-    from one_shot import DockerPaperOneShot
-    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) is DockerPaperOneShot)
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot
+    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) in (DockerPaperOneShot,FreshDockerPaperOneShot))
     t=_publish(receipt,after,state,os.environ)
     cleanup.callback(unpublish,t,receipt)
     # Object binds to verified state; no admission hash/permit passes to child.
@@ -145,7 +145,7 @@ def _require_fresh_docker_child_envelope(envelope):
     from time import monotonic_ns,time_ns
 
     denied='C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE'
-    expected,ticket,release_signature,release_key,policy_key,backup=_load_detached_fresh(envelope)
+    expected,ticket,release_signature,release_key,policy_key,backup,_quarantine=_load_detached_fresh(envelope)
     scope=expected['scope']
     nonce=expected['owner_nonce']
     if (not valid_scope(scope) or type(nonce) is not str or not _HEX.fullmatch(nonce)

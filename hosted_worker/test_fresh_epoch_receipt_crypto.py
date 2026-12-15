@@ -215,7 +215,7 @@ class CryptoReceipt(unittest.TestCase):
             marker.write_bytes(canonical(dict(schema='C11_FRESH_DURABLE_CONSUMPTION_V1',
                 status=status.hex(),signature=self.p.sign(status).hex())))
             marker.chmod(0o600)
-            return self.expected,ticket,self.r.sign(ticket),self.rk,self.pk,{'fixture':True}
+            return self.expected,ticket,self.r.sign(ticket),self.rk,self.pk,{'fixture':True},()
         backup=canonical({'fixture':True})
         self.scope['old_snapshot_receipt_sha']=sha256(backup).hexdigest()
         self.ticket['scope_digest']=sha256(canonical(self.scope)).hexdigest()

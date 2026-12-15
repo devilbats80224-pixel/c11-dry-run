@@ -83,10 +83,15 @@ def verify_state_file(path):
 
 class PaperState:
     """Held across validation and a future approved runtime lifetime."""
+    def __init__(self,*,require_existing=False):
+        self.require_existing=require_existing is True
+
     def __enter__(self):
         private_mount()
         os.umask(0o077)
-        self.fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        flags=os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC
+        if not self.require_existing:flags|=os.O_CREAT
+        self.fd=os.open(LOCK,flags,0o600)
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.check_locked()

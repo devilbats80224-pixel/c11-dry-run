@@ -12,7 +12,7 @@ from pathlib import Path
 import sqlite3
 
 from bridge_protocol import Refused, need
-from startup_status import ARCHIVE, LEDGER, file_info, quiet_readonly_uri
+from startup_status import ARCHIVE, LEDGER, PRESERVED, file_info, quiet_readonly_uri
 
 MODE = 'FRESH_PAPER_EPOCH_V1'
 LOCK = 'c11-paper.writer.lock'
@@ -24,7 +24,8 @@ OBSERVER_BINDING = 'C11_FRESH_EPOCH_OBSERVER_BINDING'
 PRIOR_STATE = 'C11_FRESH_EPOCH_PRIOR_STATE'
 # A new account must have no older submission, sizing, risk or native-market
 # state copiable from the old writable account. Public inputs are separate.
-_PRIOR_ACCOUNT_DATABASES = ('intents.sqlite', 'paper-evidence.sqlite', 'hard-stop.sqlite')
+_PRIOR_ACCOUNT_DATABASES = ('intents.sqlite', 'paper-evidence.sqlite', 'hard-stop.sqlite',
+                            'docker-observer.sqlite', 'startup.c11.sqlite', *PRESERVED)
 CAUSAL = 'causal-candles.sqlite'
 _CAUSAL_SCHEMA = frozenset(('segment', 'retained_bootstrap_contract', 'rpd_checkpoint',
     'rpd_quarter_anchor', 'rpd_closed_sample_v2', 'feature_status', 'candle'))

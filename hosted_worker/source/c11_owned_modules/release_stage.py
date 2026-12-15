@@ -215,6 +215,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
     import stage_pin
     revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
+    from one_shot import FreshDockerPaperOneShot
+    State=(lambda:PaperState(require_existing=True)) if type(proof) is FreshDockerPaperOneShot else PaperState
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)
@@ -247,7 +249,7 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
            if held_resume is not None:
                policy.reviewed_held_resume=held_resume
            return policy
-       run_locked(runtime_scope,mount_identity,PaperState,verify_state_file,open_intake,startup_config,
+       run_locked(runtime_scope,mount_identity,State,verify_state_file,open_intake,startup_config,
                   build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
@@ -462,7 +464,7 @@ def _load_detached_fresh(envelope):
     if type(pin) is not str or not re.fullmatch('[a-f0-9]{64}',pin):
         raise Hold('C11_FRESH_DETACHED_TRUST_NOT_ENROLLED')
     trust,raw=_read_standing_record('/opt/c11_owned_modules','fresh_public_trust.json',1024,must_be_root=True)
-    if (sha256(raw).hexdigest()!=pin or set(trust)!={'schema','release_public_key','policy_public_key'}
+    if (sha256(raw).hexdigest()!=pin or set(trust)!={'schema','release_public_key','policy_public_key','history_quarantine'}
             or trust['schema']!='C11_FRESH_DETACHED_TRUST_V1'):
         raise Hold(reason)
 
@@ -488,50 +490,42 @@ def _load_detached_fresh(envelope):
     if (binding_for(tuple(mount))!=fresh['publication_binding']
             or fresh['wallet_usdt']!=REVIEWED_SCOPE['wallet_usdt']):
         raise Hold(reason)
-    return expected,ticket,signature,release_key,policy_key,backup
+    q=trust['history_quarantine']
+    if (type(q) is not list or any(type(item) is not str or not item for item in q)
+            or len(set(q))!=len(q)):
+        raise Hold(reason)
+    return expected,ticket,signature,release_key,policy_key,backup,tuple(q)
 
 
 def _review_detached_fresh(envelope):
-    """Authenticate and preflight a detached fresh scope, but never start it.
-
-    A real fresh launch also needs the independently enrolled live policy,
-    atomic consumption and a fresh-aware native child receipt. Do not fall
-    back to the existing same-account authorization if any is unavailable.
-    """
-    import fcntl,time
-    from binding import canonical, Hold
-    from bridge_protocol import Refused
+    """Activate only the independently provisioned, signed fresh epoch."""
+    import time
+    from contextlib import redirect_stdout
+    from binding import canonical,Hold
     from fresh_epoch_receipt import inspect_signed_fresh_ticket
-    from fresh_epoch_readonly import CAUSAL,verify_fresh_epoch
-    from startup_status import file_info
-    from paper_runtime import private_mount,ROOT,LOCK
-    expected,ticket,signature,release_key,policy_key,backup=_load_detached_fresh(envelope)
-    fresh=expected['scope']
+    from standing_launch_wire import PolicyWire
+    from one_shot import FreshDockerPaperOneShot
+    from c11_v4_pin import REVIEWED_SCOPE
+
+    expected,ticket,signature,release_key,policy_key,backup,quarantine=_load_detached_fresh(envelope)
     clock=lambda:time.time_ns()//1_000_000
-    current=lambda:inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock())
-    reason='C11_FRESH_DETACHED_EVIDENCE_REFUSED'
-    # Acquire the very same lock as PaperState, without its create option.
-    # A read-only review cannot create or repair any missing target file.
-    try:
-        private_mount()
-        file_info(LOCK,reason)
-        file_info(ROOT/CAUSAL,reason)
-        fd=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
-        try:
-            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            if current() is None:
-                raise Hold(reason)
-            verify_fresh_epoch(ROOT,fd,fresh,canonical(backup))
-            verified=current()
-            if verified is None:
-                raise Hold(reason)
-            _probe_detached_fresh_policy(ticket,verified,policy_key,clock)
-            verify_fresh_epoch(ROOT,fd,fresh,canonical(backup))
-        finally:
-            os.close(fd)
-    except (Refused, OSError):
-        raise Hold(reason) from None
-    raise Hold('C11_FRESH_DETACHED_LIVE_ADMISSION_UNAVAILABLE')
+    if inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock()) is None:
+        raise Hold('C11_FRESH_DETACHED_EVIDENCE_REFUSED')
+    fresh=expected['scope']
+    if sha256(canonical(backup)).hexdigest()!=fresh['old_snapshot_receipt_sha']:
+        raise Hold('C11_FRESH_DETACHED_EVIDENCE_REFUSED')
+    mount=tuple(envelope['publication_mount'])
+    _check_paper_destination_feed(mount,fresh['generation_floor'])
+    runtime_scope=dict(REVIEWED_SCOPE,publication_binding=fresh['publication_binding'],
+                       generation_floor=fresh['generation_floor'],wallet_usdt=float(fresh['wallet_usdt']))
+    # stdout is the existing protected attach protocol, not a log channel.
+    with redirect_stdout(sys.stderr):
+        image=check(verify_cold_content=False)
+    wire=PolicyWire(*_fresh_policy_wire_fds())
+    def prepare(seed):
+        return FreshDockerPaperOneShot(seed,expected,ticket,signature,release_key,policy_key,
+                                      canonical(backup),clock,wire)
+    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount))
 
 
 def _run_docker_paper_envelope(envelope, *, detached=False):

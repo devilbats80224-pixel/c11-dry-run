@@ -86,7 +86,8 @@ class Validation(unittest.TestCase):
 
     def test_no_old_intents_or_runtime_risk_state_even_if_trades_empty(self):
         for name in ('intents.sqlite', 'paper-evidence.sqlite-wal', 'hard-stop.sqlite',
-                     'causal-candles.sqlite-journal'):
+                     'causal-candles.sqlite-journal', 'docker-observer.sqlite',
+                     'observer-native-v4a.sqlite', 'startup.c11.sqlite'):
             wrong = self.root / name
             wrong.touch(mode=0o600)
             try:

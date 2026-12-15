@@ -68,3 +68,25 @@ class FreshDetachedRoute(TestCase):
                 os.close(recv)
                 os.close(send)
                 peer.join(3)
+
+    def test_signed_detached_route_forwards_original_feed_to_native_entry(self):
+        from c11_v4_pin import REVIEWED_SCOPE
+        fresh={'schema':'C11_DOCKER_FRESH_REVIEW_V1','publication_mount':[1,2,3,4]}
+        backup={'fixture':True}
+        from binding import canonical
+        from hashlib import sha256
+        expected={'scope':{'wallet_usdt':1000,'generation_floor':281,'publication_binding':'9'*64,
+                           'old_snapshot_receipt_sha':sha256(canonical(backup)).hexdigest()}}
+        sealed=(expected,b'ticket',b'signature',b'release key',b'policy key',backup,('PREDECESSOR',))
+        with mock.patch.object(release_stage,'_load_detached_fresh',return_value=sealed), \
+             mock.patch('fresh_epoch_receipt.inspect_signed_fresh_ticket',return_value={'fixture':True}), \
+             mock.patch.object(release_stage,'_check_paper_destination_feed') as feed, \
+             mock.patch.object(release_stage,'check',return_value={'verified':'image'}), \
+             mock.patch('standing_launch_wire.PolicyWire'), \
+             mock.patch.object(release_stage,'_activate_verified',return_value=0) as activated:
+            self.assertEqual(release_stage._run_docker_paper_envelope(fresh,detached=True),0)
+        feed.assert_called_once_with((1,2,3,4),281)
+        args,kw=activated.call_args
+        self.assertEqual(args[2],('PREDECESSOR',))
+        self.assertEqual(kw,{'destination':(dict(REVIEWED_SCOPE,publication_binding='9'*64,
+                                                generation_floor=281,wallet_usdt=1000.0),(1,2,3,4))})

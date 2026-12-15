@@ -42,6 +42,8 @@ def prove_readonly_startup_lineage(verify, still_owner, pause=time.sleep):
 
 def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy_factory,Worker,*,seed_scope=None,one_shot=None,diagnostic=None,history_startup=None):
     from startup_status import Status,code,first_migration,ARCHIVE,PRESERVED,STATUS,file_info
+    from one_shot import FreshDockerPaperOneShot
+    fresh=type(one_shot) is FreshDockerPaperOneShot
     def phase(label):
         if diagnostic is not None:diagnostic(label)
     if history_startup is not None:
@@ -63,7 +65,7 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
                     verify_state_file(ROOT/(name+suffix))
             if one_shot is not None:
                 need(seed_scope is not None,'C11_AUTHORIZATION_NEEDS_SAME_WRITER_SCOPE')
-                for name in (ARCHIVE,'docker-observer.sqlite',*PRESERVED):
+                for name in (() if fresh else (ARCHIVE,'docker-observer.sqlite',*PRESERVED)):
                     path=ROOT/name
                     # Same archived-observer path must already exist. No
                     # first-time observer startup or reinitialization here.
@@ -75,7 +77,8 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
                 if os.path.lexists(ROOT/STATUS):
                     file_info(ROOT/STATUS,'C11_STARTUP_STATUS_FILE_ID')
                 confirmation = prove_readonly_startup_lineage(
-                    lambda: first_migration(ROOT,before_consume=True), state.check_locked)
+                    lambda: one_shot.check_lineage(state) if fresh else first_migration(ROOT,before_consume=True),
+                    state.check_locked)
                 if confirmation == 'reverified':phase('READONLY_LINEAGE_REVERIFIED')
                 state.check_locked()
                 phase('ONE_SHOT_CONSUME')
@@ -88,7 +91,10 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
             phase('SCOPED_RELEASE_START')
             status.write('SCOPED_RELEASE_START')
             phase('POST_CONSUME_LINEAGE_CHECK')
-            first_migration(ROOT)
+            if fresh:
+                one_shot.check_lineage(state)
+            else:
+                first_migration(ROOT)
             phase('OPEN_AUTHENTIC_SOURCE')
             status.write('ARCHIVE_LINEAGE_ALLOWED')
             if history_startup is not None:history_startup.precheck()
