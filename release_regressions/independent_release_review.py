@@ -209,3 +209,45 @@ def prepare_fresh_authorization_expectation(*, review, scope, policy, now_ms):
                   rollback_image=b['rollback_image'],owner_nonce=policy['owner_nonce'],
                   policy_revision=policy['policy_revision'],policy_digest=digest(policy))
     return {'state':'FRESH_PAPER_EXPECTATION_NOT_AUTHORIZED','expected':expected}
+
+
+def issue_fresh_protected_ticket(*, review, scope, read_protected_policy, read_enrolled_trust,
+                                 clock_ms, sign_release, verify_signature):
+    """Produce a fresh release only from trusted host capabilities.
+
+    The protected caller independently obtains review and enrolled trust,
+    and pins the signer. None are accepted from worker IPC. No signing key,
+    policy or registry is opened here; deployment must provision that trust.
+    """
+    reason='C11_FRESH_PROTECTED_SIGNING_REFUSED'
+    encode=lambda d:json.dumps(d,sort_keys=True,separators=(',',':')).encode('ascii')
+    policy=read_protected_policy()
+    trust=read_enrolled_trust()
+    now=clock_ms()
+    expected=prepare_fresh_authorization_expectation(review=review,scope=scope,
+                                                       policy=policy,now_ms=now)['expected']
+    require(type(trust) is dict and set(trust)=={'schema','release_public_key','policy_public_key','history_quarantine'}
+            and trust['schema']=='C11_FRESH_DETACHED_TRUST_V1'
+            and all(type(trust[k]) is str and re.fullmatch('(?:[0-9a-f]{64}|04[0-9a-f]{128})',trust[k])
+                    for k in ('release_public_key','policy_public_key'))
+            and trust['release_public_key']!=trust['policy_public_key']
+            and type(trust['history_quarantine']) is list
+            and all(type(v) is str and bool(v) for v in trust['history_quarantine'])
+            and len(set(trust['history_quarantine']))==len(trust['history_quarantine']),reason)
+    expiry=min(policy['expires_ms'],now+120_000)
+    release=bytes.fromhex(trust['release_public_key'])
+    fields={k:v for k,v in expected.items() if k!='scope'} | dict(schema='C11_PAPER_FRESH_EPOCH_RELEASE_V1',
+                operation='paper_only_fresh_epoch',issuer=sha256(release).hexdigest(),
+                scope_digest=digest(expected['scope']),issued_ms=now,expires_ms=expiry)
+    ticket=encode(fields)
+    packet=encode(dict(schema='C11_FRESH_EPOCH_ENVELOPE_PREFLIGHT_V1',release_pin=trust['release_public_key'],
+                       expected=expected,ticket_hex=ticket.hex()))
+    policy_pin,trust_digest=digest(policy),digest(trust)
+    signature=sign_release(packet)
+    checked=clock_ms()
+    require(type(signature) is bytes and 8<=len(signature)<=72
+            and type(checked) is int and now<=checked<expiry
+            and digest(read_protected_policy())==policy_pin and digest(read_enrolled_trust())==trust_digest
+            and verify_signature(ticket,signature,release) is True,reason)
+    return dict(state='FRESH_PAPER_SIGNED_NOT_STARTED',expected=expected,ticket=ticket.hex(),
+                signature=signature.hex(),enrolled_trust_sha=trust_digest)

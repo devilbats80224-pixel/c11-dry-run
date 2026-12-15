@@ -127,3 +127,45 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def fresh_overlay_files(observed_base_config, approved_base_config, stage_bytes, trust_bytes, *,
+                        enrolled_digest, verified_local_alias, expected):
+    """Return only an independently pinned fresh public-trust OCI overlay."""
+    error='C11_FRESH_STAGE_IMAGE_UNVERIFIED'
+    try:
+        pins=_load_stage_pins(stage_bytes.decode('ascii'))
+        trust=json.loads(trust_bytes)
+        names=trust['history_quarantine']
+        valid=(type(observed_base_config) is str and IMAGE.fullmatch(observed_base_config)
+               and observed_base_config==approved_base_config
+               and re.fullmatch(r'c11-reviewed-overlay:'+observed_base_config[7:19]+r'-[a-f0-9]{16}',verified_local_alias)
+               and type(stage_bytes) is bytes and 0<len(stage_bytes)<=8192
+               and type(trust_bytes) is bytes and 0<len(trust_bytes)<=1024
+               and sha256(trust_bytes).hexdigest()==enrolled_digest
+               and json.dumps(trust,sort_keys=True,separators=(',',':')).encode('ascii')==trust_bytes
+               and set(trust)=={'schema','release_public_key','policy_public_key','history_quarantine'}
+               and trust['schema']=='C11_FRESH_DETACHED_TRUST_V1'
+               and all(type(trust[k]) is str and re.fullmatch(r'(?:[a-f0-9]{64}|04[a-f0-9]{128})',trust[k])
+                       for k in ('release_public_key','policy_public_key'))
+               and trust['release_public_key']!=trust['policy_public_key']
+               and type(names) is list and all(type(v) is str and bool(v) for v in names)
+               and len(set(names))==len(names)
+               and 'AUTH_SHA' in pins and pins['AUTH_SHA'] is None
+               and not ({'DOCKER_PAPER_HANDOFF_SHA','STANDING_ENTRY_REQUIRED','STANDING_TRUST_SHA',
+                         'FRESH_TRUST_SHA'}&set(pins))
+               and all(type(pins.get(k)) is str and DIGEST.fullmatch(pins[k])
+                       for k in ('RUNTIME_SHA','CATALOG_SHA'))
+               and (pins['RUNTIME_SHA'],pins['CATALOG_SHA'])==
+                   (expected['candidate_runtime'],expected['catalog_digest']))
+    except (ValueError,TypeError,AttributeError,KeyError,SyntaxError,UnicodeError) as exc:
+        raise ValueError(error) from exc
+    if not valid:
+        raise ValueError(error)
+    pins['FRESH_TRUST_SHA']=enrolled_digest
+    stage=''.join(f'{k}={v!r}\n' for k,v in pins.items())
+    dockerfile=(f'FROM {verified_local_alias}\n'
+                'COPY --chown=0:0 --chmod=0444 stage_pin.py /opt/c11_owned_modules/stage_pin.py\n'
+                'COPY --chown=0:0 --chmod=0444 fresh_public_trust.json /opt/c11_owned_modules/fresh_public_trust.json\n')
+    return {'Dockerfile':dockerfile.encode('ascii'),'stage_pin.py':stage.encode('ascii'),
+            'fresh_public_trust.json':trust_bytes}

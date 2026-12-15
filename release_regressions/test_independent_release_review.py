@@ -165,5 +165,36 @@ class FreshAccountReview(unittest.TestCase):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 check(**bad)
 
+    def test_fresh_protected_producer_will_not_sign_other_purpose_or_stale_policy(self):
+        from independent_release_review import digest, issue_fresh_protected_ticket
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                   old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                   ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                   native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        review=self.make()
+        policy=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+            state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+            owner_nonce='4'*64,starts_ms=1000,expires_ms=5000)
+        calls=[]
+        keys=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key='1'*64,
+                  policy_public_key='2'*64,history_quarantine=['RETAINED'])
+        def sign(packet):
+            calls.append(json.loads(packet))
+            return b'fixture-signature'
+        kwargs=dict(review=review,scope=scope,read_protected_policy=lambda:dict(policy),
+                    read_enrolled_trust=lambda:dict(keys),clock_ms=lambda:1400,sign_release=sign,
+                    verify_signature=lambda t,s,k: s==b'fixture-signature' and k==bytes.fromhex('1'*64))
+        output=issue_fresh_protected_ticket(**kwargs)
+        self.assertEqual(output['state'],'FRESH_PAPER_SIGNED_NOT_STARTED')
+        ticket=json.loads(bytes.fromhex(output['ticket']))
+        self.assertEqual(ticket['operation'],'paper_only_fresh_epoch')
+        self.assertEqual(ticket['issuer'],sha256(bytes.fromhex('1'*64)).hexdigest())
+        self.assertEqual(calls[0]['schema'],'C11_FRESH_EPOCH_ENVELOPE_PREFLIGHT_V1')
+        for bad in ('paper_only_cutover','paper_only_fresh_epoch'):
+            policy.update(operation=bad,state='revoked' if bad=='paper_only_fresh_epoch' else 'active')
+            with self.assertRaises(ValueError):
+                issue_fresh_protected_ticket(**kwargs)
+        self.assertEqual(len(calls),1)
+
 if __name__=='__main__':
     unittest.main()

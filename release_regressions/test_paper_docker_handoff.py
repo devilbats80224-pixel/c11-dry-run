@@ -59,6 +59,87 @@ class DockerPaperHandoffTests(unittest.TestCase):
             verified_handoff(ci, before, before, known('d'),dict(offline,image=known('f')),
                              read_scope=verify_scope, authorizes=lambda _: False)
 
+    def test_new_account_staging_does_not_bind_incumbent_or_publisher_as_writer(self):
+        from paper_docker_handoff import plan_created_fresh_paper_container
+        from pin_postmerge_parent import fresh_overlay_files
+        from independent_release_review import digest
+        import json
+        old,new='sha256:'+'7'*64,'sha256:'+'8'*64
+        app=dict(Image=old,Path='python',Args=['-B','/opt/c11_owned_modules/release_stage.py'],
+                 Mounts=[dict(Destination='/c11-paper',Type='volume',Name='verified-paper',RW=True),
+                         dict(Destination='/oi20-docker-publication',Type='volume',Name='verified-oi',RW=False)],
+                 Config=dict(User='1000:2000',Tty=False,Env=[
+                    'PYTHONPATH=/freqtrade:/opt/c11_worker:/opt/c11_worker/ports:/opt/c11_worker/sizing:/opt/c11_worker/strategy:/opt/c11:/opt/c11/transport']),
+                 HostConfig=dict(Privileged=False,ReadonlyRootfs=True,NetworkMode='public-paper',
+                                 CapDrop=['ALL'],CapAdd=None,SecurityOpt=['no-new-privileges'],
+                                 RestartPolicy={'Name':'no'},PublishAllPorts=False,PortBindings={},
+                                 Memory=512*1024*1024,MemorySwap=1024*1024*1024,
+                                 NanoCpus=750000000,PidsLimit=48,CgroupnsMode='private',
+                                 Tmpfs={'/tmp':'rw,nosuid,nodev,noexec,size=32m,mode=1777'}),
+                 State=dict(Status='created',Running=False))
+        expected=dict(candidate_runtime='1'*64,catalog_digest='2'*64,scope=dict(mode='FRESH_PAPER_EPOCH_V1',
+                       dry_run=True,new_volume_identity='4'*64,native_row_zero_proof_sha='5'*64))
+        proof=dict(state='FRESH_NATIVE_EMPTY_READONLY',name='target-paper',volume_identity='4'*64,
+                   proof_sha='5'*64,trades=0,orders=0,pending=0,held=0)
+        kwargs=dict(verified_predecessor_image=old,final_image=new,fresh_volume='target-paper',
+                    host_input_volume='signed-input',expected=expected,read_fresh_volume=lambda _: proof.copy())
+        rendered=plan_created_fresh_paper_container(app,**kwargs)
+        self.assertEqual(rendered[:3],('docker','create','--interactive'))
+        self.assertNotIn('--mount=type=volume,src=verified-paper,dst=/c11-paper',rendered)
+        self.assertIn('--mount=type=volume,src=target-paper,dst=/c11-paper',rendered)
+        self.assertIn('--mount=type=volume,src=verified-oi,dst=/oi20-docker-publication,readonly',rendered)
+        self.assertIn('--mount=type=volume,src=signed-input,dst=/run/c11-paper-handoff,readonly',rendered)
+        for other in ('verified-paper','verified-oi','signed-input'):
+            with self.assertRaises(ReadinessError):
+                plan_created_fresh_paper_container(app,**(kwargs|{'fresh_volume':other}))
+        with self.assertRaises(ReadinessError):
+            plan_created_fresh_paper_container(app,**(kwargs|{'read_fresh_volume':lambda _:proof|{'held':1}}))
+        trust=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key='7'*64,
+                   policy_public_key='8'*64,history_quarantine=['PREDECESSOR'])
+        enc=lambda i:json.dumps(i,sort_keys=True,separators=(',',':')).encode()
+        stage=f"AUTH_SHA=None\nRUNTIME_SHA={'1'*64!r}\nCATALOG_SHA={'2'*64!r}\n".encode()
+        alias='c11-reviewed-overlay:'+'8'*12+'-'+'a'*16
+        files=fresh_overlay_files(new,new,stage,enc(trust),enrolled_digest=digest(trust),
+                                 verified_local_alias=alias,expected=expected)
+        self.assertIn(b'FRESH_TRUST_SHA',files['stage_pin.py'])
+        self.assertEqual(files['fresh_public_trust.json'],enc(trust))
+        for bad in (trust|{'schema':'C11_STANDING_ENTRY_TRUST_V1'},trust|{'policy_public_key':'7'*64}):
+            with self.assertRaises(ValueError):
+                fresh_overlay_files(new,new,stage,enc(bad),enrolled_digest=digest(bad),
+                                    verified_local_alias=alias,expected=expected)
+
+    def test_fresh_envelope_binds_independent_backup_ticket_and_public_mount(self):
+        from paper_docker_handoff import prepare_fresh_detached_input
+        from independent_release_review import digest
+        from hashlib import sha256
+        import json
+        enc=lambda i:json.dumps(i,sort_keys=True,separators=(',',':')).encode()
+        mount=(1,2,3,4)
+        query='ef5fea69e4bea1b579e2857dcf8dcc65f7516edecad0e0310a7b3a2ff377b815'
+        public=sha256(enc(['docker-oi20-v1',query,*mount])).hexdigest()
+        backup={'snapshot':'independent-fixture'}
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,old_snapshot_receipt_sha=digest(backup),
+                   publication_binding=public)
+        release=b'r'*32
+        trust=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key=release.hex())
+        ticket=dict(schema='C11_PAPER_FRESH_EPOCH_RELEASE_V1',operation='paper_only_fresh_epoch',
+                    issuer=sha256(release).hexdigest(),scope_digest=digest(scope),issued_ms=100,expires_ms=500)
+        sig=b'fixture-only'
+        signed=dict(state='FRESH_PAPER_SIGNED_NOT_STARTED',expected={'scope':scope},ticket=enc(ticket).hex(),
+                    signature=sig.hex(),enrolled_trust_sha=digest(trust))
+        params=dict(backup=backup,publication_mount=mount,trust=trust,now_ms=200,
+                    verify_ticket=lambda raw,s,key,expected,now:(raw,s,key,expected,now)==
+                        (enc(ticket),sig,release,signed['expected'],200))
+        out=json.loads(prepare_fresh_detached_input(signed,**params))
+        self.assertEqual(out['schema'],'C11_DOCKER_FRESH_REVIEW_V1')
+        self.assertEqual(out['publication_mount'],list(mount))
+        for bad in (dict(publication_mount=(1,2,3,5)),dict(backup={}),dict(now_ms=500)):
+            with self.assertRaises(ReadinessError):
+                prepare_fresh_detached_input(signed,**(params|bad))
+        with self.assertRaises(ReadinessError):
+            prepare_fresh_detached_input(signed|{'ticket':enc(ticket|{'operation':'paper_only_cutover'}).hex()},
+                                         **params)
+
     def test_stopped_container_matches_fixed_native_paper_boundary(self):
         from copy import deepcopy
         from paper_docker_handoff import verify_created_paper_container
