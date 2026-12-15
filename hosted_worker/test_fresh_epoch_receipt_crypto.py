@@ -85,6 +85,79 @@ class CryptoReceipt(unittest.TestCase):
         self.assertFalse(self.current(status={'owner_nonce':'8'*64}))
         self.assertEqual(self.calls,[])
 
+    def admission_fixture(self):
+        import test_fresh_epoch_readonly
+        files=test_fresh_epoch_readonly.Validation("test_no_mutation")
+        files.setUp()
+        self.addCleanup(files.doCleanups)
+        scope=self.scope | files.scope
+        for role in ('ledger_identity','archive_identity','lock_identity'):
+            scope[role]=list(scope[role])
+        self.scope=scope
+        self.expected['scope']=scope
+        self.ticket['scope_digest']=sha256(canonical(scope)).hexdigest()
+        return files
+
+    def admit(self, files, *, release_key=None, owner_status=None, clock_ms=lambda:500):
+        from fresh_epoch_admission import admit_signed_fresh_epoch
+        from test_fresh_epoch_nonce_contract import consume_fixture
+        from contextlib import closing
+        import sqlite3
+        raw=canonical(self.ticket)
+        proof=canonical(dict(schema=POLICY_SCHEMA,operation=PURPOSE,state=owner_status or 'active',
+            owner_nonce=self.ticket['owner_nonce'],ticket_sha256=sha256(raw).hexdigest(),
+            challenge=self.challenge,observed_ms=300,expires_ms=600))
+        dbfile=files.root/'isolated-test-authorizations.sqlite3'
+        if not dbfile.is_file():
+            with closing(sqlite3.connect(dbfile)) as db, db:
+                db.execute('CREATE TABLE enrollment (nonce TEXT PRIMARY KEY, old_volume TEXT NOT NULL, '
+                    'fresh_volume TEXT NOT NULL, scope_sha TEXT NOT NULL, ticket_sha TEXT NOT NULL, consumed INTEGER NOT NULL)')
+                db.execute('CREATE TABLE used_fresh_volumes (volume TEXT PRIMARY KEY, nonce TEXT NOT NULL UNIQUE)')
+                db.execute('INSERT INTO enrollment VALUES (?,?,?,?,?,0)', (self.ticket['owner_nonce'],'0'*64,
+                    self.scope['new_volume_identity'],self.ticket['scope_digest'],sha256(raw).hexdigest()))
+        def unspent(nonce, ticket_digest):
+            with closing(sqlite3.connect(dbfile)) as db:
+                return db.execute('SELECT consumed FROM enrollment WHERE nonce=? AND ticket_sha=?',
+                                  (nonce,ticket_digest)).fetchone()==(0,)
+        def spend(nonce,ticket,volume,scope):
+            self.calls.append((nonce,ticket,volume,scope))
+            return consume_fixture(dbfile,nonce,ticket_digest=ticket,fresh_digest=volume,fresh_scope_digest=scope)
+        return admit_signed_fresh_epoch(files.root,files.fd,files.old,ticket=raw,
+            signature=(release_key or self.r).sign(raw),release_key=self.rk,
+            installed_expected=self.expected,challenge=self.challenge,
+            status=proof,status_signature=self.p.sign(proof),policy_key=self.pk,clock_ms=clock_ms,
+            owner_nonce_is_unspent=unspent,consume_once=spend)
+
+    def test_native_admission_verifies_both_roles_and_spends_exact_fresh_scope_once(self):
+        files=self.admission_fixture()
+        self.assertTrue(self.admit(files))
+        self.assertFalse(self.admit(files))
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.calls[0][-2:],(self.scope['new_volume_identity'],self.ticket['scope_digest']))
+
+    def test_revoked_or_bad_signature_never_spends(self):
+        files=self.admission_fixture()
+        self.assertFalse(self.admit(files,owner_status='revoked'))
+        self.assertFalse(self.admit(files,release_key=self.p))
+        self.assertEqual(self.calls,[])
+        self.assertTrue(self.admit(files))
+
+    def test_valid_signed_ticket_cannot_spend_against_unsafe_target_files(self):
+        files=self.admission_fixture()
+        prior=files.root/'intents.sqlite'
+        prior.touch()
+        self.assertFalse(self.admit(files))
+        self.assertEqual(self.calls,[])
+        prior.unlink()
+        self.assertTrue(self.admit(files))
+
+    def test_ticket_expires_during_filesystem_probe_never_spends(self):
+        files=self.admission_fixture()
+        ticks=iter((500,600))
+        self.assertFalse(self.admit(files,clock_ms=lambda:next(ticks)))
+        self.assertEqual(self.calls,[])
+        self.assertTrue(self.admit(files))
+
 
 if __name__ == '__main__':
     unittest.main()
