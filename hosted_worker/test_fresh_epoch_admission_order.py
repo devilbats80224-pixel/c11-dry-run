@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import unittest
 
-from test_fresh_epoch_readonly import Validation
+import test_fresh_epoch_readonly
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "source/c11_worker"))
 from fresh_epoch_admission import admit_fresh_epoch
@@ -14,7 +14,7 @@ from fresh_epoch_admission import admit_fresh_epoch
 
 class Admission(unittest.TestCase):
     def setUp(self):
-        self.files = Validation("test_no_mutation")
+        self.files = test_fresh_epoch_readonly.Validation("test_no_mutation")
         self.addCleanup(self.files.doCleanups)
         self.files.setUp()
         self.old = self.files.root / "old-ledger.backup"

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parent / 'source/c11_owned_modules'
+ROOT = (Path('/opt/c11_owned_modules') if os.environ.get('C11_TEST_PACKAGED_FRESH_EPOCH') == '1'
+        else Path(__file__).resolve().parent / 'source/c11_owned_modules')
 sys.path[:0] = [str(ROOT), str(ROOT.parent / 'c11_worker')]
 from binding import canonical, load
 from standing_release_receipt import BINDINGS, HASH_BINDINGS, IMAGE_BINDINGS, verify_with_signature

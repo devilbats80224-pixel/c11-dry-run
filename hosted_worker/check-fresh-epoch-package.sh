@@ -1,0 +1,36 @@
+#!/bin/sh
+# Use the already verified immutable package; bind tests only, never source.
+set -eu
+[ "$#" -eq 2 ] || exit 64
+image=$1
+out=$2
+d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+set --
+for test in "$d"/test_fresh_epoch_*.py; do
+    set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
+done
+if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    --security-opt=no-new-privileges --user 1000:2000 \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
+    -e C11_TEST_OFFLINE_NATIVE_LEDGER=1 -e C11_TEST_PACKAGED_FRESH_EPOCH=1 "$@" --entrypoint python "$image" -B -c '
+import importlib.util,sys,unittest
+sys.path[:0]=["/opt/c11_owned_modules","/ci"]
+for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt"):
+    module=importlib.util.find_spec(name)
+    assert module is not None and module.origin.startswith("/opt/"), "C11_PACKAGED_FRESH_MODULE_MISSING: "+name
+suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
+result=unittest.TextTestRunner(verbosity=2).run(suite)
+assert result.wasSuccessful() and not result.skipped and result.testsRun==30, "C11_PACKAGED_FRESH_CASES_FAILED"
+print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
+' >"$out/fresh-epoch-package.log" 2>&1; then
+    reason=$(grep -Eo 'C11_[A-Z0-9_]+' "$out/fresh-epoch-package.log" | head -1 || true)
+    printf '%s\n' '### Fresh paper epoch packaged verification' \
+        '- Failed step: run the fresh-account tests against the verified, sealed package.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, no skipped tests.' \
+        "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}." \
+        >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    cat "$out/fresh-epoch-package.log"
+    exit 2
+fi
+cat "$out/fresh-epoch-package.log"
+grep -Fx C11_PACKAGED_FRESH_EPOCH_PROOF_PASS "$out/fresh-epoch-package.log"

@@ -187,6 +187,9 @@ else
     printf 'C11_CURRENT_PACKAGE_LAUNCH_SNAPSHOT %s:%s\n' "$snapshot_source" "$snapshot_digest"
 fi
 if [ "$2" = build-only ]; then exit 0; fi
+if [ "$2" = build-proof ] || [ "$2" = build ]; then
+    sh "$d/check-fresh-epoch-package.sh" "$image" "$out"
+fi
 if [ "$2" = build-proof ]; then prepare_full_history; fi
 if [ "$2" = build ] || [ "$2" = build-proof ]; then
     oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
