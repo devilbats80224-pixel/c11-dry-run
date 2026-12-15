@@ -29,6 +29,10 @@ swiftc "$here/sign-independent-release.swift" -o "$tmp/sign-independent-release"
 python3 -I -B "$here/test-independent-release-signer.py" "$tmp/sign-independent-release"
 C11_NATIVE_RELEASE_REVIEW_TEST_BINARY="$tmp/sign-independent-release" python3 -I -B "$here/../test_independent_release_review.py"
 
+# Validation only, intentionally excluded from the installed policy archive.
+swiftc "$here/fresh-epoch-envelope.swift" -o "$tmp/fresh-epoch-envelope"
+python3 -I -B "$here/test-fresh-epoch-envelope.py" "$tmp/fresh-epoch-envelope"
+
 python3 -I -B "$here/../test_mac_enrollment_seal.py"
 
 sh "$here/test-staged-policy-bundle.sh" "$@"
