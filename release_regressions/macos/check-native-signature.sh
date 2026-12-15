@@ -33,6 +33,8 @@ C11_NATIVE_RELEASE_REVIEW_TEST_BINARY="$tmp/sign-independent-release" python3 -I
 swiftc "$here/fresh-epoch-envelope.swift" -o "$tmp/fresh-epoch-envelope"
 "$tmp/fresh-epoch-envelope" --self-test-isolated-signers
 python3 -I -B "$here/test-fresh-epoch-envelope.py" "$tmp/fresh-epoch-envelope"
+python3 -I -B "$here/test-fresh-policy-package.py" "$tmp/fresh-epoch-envelope" "$tmp/verify"
+
 
 python3 -I -B "$here/../test_mac_enrollment_seal.py"
 
