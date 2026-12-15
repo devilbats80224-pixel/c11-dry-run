@@ -6,7 +6,8 @@ image=$1
 out=$(CDPATH= cd -- "$2" && pwd)
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 python3 "$d/../release_regressions/package_a1_fresh_boot.py" "$out/a1-fresh-boot.pyz"
-set -- --mount "type=bind,src=$out/a1-fresh-boot.pyz,dst=/ci/a1-fresh-boot.pyz,readonly"
+python3 "$d/../release_regressions/package_a1_fresh_boot.py" "$out/a1-fresh-supervise.pyz" --supervisor
+set -- --mount "type=bind,src=$out/a1-fresh-supervise.pyz,dst=/ci/a1-fresh-supervise.pyz,readonly" --mount "type=bind,src=$out/a1-fresh-boot.pyz,dst=/ci/a1-fresh-boot.pyz,readonly"
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
 done
@@ -28,6 +29,11 @@ sys.path[:0]=["/opt/c11_owned_modules","/ci"]
 for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt"):
     module=importlib.util.find_spec(name)
     assert module is not None and module.origin.startswith("/opt/"), "C11_PACKAGED_FRESH_MODULE_MISSING: "+name
+supervisor="/ci/a1-fresh-supervise.pyz"
+sprobe=subprocess.run([sys.executable,"-E",supervisor,"--help"],capture_output=True,text=True)
+assert sprobe.returncode==0 and "--signing-fd" in sprobe.stdout, "C11_PACKAGED_A1_SUPERVISOR_ENTRY_MISSING"
+sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
+assert sblocked.returncode==1 and sblocked.stderr.strip()=="C11_A1_FRESH_SUPERVISOR_REFUSED", "C11_PACKAGED_A1_SUPERVISOR_UNENROLLED_DID_NOT_REFUSE"
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
 result=unittest.TextTestRunner(verbosity=2).run(suite)
 expected=46
@@ -49,3 +55,20 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
 fi
 cat "$out/fresh-epoch-package.log"
 grep -Fx C11_PACKAGED_FRESH_EPOCH_PROOF_PASS "$out/fresh-epoch-package.log"
+
+# Root ownership is exercised only in a disposable, network-none ARM64 fixture.
+if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=0,gid=0,mode=0700 \
+    -e HOME=/home/ftuser -e C11_TEST_A1_SUPERVISOR_ROOT=1 "$@" --entrypoint python "$image" -B -c '
+import sys,site,glob,unittest
+for p in glob.glob("/home/ftuser/.local/lib/python*/site-packages"):
+    site.addsitedir(p)
+sys.path[:0]=["/opt/c11_owned_modules","/ci"]
+assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_fresh_epoch_a1_host")).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
+' >"$out/a1-fresh-supervisor.log" 2>&1; then
+    printf '%s\n' '### A1 fresh supervisor root fixture' '- Failed step: actual isolated root-owned supervisor and pinned launcher with distinct synthetic signer roles.' '- Expected: exact artifact and scope enter once; wrong input and replay refused; worker sees no protected capability.' '- Actual: see a1-fresh-supervisor.log for earliest error and expected vs actual values.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    cat "$out/a1-fresh-supervisor.log"
+    exit 2
+fi
+cat "$out/a1-fresh-supervisor.log"

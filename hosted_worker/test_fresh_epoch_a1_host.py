@@ -7,6 +7,9 @@ from unittest import TestCase
 import os
 import sqlite3
 import socket
+import subprocess
+import sys
+import time
 from a1_fresh_boot import run
 
 from binding import canonical
@@ -20,6 +23,11 @@ from independent_release_review import digest,prepare_fresh_authorization_expect
 class A1FreshProtected(TestCase):
     def test_real_distinct_ed25519_bound_old_new_and_no_replay(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as Key
+        root_supervisor=os.environ.get('C11_TEST_A1_SUPERVISOR_ROOT')=='1'
+        if root_supervisor:
+            self.assertEqual(os.getuid(),0)
+        t0=time.time_ns()//1_000_000-1200 if root_supervisor else 0
+        now=lambda: time.time_ns()//1_000_000 if root_supervisor else 1200
         release,policy=Key.generate(),Key.generate()
         rk,pk=release.public_key().public_bytes_raw(),policy.public_key().public_bytes_raw()
         roles=dict(release_public_key=rk.hex(),policy_public_key=pk.hex())
@@ -47,11 +55,11 @@ class A1FreshProtected(TestCase):
                 candidate_base_image=base,rollback_image=rollback))
             owner=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation=PURPOSE,
                 state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
-                owner_nonce='4'*64,starts_ms=1000,expires_ms=61000)
+                owner_nonce='4'*64,starts_ms=t0+1000,expires_ms=t0+61000)
             expected=prepare_fresh_authorization_expectation(review=review,scope=scope,
-                                                             policy=owner,now_ms=1200)['expected']
+                                                             policy=owner,now_ms=now())['expected']
             ticket=canonical({k:v for k,v in expected.items() if k!='scope'} | dict(schema=SCHEMA,
-                operation=PURPOSE,issuer=sha256(rk).hexdigest(),scope_digest=digest(scope),issued_ms=1000,expires_ms=2000))
+                operation=PURPOSE,issuer=sha256(rk).hexdigest(),scope_digest=digest(scope),issued_ms=t0+1000,expires_ms=t0+(10000 if root_supervisor else 2000)))
             signed=release.sign(ticket)
             attach=dict(container_id='6'*64,runtime_image=runtime,new_volume_identity=scope['new_volume_identity'],
                         publication_binding=scope['publication_binding'])
@@ -87,7 +95,7 @@ class A1FreshProtected(TestCase):
                         inspect_signed_fresh_ticket(data,sig,key,expected,now) is not None,
                     native_policy_sign=lambda body,key:policy.sign(body) if key==pk else b'',
                     open_registry=lambda:sqlite3.connect(registry.as_uri()+'?mode=rw',uri=True,isolation_level=None),
-                    clock_ms=lambda:1200,timeout_s=3)
+                    clock_ms=now,timeout_s=3)
                 for bad in (dict(read_operator_review=lambda:operator|{'incumbent_backup_sha256':'f'*64}),
                             dict(read_final_oci=lambda:oci|{'runtime_image':base}),
                             dict(read_account_proof=lambda:accounts()|{'old_writer_count':1}),
@@ -114,13 +122,67 @@ class A1FreshProtected(TestCase):
                 self.addCleanup(parent.close)
                 self.addCleanup(child.close)
                 protected=dict(directory_fd=rootfd,signing_fd=parent.fileno(),request_fd=req_r,
-                               reply_fd=rsp_w,diagnostic_fd=diag_r,_owner=os.getuid(),_clock=lambda:1200)
+                               reply_fd=rsp_w,diagnostic_fd=diag_r,_owner=os.getuid(),_clock=now)
                 with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
                     run(**(protected|{'_owner':os.getuid()+1}))
                 (root/'registration.json').chmod(0o600)
                 with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
                     run(**protected)
                 (root/'registration.json').chmod(0o400)
+                def run_supervisor():
+                    def artifact_supervise():
+                        command=[str(venv_python),'-I','/ci/a1-fresh-supervise.pyz']
+                        handles=[]
+                        for key in ('directory_fd','signing_fd','request_fd','reply_fd','diagnostic_fd'):
+                            handles.append(protected[key])
+                            command += ['--'+key.replace('_','-'),str(protected[key])]
+                        env=dict(os.environ,PYTHONUSERBASE='/home/ftuser')
+                        return subprocess.run(command,env=env,pass_fds=handles,timeout=7,capture_output=True,text=True)
+                    return artifact_supervise()
+
+                if root_supervisor:
+                    venv=root/'runtime'
+                    (venv/'bin').mkdir(parents=True)
+                    venv_python=venv/'bin'/'python'
+                    venv_python.symlink_to(sys.executable)
+                    version=f'python{sys.version_info.major}.{sys.version_info.minor}'
+                    (venv/'lib'/version).mkdir(parents=True)
+                    (venv/'lib'/version/'site-packages').symlink_to(
+                        Path('/home/ftuser/.local/lib')/version/'site-packages')
+                    (venv/'pyvenv.cfg').write_text('home = /usr/local/bin\ninclude-system-site-packages = false\n')
+                    artifact=root/'a1-fresh-boot.pyz'
+                    artifact.write_bytes(Path('/ci/a1-fresh-boot.pyz').read_bytes())
+                    artifact.chmod(0o400)
+                    supervisor=root/'supervisor.json'
+                    manifest=dict(schema='C11_A1_FRESH_SUPERVISOR_V1',operation=PURPOSE,
+                                  launcher_sha256=sha256(artifact.read_bytes()).hexdigest())
+                    supervisor.write_bytes(canonical(manifest|{'launcher_sha256':'f'*64}))
+                    supervisor.chmod(0o400)
+                    refused=run_supervisor()
+                    self.assertEqual((refused.returncode,refused.stderr.strip()),(1,'C11_A1_FRESH_SUPERVISOR_REFUSED'))
+                    supervisor.unlink()
+                    supervisor.write_bytes(canonical(manifest))
+                    supervisor.chmod(0o400)
+                    auth=root/'operator-review.json'
+                    auth.unlink()
+                    auth.write_bytes(canonical(operator|{'incumbent_backup_sha256':'f'*64}))
+                    auth.chmod(0o400)
+                    refused=run_supervisor()
+                    self.assertEqual((refused.returncode,refused.stderr.strip()),(1,'C11_A1_FRESH_SUPERVISOR_REFUSED'))
+                    auth.unlink()
+                    auth.write_bytes(canonical(operator))
+                    auth.chmod(0o400)
+                    with sqlite3.connect(registry) as conn:
+                        self.assertEqual(conn.execute('SELECT COUNT(*) FROM spent_fresh_epoch').fetchone(),(0,))
+                    # The other side of the isolated worker transport receives
+                    # only these three pipes, never signer or directory authority.
+                    worker_fds=(req_w,rsp_r,diag_w)
+                    check=subprocess.run([str(venv_python),'-I','-c',
+                        'import os,stat,sys; assert all(stat.S_ISFIFO(os.fstat(int(f)).st_mode) for f in sys.argv[1:4]); '
+                        'assert all(not os.path.exists("/proc/self/fd/"+f) for f in sys.argv[4:])',
+                        *(str(f) for f in (*worker_fds,rootfd,parent.fileno()))],
+                        pass_fds=worker_fds,capture_output=True,timeout=3)
+                    self.assertEqual(check.returncode,0,check.stderr)
                 pid=os.fork()
                 if pid==0:
                     try:
@@ -135,15 +197,19 @@ class A1FreshProtected(TestCase):
                 wire=PolicyWire(rsp_r,req_w)
                 h=sha256(ticket).hexdigest()
                 with ThreadPoolExecutor(max_workers=1) as pool:
-                    running=pool.submit(run,**protected)
+                    running=pool.submit(run_supervisor) if root_supervisor else pool.submit(run,**protected)
                     w,ws=wire('2'*64,h)
-                    verified=inspect_signed_fresh_ticket(ticket,signed,rk,expected,1200)
-                    self.assertTrue(verify_fresh_policy_witness(ticket,verified,'2'*64,w,ws,pk,1200))
+                    verified=inspect_signed_fresh_ticket(ticket,signed,rk,expected,now())
+                    self.assertTrue(verify_fresh_policy_witness(ticket,verified,'2'*64,w,ws,pk,now()))
                     c,cs=wire.consume_fresh('2'*64,h,owner['owner_nonce'],scope['new_volume_identity'],digest(scope))
-                    self.assertTrue(verify_fresh_consumption(ticket,expected,c,cs,pk,started_ms=1100,now_ms=1200))
-                    self.assertFalse(verify_fresh_consumption(ticket,expected,c,cs,rk,started_ms=1100,now_ms=1200))
+                    self.assertTrue(verify_fresh_consumption(ticket,expected,c,cs,pk,started_ms=t0+1100,now_ms=now()))
+                    self.assertFalse(verify_fresh_consumption(ticket,expected,c,cs,rk,started_ms=t0+1100,now_ms=now()))
                     os.write(diag_w,canonical(dict(schema='c11-reviewed-startup-info-v1',state='NATIVE_RUN_ENTERED'))+b'\n')
-                    self.assertEqual(running.result(4),'NATIVE_RUN_ENTERED')
+                    outcome=running.result(6)
+                    if root_supervisor:
+                        self.assertEqual((outcome.returncode,outcome.stdout.strip(),outcome.stderr),(0,'NATIVE_RUN_ENTERED',''))
+                    else:
+                        self.assertEqual(outcome,'NATIVE_RUN_ENTERED')
                 self.assertEqual(os.waitpid(pid,0),(pid,0))
                 os.write(req_w,canonical(dict(schema='C11_POLICY_PROBE_V1',challenge='3'*64,receipt_sha256=h))+b'\n')
                 with self.assertRaisesRegex(PermissionError,'C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'):
