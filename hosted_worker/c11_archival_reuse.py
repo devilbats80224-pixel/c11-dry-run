@@ -33,6 +33,15 @@ FRESH_RUN=47457836669
 # Do not grant blanket reuse to these paths. The existing transitive-closure
 # verification below still rejects changes reachable by any archived entry.
 DOCKER_PAPER_STARTUP_ONLY = {
+    # Fresh-account-specific lock/lineage on the same native startup route.
+    # Exact startup files only; all historical entrypoints must still have
+    # unchanged direct and transitive implementation below.
+    'hosted_worker/source/c11/paper_runtime.py': (
+        '138e45afc5d40de1eb0bcafcff1fa34e2288439726cd40f38d8df21eaefc780a',
+        '70d60fd0f297978ab4c94ed203082df8be63329a87797b4ecd94f449ede18143'),
+    'hosted_worker/source/c11_worker/v4_entry.py': (
+        'fa428218b39b94c2f561f159b0914e16c07c4edcaa138527a1d1e591fa520189',
+        '219189f814809b176a51b3f3e08ceeb6a4b77e5beced621062c003922a909f13'),
     'hosted_worker/source/c11_owned_modules/guarded_owner_child.py': (
         '4cc53b7bffdb7c6bc001d99a9de8ff3ecedf0785af783f573455937cd8552b84',
         '13818d5b515b9aeef5416a3d8ab3a8b3ef06fde11eaadac0c5e275b3aad65fbe'),

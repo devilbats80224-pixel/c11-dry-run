@@ -67,6 +67,18 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.verify_scope(base,head)
 
+    def test_fresh_epoch_shared_startup_review_accepts_only_pinned_transitions(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        candidate='a16873289b5782d9a757401f5a6b6fbea43dd254'
+        for path in ('hosted_worker/source/c11/paper_runtime.py',
+                     'hosted_worker/source/c11_worker/v4_entry.py'):
+            read=lambda ref: subprocess.check_output(['git','show',ref+':'+path])
+            before,after=read(mod.FRESH_ANCHOR),read(candidate)
+            self.assertTrue(mod.startup_only_transition(path,before,after))
+            for old,new in ((before+b'# drift',after),(before,after+b'# drift'),(after,before)):
+                self.assertFalse(mod.startup_only_transition(path,old,new))
+
     def test_paper_late_reuse_is_not_a_path_allowlist(self):
         from hashlib import sha256
         from unittest.mock import patch
