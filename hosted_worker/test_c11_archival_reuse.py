@@ -43,6 +43,42 @@ class ArchiveEvidence(unittest.TestCase):
             self.assertFalse(mod.paper_holding_module_verified('another.py',artifact))
         mod.verify_scope(mod.FRESH_ANCHOR,'e335b705a9ccf26f91a04c52ddb007f106e7fe26')
 
+    def test_fresh_paper_verifier_leaves_protected_market_graph_unchanged(self):
+        import subprocess
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        base = 'f9f05efec18f051c00bf6fc15625e4e2373b5a9a'
+        head = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+        mod.verify_scope(base, head)
+        mod.verify_scope(mod.FRESH_ANCHOR, head)
+        original = mod.run
+        def tamper(*args):
+            out = original(*args)
+            if args == ('git', 'show', head+':hosted_worker/source/c11_worker/fresh_epoch_readonly.py'):
+                return out+b'# drift'
+            return out
+        with patch.object(mod,'run',tamper):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
+                mod.verify_scope(base,head)
+        original_describe=mod.describe
+        def reached(old,new,target):
+            return original_describe(old,new,target)|{'changed_direct_or_transitive_sources':['fresh_epoch_readonly.py']}
+        with patch.object(mod,'describe',reached):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                mod.verify_scope(base,head)
+
+    def test_fresh_epoch_shared_startup_review_accepts_only_pinned_transitions(self):
+        import subprocess
+        import c11_archival_reuse as mod
+        candidate='a16873289b5782d9a757401f5a6b6fbea43dd254'
+        for path in ('hosted_worker/source/c11/paper_runtime.py',
+                     'hosted_worker/source/c11_worker/v4_entry.py'):
+            read=lambda ref: subprocess.check_output(['git','show',ref+':'+path])
+            before,after=read(mod.FRESH_ANCHOR),read(candidate)
+            self.assertTrue(mod.startup_only_transition(path,before,after))
+            for old,new in ((before+b'# drift',after),(before,after+b'# drift'),(after,before)):
+                self.assertFalse(mod.startup_only_transition(path,old,new))
+
     def test_paper_late_reuse_is_not_a_path_allowlist(self):
         from hashlib import sha256
         from unittest.mock import patch

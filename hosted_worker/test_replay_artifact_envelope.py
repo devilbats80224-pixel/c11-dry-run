@@ -9,7 +9,7 @@ import unittest
 
 BASE=Path(__file__).resolve().parent
 MERGE='e'*40
-NAMES=('image.tar.gz','image.iid','runtime.sha','source.sha','input.tgz','warm-input.tgz')
+NAMES=('image.tar.gz','image.iid','runtime.sha','source.sha','input.tgz','warm-input.tgz','a1-fresh-boot.pyz','a1-fresh-supervise.pyz')
 PAPER=b'reviewed paper'
 WARM=b'reviewed warm'
 
@@ -58,6 +58,17 @@ class Envelope(unittest.TestCase):
             self.assertNotEqual(result.returncode,0)
             self.assertIn(reason,result.stderr)
             self.assertFalse(tuple(dest.iterdir()))
+
+    def test_fresh_host_payload_is_required_and_digest_verified(self):
+        boot=self.artifact/'a1-fresh-boot.pyz'
+        boot.write_bytes(b'changed launcher')
+        changed=self.replay(self.path/'changed-launcher')
+        self.assertEqual(changed.returncode,1)
+        self.assertIn('C11_ARTIFACT_BLOB_TAMPERED a1-fresh-boot.pyz',changed.stderr)
+        boot.unlink()
+        missing=self.replay(self.path/'missing-launcher')
+        self.assertEqual(missing.returncode,1)
+        self.assertIn('C11_ARTIFACT_FILE_SET_INVALID',missing.stderr)
 
     def test_wrong_merge_and_path_in_manifest(self):
         for tag,merge,expected in [('later','d'*40,'EFFECTIVE_MERGE_MISMATCH'),

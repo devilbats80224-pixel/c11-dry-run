@@ -415,3 +415,70 @@ def verify_final_image_proofs(image, scope_digest, canonical_ledger, isolated, i
             'C11_PAPER_FINAL_CANONICAL_READONLY_REQUIRED')
     return {'state':'PAPER_FINAL_IMAGE_PROOFS_MATCH_NOT_STARTED',
             'image':image,'scope_digest':scope_digest,'ledger_binding':canonical_ledger}
+
+
+def plan_created_fresh_paper_container(predecessor,*,verified_predecessor_image,final_image,
+                                       fresh_volume,host_input_volume,expected,read_fresh_volume):
+    """Render stopped fresh Docker plan; never run Docker or modify a volume."""
+    import re
+    from check_effective_launch import launch
+    from independent_release_review import digest
+    reason='C11_FRESH_CONTAINER_TARGET_NOT_INDEPENDENT'
+    require(type(host_input_volume) is str and bool(host_input_volume),reason)
+    _,_,_,mounts=launch(predecessor)
+    names={name for _,_,name,_ in mounts}
+    require(type(fresh_volume) is str and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',fresh_volume)
+            and fresh_volume not in names|{host_input_volume},reason)
+    scope=expected['scope']
+    proof=read_fresh_volume(fresh_volume)
+    wanted=dict(state='FRESH_NATIVE_EMPTY_READONLY',name=fresh_volume,
+                volume_identity=scope['new_volume_identity'],proof_sha=scope['native_row_zero_proof_sha'],
+                trades=0,orders=0,pending=0,held=0)
+    require(scope['mode']=='FRESH_PAPER_EPOCH_V1' and scope['dry_run'] is True
+            and type(proof) is dict and proof==wanted
+            and all(type(proof[k]) is int for k in ('trades','orders','pending','held')),reason)
+    old=[m for m in mounts if m[0]=='/c11-paper']
+    require(len(old)==1 and old[0][1:] == ('volume',old[0][2],True),reason)
+    args=plan_created_paper_container(predecessor,verified_predecessor_image=verified_predecessor_image,
+                                       final_image=final_image,host_input_volume=host_input_volume)
+    original=f'--mount=type=volume,src={old[0][2]},dst=/c11-paper'
+    target=f'--mount=type=volume,src={fresh_volume},dst=/c11-paper'
+    require(args.count(original)==1 and digest(read_fresh_volume(fresh_volume))==digest(wanted),reason)
+    return args[:2]+('--interactive',)+tuple(target if arg==original else arg for arg in args[2:])
+
+
+def prepare_fresh_detached_input(signed,*,backup,publication_mount,trust,verify_ticket,now_ms):
+    """Render immutable host-input bytes only from verified fresh handoff evidence."""
+    from hashlib import sha256
+    import json
+    import re
+    from independent_release_review import digest
+    reason='C11_FRESH_HOST_INPUT_NOT_VERIFIED'
+    encode=lambda d:json.dumps(d,sort_keys=True,separators=(',',':')).encode('ascii')
+    try:
+        expected=signed['expected']
+        scope=expected['scope']
+        raw=bytes.fromhex(signed['ticket'])
+        signature=bytes.fromhex(signed['signature'])
+        release=bytes.fromhex(trust['release_public_key'])
+        ticket=json.loads(raw)
+        require(type(signed) is dict and signed['state']=='FRESH_PAPER_SIGNED_NOT_STARTED'
+            and signed['enrolled_trust_sha']==digest(trust)
+            and trust['schema']=='C11_FRESH_DETACHED_TRUST_V1'
+            and type(scope) is dict and scope['mode']=='FRESH_PAPER_EPOCH_V1' and scope['dry_run'] is True
+            and ticket['schema']=='C11_PAPER_FRESH_EPOCH_RELEASE_V1' and ticket['operation']=='paper_only_fresh_epoch'
+            and ticket['scope_digest']==digest(scope) and ticket['issuer']==sha256(release).hexdigest()
+            and ticket['issued_ms']<=now_ms<ticket['expires_ms'] and 8<=len(signature)<=72
+            and type(backup) is dict and digest(backup)==scope['old_snapshot_receipt_sha']
+            and type(publication_mount) is tuple and len(publication_mount)==4
+            and all(type(v) is int and 0<v<2**64 for v in publication_mount)
+            and all(type(signed[k]) is str and re.fullmatch('(?:[a-f0-9]{2})+',signed[k])
+                    for k in ('ticket','signature')),reason)
+        query='ef5fea69e4bea1b579e2857dcf8dcc65f7516edecad0e0310a7b3a2ff377b815'
+        binding=sha256(encode(['docker-oi20-v1',query,*publication_mount])).hexdigest()
+        require(binding==scope['publication_binding']
+                and verify_ticket(raw,signature,release,deepcopy(expected),now_ms) is True,reason)
+    except (KeyError,TypeError,AttributeError,UnicodeError) as exc:
+        raise ValueError(reason) from exc
+    return encode(dict(schema='C11_DOCKER_FRESH_REVIEW_V1',expected=expected,ticket=signed['ticket'],
+                       signature=signed['signature'],old_backup_receipt=backup,publication_mount=publication_mount))

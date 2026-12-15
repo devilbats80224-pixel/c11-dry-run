@@ -140,5 +140,47 @@ class MacAdminRegistrationTests(unittest.TestCase):
         self.assertFalse(qualify_registration(spec, p, binding, signature_verified=False))
 
 
+    def test_fresh_signed_package_gate_uses_independent_team_and_never_enrolls(self):
+        import plistlib
+        from hashlib import sha256
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from mac_admin_registration import qualify_fresh_signed_package
+        label='org.pokadot.paper-fresh-release'
+        program='Contents/MacOS/paper-fresh-release-policy'
+        with TemporaryDirectory() as tmp:
+            app=Path(tmp)/'PaperFreshRelease.app'
+            items={'Contents/Info.plist':plistlib.dumps(dict(CFBundleIdentifier=label,
+                     CFBundleExecutable='paper-fresh-release-policy')),
+                   'Contents/Library/LaunchDaemons/'+label+'.plist':plistlib.dumps(dict(Label=label,
+                     RunAtLoad=False,BundleProgram=program)),
+                   program:b'fixture launcher','Contents/Resources/fresh-policy.pyz':b'fixture payload',
+                   'Contents/MacOS/fresh-release-signer':b'release fixture',
+                   'Contents/MacOS/fresh-policy-signer':b'policy fixture',
+                   'Contents/MacOS/verify-pinned-signature':b'verifier fixture'}
+            for name,content in items.items():
+                path=app/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(content)
+                if '/MacOS/' in name:
+                    path.chmod(0o500)
+            admin=dict(schema='C11_ADMIN_REVIEWED_FRESH_PACKAGE_V1',label=label,team='ABCDEF1234',
+                       files={k:sha256(v).hexdigest() for k,v in items.items()})
+            def code_identity(bundle,*,expected_identifier,expected_team):
+                return (bundle,expected_identifier,expected_team)==(app,label,'ABCDEF1234')
+            out=qualify_fresh_signed_package(app,read_admin_review=lambda:admin,inspect_code_identity=code_identity)
+            self.assertFalse(out['authorizes_enrollment'])
+            self.assertFalse(out['authorizes_dry_run'])
+            with self.assertRaises(PermissionError):
+                qualify_fresh_signed_package(app,read_admin_review=lambda:admin|{'team':'ZZZZZZ9999'},
+                                             inspect_code_identity=code_identity)
+            with self.assertRaises(PermissionError):
+                qualify_fresh_signed_package(app,read_admin_review=lambda:admin,inspect_code_identity=lambda *_args,**_kw:False)
+            role=app/'Contents/MacOS/fresh-policy-signer'
+            role.unlink()
+            role.symlink_to(app/'Contents/MacOS/fresh-release-signer')
+            with self.assertRaises(PermissionError):
+                qualify_fresh_signed_package(app,read_admin_review=lambda:admin,inspect_code_identity=code_identity)
+
 if __name__ == '__main__':
     unittest.main()

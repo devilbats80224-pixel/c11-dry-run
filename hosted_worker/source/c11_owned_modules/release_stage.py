@@ -215,6 +215,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
     import stage_pin
     revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
+    from one_shot import FreshDockerPaperOneShot
+    State=(lambda:PaperState(require_existing=True)) if type(proof) is FreshDockerPaperOneShot else PaperState
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)
@@ -247,7 +249,7 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
            if held_resume is not None:
                policy.reviewed_held_resume=held_resume
            return policy
-       run_locked(runtime_scope,mount_identity,PaperState,verify_state_file,open_intake,startup_config,
+       run_locked(runtime_scope,mount_identity,State,verify_state_file,open_intake,startup_config,
                   build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
@@ -428,7 +430,109 @@ def _paper_envelope_scope_digest(envelope, runtime_scope, quarantine):
     return sha256(canonical(scoped)).hexdigest()
 
 
+def _fresh_policy_wire_fds():
+    # Same protected attach transport as standing policy. No environment
+    # override or URL can choose an authority; the signed domain stays fresh.
+    return 0,1
+
+
+def _probe_detached_fresh_policy(ticket, verified, key, clock):
+    from secrets import token_hex
+    from binding import Hold
+    from standing_launch_wire import PolicyWire
+    from fresh_epoch_receipt import verify_fresh_policy_witness
+    challenge=token_hex(32)
+    try:
+        status,sig=PolicyWire(*_fresh_policy_wire_fds())(challenge,sha256(ticket).hexdigest())
+        if verify_fresh_policy_witness(ticket,verified,challenge,status,sig,key,clock()) is not True:
+            raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED')
+    except (Hold, OSError):
+        raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED') from None
+
+
+def _load_detached_fresh(envelope):
+    import re
+    import stage_pin
+    from binding import Hold
+    from c11_v4_pin import REVIEWED_SCOPE
+    from docker_observer import binding_for
+
+    reason='C11_FRESH_DETACHED_EVIDENCE_REFUSED'
+    if set(envelope) != {'schema','expected','ticket','signature','old_backup_receipt','publication_mount'}:
+        raise Hold(reason)
+    pin=getattr(stage_pin,'FRESH_TRUST_SHA',None)
+    if type(pin) is not str or not re.fullmatch('[a-f0-9]{64}',pin):
+        raise Hold('C11_FRESH_DETACHED_TRUST_NOT_ENROLLED')
+    trust,raw=_read_standing_record('/opt/c11_owned_modules','fresh_public_trust.json',1024,must_be_root=True)
+    if (sha256(raw).hexdigest()!=pin or set(trust)!={'schema','release_public_key','policy_public_key','history_quarantine'}
+            or trust['schema']!='C11_FRESH_DETACHED_TRUST_V1'):
+        raise Hold(reason)
+
+    def hexbytes(value,limit):
+        if type(value) is not str or not 0<len(value)<=limit*2 or not re.fullmatch('(?:[0-9a-f]{2})+',value):
+            raise Hold(reason)
+        return bytes.fromhex(value)
+
+    release_key=hexbytes(trust['release_public_key'],65)
+    policy_key=hexbytes(trust['policy_public_key'],65)
+    if release_key==policy_key:
+        raise Hold(reason)
+    expected=envelope['expected']
+    ticket=hexbytes(envelope['ticket'],8192)
+    signature=hexbytes(envelope['signature'],72)
+    backup=envelope['old_backup_receipt']
+    mount=envelope['publication_mount']
+    if (type(expected) is not dict or (expected['candidate_runtime'],expected['catalog_digest'])!=(RUNTIME_SHA,CATALOG_SHA)
+            or type(backup) is not dict or type(mount) is not list or len(mount)!=4
+            or any(type(v) is not int or not 0<v<2**64 for v in mount)):
+        raise Hold(reason)
+    fresh=expected['scope']
+    if (binding_for(tuple(mount))!=fresh['publication_binding']
+            or fresh['wallet_usdt']!=REVIEWED_SCOPE['wallet_usdt']):
+        raise Hold(reason)
+    q=trust['history_quarantine']
+    if (type(q) is not list or any(type(item) is not str or not item for item in q)
+            or len(set(q))!=len(q)):
+        raise Hold(reason)
+    return expected,ticket,signature,release_key,policy_key,backup,tuple(q)
+
+
+def _review_detached_fresh(envelope):
+    """Activate only the independently provisioned, signed fresh epoch."""
+    import time
+    from contextlib import redirect_stdout
+    from binding import canonical,Hold
+    from fresh_epoch_receipt import inspect_signed_fresh_ticket
+    from standing_launch_wire import PolicyWire
+    from one_shot import FreshDockerPaperOneShot
+    from c11_v4_pin import REVIEWED_SCOPE
+
+    expected,ticket,signature,release_key,policy_key,backup,quarantine=_load_detached_fresh(envelope)
+    clock=lambda:time.time_ns()//1_000_000
+    if inspect_signed_fresh_ticket(ticket,signature,release_key,expected,clock()) is None:
+        raise Hold('C11_FRESH_DETACHED_EVIDENCE_REFUSED')
+    fresh=expected['scope']
+    if sha256(canonical(backup)).hexdigest()!=fresh['old_snapshot_receipt_sha']:
+        raise Hold('C11_FRESH_DETACHED_EVIDENCE_REFUSED')
+    mount=tuple(envelope['publication_mount'])
+    _check_paper_destination_feed(mount,fresh['generation_floor'])
+    runtime_scope=dict(REVIEWED_SCOPE,publication_binding=fresh['publication_binding'],
+                       generation_floor=fresh['generation_floor'],wallet_usdt=float(fresh['wallet_usdt']))
+    # stdout is the existing protected attach protocol, not a log channel.
+    with redirect_stdout(sys.stderr):
+        image=check(verify_cold_content=False)
+    wire=PolicyWire(*_fresh_policy_wire_fds())
+    def prepare(seed):
+        return FreshDockerPaperOneShot(seed,expected,ticket,signature,release_key,policy_key,
+                                      canonical(backup),clock,wire)
+    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount))
+
+
 def _run_docker_paper_envelope(envelope, *, detached=False):
+    if type(envelope) is dict and envelope.get('schema')=='C11_DOCKER_FRESH_REVIEW_V1':
+        if detached is not True:
+            raise PermissionError('C11_FRESH_DETACHED_MOUNT_REQUIRED')
+        return _review_detached_fresh(envelope)
     import time
     from binding import canonical
     from one_shot import DockerPaperOneShot

@@ -92,5 +92,137 @@ class Review(unittest.TestCase):
         self.assertTrue(authorize(ask))
         self.assertFalse(authorize(ask))
 
+
+class FreshAccountReview(unittest.TestCase):
+    # Disposable test data; none of these records can authorize a launch.
+    def make(self, **changes):
+        from independent_release_review import digest, prepare_fresh_review
+        scope = dict(mode='FRESH_PAPER_EPOCH_V1', dry_run=True, wallet_usdt=1000,
+                     old_snapshot_receipt_sha=digest(BACKUP), new_volume_identity='8'*64,
+                     ledger_identity=[1,11], lock_identity=[1,12], archive_identity=[1,13],
+                     native_row_zero_proof_sha='9'*64, publication_binding='a'*64, generation_floor=12)
+        zero = dict(state='FRESH_NATIVE_EMPTY_READONLY', scope_digest=digest(scope),
+                    volume_identity=scope['new_volume_identity'], proof_sha=scope['native_row_zero_proof_sha'],
+                    wallet_usdt=1000, trades=0, orders=0, pending=0, held=0)
+        predecessor = dict(volume_identity='e'*64, publication_binding=scope['publication_binding'],
+                           generation_floor=scope['generation_floor'], runtime_scope_sha='f'*64)
+        args=dict(ci=CI, backup=BACKUP, current=BACKUP, rollback=OLD, scope=scope,
+                  predecessor=predecessor, candidate_runtime='6'*64, catalog_digest='7'*64,
+                  verify_artifact=lambda _: 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED',
+                  read_zero_proof=lambda _: zero)
+        return prepare_fresh_review(**(args | changes))
+
+    def test_only_fresh_exact_bound_evidence_can_be_reviewed(self):
+        review=self.make()
+        self.assertEqual(review['state'],'FRESH_PAPER_REVIEW_NOT_AUTHORIZED')
+        self.assertEqual(review['operation'],'paper_only_fresh_epoch')
+        self.assertEqual(review['bindings']['candidate_base_image'],IMAGE)
+        self.assertNotIn('signature',review)
+        self.assertNotIn('launch',review)
+
+    def test_rejects_old_resume_mismatched_feed_or_untrusted_empty_proof(self):
+        cases = [
+            dict(current=dict(BACKUP,unconfirmed=1)),
+            dict(verify_artifact=lambda _: True),
+            dict(read_zero_proof=lambda _: True),
+            dict(read_zero_proof=lambda _: {'wallet_usdt':1000,'orders':0,'trades':0}),
+            dict(predecessor=dict(volume_identity='8'*64, publication_binding='a'*64,
+                                  generation_floor=12, runtime_scope_sha='f'*64)),
+            dict(predecessor=dict(volume_identity='e'*64, publication_binding='b'*64,
+                                  generation_floor=12, runtime_scope_sha='f'*64)),
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.make(**changes)
+
+    def test_fresh_policy_preflight_is_distinct_and_bound_to_review_and_scope(self):
+        from independent_release_review import digest, prepare_fresh_authorization_expectation
+        review=self.make()
+        def scope():
+            return dict(mode='FRESH_PAPER_EPOCH_V1', dry_run=True, wallet_usdt=1000,
+                        old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                        ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                        native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        policy=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+                    state='active',review_digest=digest(review),scope_digest=digest(scope()),
+                    policy_revision=3,owner_nonce='4'*64,starts_ms=1000,expires_ms=61000)
+        def check(**overrides):
+            return prepare_fresh_authorization_expectation(**(dict(review=review, scope=scope(),
+                policy=policy, now_ms=1100)|overrides))
+        result=check()
+        self.assertEqual(result['state'],'FRESH_PAPER_EXPECTATION_NOT_AUTHORIZED')
+        self.assertEqual(result['expected'],dict(scope=scope(),candidate_runtime='6'*64,
+            catalog_digest='7'*64,ci_evidence=digest(CI),rollback_image=OLD,
+            owner_nonce='4'*64,policy_digest=digest(policy),policy_revision=3))
+        for bad in (
+            dict(policy=policy|{'operation':'paper_only_cutover'}),
+            dict(policy=policy|{'state':'revoked'}),
+            dict(scope=scope()|{'new_volume_identity':'f'*64}),
+            dict(review=review|{'bindings':review['bindings']|{'old_backup':'2'*64}}),
+            dict(policy=policy|{'policy_revision':True}),
+            dict(policy=policy|{'expires_ms':999999}),
+            dict(now_ms=61000),dict(now_ms=999)):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                check(**bad)
+
+    def test_fresh_protected_producer_will_not_sign_other_purpose_or_stale_policy(self):
+        from independent_release_review import digest, issue_fresh_protected_ticket
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                   old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                   ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                   native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        review=self.make()
+        policy=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+            state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+            owner_nonce='4'*64,starts_ms=1000,expires_ms=5000)
+        calls=[]
+        keys=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key='1'*64,
+                  policy_public_key='2'*64,history_quarantine=['RETAINED'])
+        def sign(packet):
+            calls.append(json.loads(packet))
+            return b'fixture-signature'
+        kwargs=dict(review=review,scope=scope,read_protected_policy=lambda:dict(policy),
+                    read_enrolled_trust=lambda:dict(keys),clock_ms=lambda:1400,sign_release=sign,
+                    verify_signature=lambda t,s,k: s==b'fixture-signature' and k==bytes.fromhex('1'*64))
+        output=issue_fresh_protected_ticket(**kwargs)
+        self.assertEqual(output['state'],'FRESH_PAPER_SIGNED_NOT_STARTED')
+        ticket=json.loads(bytes.fromhex(output['ticket']))
+        self.assertEqual(ticket['operation'],'paper_only_fresh_epoch')
+        self.assertEqual(ticket['issuer'],sha256(bytes.fromhex('1'*64)).hexdigest())
+        self.assertEqual(calls[0]['schema'],'C11_FRESH_EPOCH_ENVELOPE_PREFLIGHT_V1')
+        for bad in ('paper_only_cutover','paper_only_fresh_epoch'):
+            policy.update(operation=bad,state='revoked' if bad=='paper_only_fresh_epoch' else 'active')
+            with self.assertRaises(ValueError):
+                issue_fresh_protected_ticket(**kwargs)
+        self.assertEqual(len(calls),1)
+
+    def test_fresh_operator_registration_preview_cannot_replace_or_authorize(self):
+        from independent_release_review import digest
+        from mac_admin_registration import preview_fresh_operator_enrollment
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                   old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                   ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                   native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        review=self.make()
+        owner_intent=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+            state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+            owner_nonce='4'*64,starts_ms=1000,expires_ms=5000)
+        trust=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key='04'+'1'*128,
+                   policy_public_key='04'+'2'*128,history_quarantine=['RETAINED'])
+        pins=dict(service_artifact_sha256='a'*64,native_release_signer_sha256='b'*64,
+                  native_policy_signer_sha256='c'*64,native_verifier_sha256='d'*64,
+                  fresh_registry_schema_sha256='e'*64)
+        request=dict(review=review,scope=scope,owner_intent=owner_intent,trust=trust,now_ms=1400,
+                    reviewed_artifacts=pins,read_existing_registration=lambda:dict(standing='present_preserve',fresh='absent'))
+        result=preview_fresh_operator_enrollment(**request)
+        self.assertFalse(result['authorizes_enrollment'])
+        self.assertFalse(result['authorizes_dry_run'])
+        self.assertTrue(result['request']['preserve_existing_registration'])
+        for bad in (dict(standing='present_replace',fresh='absent'),dict(standing='present_preserve',fresh='present')):
+            with self.assertRaises(PermissionError):
+                preview_fresh_operator_enrollment(**(request|{'read_existing_registration':lambda:bad}))
+        with self.assertRaises(ValueError):
+            preview_fresh_operator_enrollment(**(request|{'owner_intent':owner_intent|{'operation':'paper_only_cutover'}}))
+
 if __name__=='__main__':
     unittest.main()

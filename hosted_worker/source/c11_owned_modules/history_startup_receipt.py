@@ -75,11 +75,11 @@ def unpublish(ctx,receipt):
     receipt.revoke();_AUTH.reset(ctx)
 
 def _native_proof_kind(one_shot):
-    from one_shot import DockerPaperOneShot,OneShot,StandingOneShot
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot,OneShot,StandingOneShot
     proof_type=type(one_shot)
-    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot):
+    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot):
         raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
-    return proof_type in (StandingOneShot,DockerPaperOneShot)
+    return proof_type in (StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot)
 
 def trusted_site(state,one_shot):
     _native_proof_kind(one_shot)
@@ -106,8 +106,8 @@ def consume_then_publish(one_shot,state,cleanup,history_startup):
     mark=one_shot.consume(state)
     after=trusted_site(state,one_shot)
     if before!=after:raise Hold('HISTORY_CANONICAL_IDENTITY_CHANGED')
-    from one_shot import DockerPaperOneShot
-    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) is DockerPaperOneShot)
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot
+    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) in (DockerPaperOneShot,FreshDockerPaperOneShot))
     t=_publish(receipt,after,state,os.environ)
     cleanup.callback(unpublish,t,receipt)
     # Object binds to verified state; no admission hash/permit passes to child.
@@ -135,6 +135,50 @@ def require_owner_history_receipt(r,baked_authority):
     return r
 
 
+def _require_fresh_docker_child_envelope(envelope):
+    """Exact committed fresh receipt, never the legacy local marker."""
+    from binding import canonical,load
+    from fresh_epoch_receipt import inspect_signed_fresh_ticket,verify_fresh_consumption,valid_scope
+    from outer_seed_lock import ROOT,LEDGER,LOCK,private_identity
+    from startup_status import ARCHIVE
+    from release_stage import _load_detached_fresh
+    from time import monotonic_ns,time_ns
+
+    denied='C11_HISTORY_CHILD_NO_AUTHORIZED_RELEASE'
+    expected,ticket,release_signature,release_key,policy_key,backup,_quarantine=_load_detached_fresh(envelope)
+    scope=expected['scope']
+    nonce=expected['owner_nonce']
+    if (not valid_scope(scope) or type(nonce) is not str or not _HEX.fullmatch(nonce)
+            or sha256(canonical(backup)).hexdigest()!=scope['old_snapshot_receipt_sha']
+            or any(list(private_identity(path))!=scope[role] for path,role in (
+                 (LEDGER,'ledger_identity'),(LOCK,'lock_identity'),(ROOT/ARCHIVE,'archive_identity')))):
+        raise Hold(denied)
+    marker=ROOT/('c11-fresh-epoch-'+nonce+'.consumed')
+    identity=private_identity(marker)
+    fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno())
+        data=f.read(4097)
+        if ((st.st_dev,st.st_ino)!=identity or len(data)!=st.st_size or len(data)>4096
+                or private_identity(marker)!=identity or os.fstat(f.fileno()).st_mtime_ns!=st.st_mtime_ns):
+            raise Hold(denied)
+    record=load(data,4096)
+    if (set(record)!={'schema','status','signature'} or record['schema']!='C11_FRESH_DURABLE_CONSUMPTION_V1'
+            or data!=canonical(record)
+            or any(type(record[k]) is not str or not re.fullmatch('(?:[0-9a-f]{2})+',record[k])
+                   for k in ('status','signature'))):
+        raise Hold(denied)
+    status,signature=bytes.fromhex(record['status']),bytes.fromhex(record['signature'])
+    now=time_ns()//1_000_000
+    started_ticks=int(Path('/proc/1/stat').read_text().rsplit(') ',1)[1].split()[19])
+    lifetime=monotonic_ns()//1_000_000-(started_ticks*1000)//os.sysconf('SC_CLK_TCK')
+    instant=load(status,4096)['at_ms']
+    if (lifetime<0 or not verify_fresh_consumption(ticket,expected,status,signature,policy_key,
+                                                   started_ms=max(0,now-lifetime),now_ms=now)
+            or inspect_signed_fresh_ticket(ticket,release_signature,release_key,expected,instant) is None):
+        raise Hold(denied)
+
+
 def require_docker_paper_child_parent(peer):
     """Verify the same launched paper owner before enabling public-only child I/O."""
     from binding import canonical,load
@@ -159,6 +203,8 @@ def require_docker_paper_child_parent(peer):
                 or json.loads(runtime)['files'].get(str(_ENTRY))!=sha256(_ENTRY.read_bytes()).hexdigest()):
             raise Hold(denied)
         e=_read_detached_paper_envelope()
+        if e.get('schema')=='C11_DOCKER_FRESH_REVIEW_V1':
+            return _require_fresh_docker_child_envelope(e)
         runtime_scope,quarantine,_=_paper_envelope_scope(e,detached=True,require_fresh=False)
         record=canonical(e['paper_record'])
         candidate=load(record,2048)

@@ -34,15 +34,27 @@ def frame(doc):
 
 
 def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2, allow_clean_eof=False):
+    return _relay_exchange(request_fd,reply_fd,provider,timeout_s=timeout_s,
+                           allow_clean_eof=allow_clean_eof,fresh=False)
+
+
+def relay_fresh_policy_exchange(request_fd,reply_fd,broker,*,timeout_s=2,allow_clean_eof=False):
+    """Only trusted staging for a pinned fresh launch may select this relay."""
+    return _relay_exchange(request_fd,reply_fd,broker,timeout_s=timeout_s,
+                           allow_clean_eof=allow_clean_eof,fresh=True)
+
+
+def _relay_exchange(request_fd,reply_fd,provider,*,timeout_s,allow_clean_eof,fresh):
     if request_fd == reply_fd or not 0 < timeout_s <= 5:
         raise ValueError('C11_HOST_POLICY_RELAY_INVALID_ARGUMENT')
     deadline = time.monotonic() + timeout_s
     request = bytearray()
-    while len(request) < 256:
+    limit=512 if fresh else 256
+    while len(request) < limit:
         left = deadline - time.monotonic()
         if left <= 0 or not select.select([request_fd], [], [], left)[0]:
             raise TimeoutError('C11_HOST_POLICY_RELAY_PROBE_TIMEOUT')
-        packet = os.read(request_fd, 256 - len(request))
+        packet = os.read(request_fd, limit - len(request))
         if not packet:
             if not request and allow_clean_eof:
                 return False
@@ -54,18 +66,25 @@ def relay_policy_exchange(request_fd, reply_fd, provider, *, timeout_s=2, allow_
         raise ValueError('C11_HOST_POLICY_RELAY_PROBE_FRAME')
     try:
         doc = json.loads(request)
-        if (type(doc) is not dict or set(doc) != _FIELDS or frame(doc) != request
-                or doc['schema'] != 'C11_POLICY_PROBE_V1'
-                or not all(type(doc[k]) is str and _HASH.fullmatch(doc[k])
-                           for k in ('challenge', 'receipt_sha256'))):
+        consumes=fresh and type(doc) is dict and doc.get('schema')=='C11_FRESH_POLICY_CONSUME_V1'
+        fields=_FIELDS|{'owner_nonce','volume_identity','scope_digest'} if consumes else _FIELDS
+        schema='C11_FRESH_POLICY_CONSUME_V1' if consumes else 'C11_POLICY_PROBE_V1'
+        if (type(doc) is not dict or set(doc)!=fields or frame(doc)!=request
+                or doc['schema']!=schema or not all(type(doc[k]) is str and _HASH.fullmatch(doc[k])
+                                                    for k in fields-{'schema'})):
             raise ValueError
     except (UnicodeError, ValueError) as exc:
         raise ValueError('C11_HOST_POLICY_RELAY_PROBE_FORMAT') from exc
-    status, signature = provider(doc['challenge'], doc['receipt_sha256'])
+    if consumes:
+        status,signature=provider.consume_signed(doc['challenge'],doc['receipt_sha256'],doc['owner_nonce'],
+                                                doc['volume_identity'],doc['scope_digest'])
+    else:
+        status,signature=provider(doc['challenge'],doc['receipt_sha256'])
     if (type(status) is not bytes or not 1 <= len(status) <= 4096
             or type(signature) is not bytes or not 8 <= len(signature) <= 72):
         raise ValueError('C11_HOST_POLICY_RELAY_REPLY_SHAPE')
-    reply = frame(dict(schema='C11_POLICY_REPLY_V1', status=status.hex(), signature=signature.hex()))
+    reply = frame(dict(schema='C11_FRESH_POLICY_CONSUME_REPLY_V1' if consumes else 'C11_POLICY_REPLY_V1',
+                       status=status.hex(), signature=signature.hex()))
     blocking = os.get_blocking(reply_fd)
     os.set_blocking(reply_fd, False)
     try:
@@ -249,6 +268,63 @@ class MacStandingAttachSession:
                         raise ValueError('C11_HOST_STARTUP_DIAGNOSTIC_FRAME')
                     return 'NATIVE_RUN_ENTERED'
         raise RuntimeError('C11_HOST_NATIVE_RUN_NOT_ENTERED')
+
+
+class FreshEpochAttachSession(MacStandingAttachSession):
+    """Drive the separately reviewed fresh attach, never create or start it.
+
+    The qualified bootstrap supplies an independent readback of this exact
+    attached OCI/config/volume identity. Request frames never supply trust.
+    """
+    def __init__(self, receipt_sha256, *, broker, approved_binding, read_binding):
+        from copy import deepcopy
+        super().__init__(receipt_sha256)
+        expected={'container_id','runtime_image','new_volume_identity','publication_binding'}
+        if (type(approved_binding) is not dict or set(approved_binding)!=expected
+                or any(type(approved_binding[k]) is not str or not _HASH.fullmatch(approved_binding[k])
+                       for k in expected-{'runtime_image'})
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}',approved_binding.get('runtime_image',''))):
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        self._broker=broker
+        self._binding=deepcopy(approved_binding)
+        self._read_binding=read_binding
+        self._probe=None
+        self._require_binding()
+
+    def _require_binding(self):
+        if self._read_binding()!=self._binding:
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+
+    def __call__(self,challenge,digest):
+        self._require_binding()
+        if self._probe is not None or self._seen or digest!=self._receipt_sha256:
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        response=self._broker(challenge,digest)
+        self._require_binding()
+        self._probe=challenge
+        return response
+
+    def consume_signed(self,challenge,digest,nonce,volume,scope):
+        self._require_binding()
+        if (challenge!=self._probe or self._seen or digest!=self._receipt_sha256
+                or volume!=self._binding['new_volume_identity']):
+            raise PermissionError('C11_HOST_FRESH_ATTACH_BINDING')
+        response=self._broker.consume_signed(challenge,digest,nonce,volume,scope)
+        self._require_binding()
+        # The inherited diagnostic gate only opens after committed consume,
+        # not on the liveness probe or on a worker's unsupported readiness.
+        self._seen.add(challenge)
+        return response
+
+    def _exchange(self,request_fd,reply_fd,timeout,allow_eof):
+        return relay_fresh_policy_exchange(request_fd,reply_fd,self,timeout_s=timeout,
+                                           allow_clean_eof=allow_eof)
+
+    def await_native_run(self,request_fd,reply_fd,diagnostic_fd,*,timeout_s=45):
+        self._require_binding()
+        result=super().await_native_run(request_fd,reply_fd,diagnostic_fd,timeout_s=timeout_s)
+        self._require_binding()
+        return result
 
 
 def serve_policy_connection(sock, *, allowed_uid, verified_receipt, issue, peer_ids=_darwin_peer_ids):
@@ -648,6 +724,130 @@ def serve_enrolled_mac_paper_release_once(receipt, signature, *, expected, relea
     digest = sha256(receipt).hexdigest()
     serve_mac_launchd_policy_once(allowed_uid=allowed_uid,
         verified_receipt=lambda request_digest: request_digest == digest, issue=respond)
+
+
+def bind_verified_fresh_epoch_broker(receipt, signature, *, expected, read_policy,
+                                     verify_ticket, sign_policy, now_ms, open_registry):
+    """Protected host responder for a single independently reviewed fresh scope.
+
+    Load callbacks only at trusted bootstrap: the wire can supply a challenge
+    and ticket identity, never a key, pathname, binding or authority. The
+    registry is pre-provisioned and shared across accounts; never create an
+    authority store on demand. Consumption is separate from witness issuance.
+    """
+    from contextlib import closing
+    from copy import deepcopy
+    from hashlib import sha256
+    import sqlite3
+    from threading import RLock
+    from independent_release_review import digest
+
+    denied='C11_HOST_FRESH_EPOCH_AUTHORITY_DENIED'
+    purpose='paper_only_fresh_epoch'
+    if (type(receipt) is not bytes or not 1<=len(receipt)<=8192
+            or type(signature) is not bytes or not 8<=len(signature)<=72
+            or type(expected) is not dict):
+        raise PermissionError(denied)
+    pinned=deepcopy(expected)
+    ticket_hash=sha256(receipt).hexdigest()
+    try:
+        doc=json.loads(receipt)
+        scope_hash=digest(pinned['scope'])
+        volume=pinned['scope']['new_volume_identity']
+        nonce=pinned['owner_nonce']
+        if (frame(doc)[:-1]!=receipt or doc['schema']!='C11_PAPER_FRESH_EPOCH_RELEASE_V1'
+                or doc['operation']!=purpose or doc['owner_nonce']!=nonce or doc['scope_digest']!=scope_hash
+                or not all(type(x) is str and _HASH.fullmatch(x) for x in (volume,nonce,scope_hash))):
+            raise ValueError
+    except (TypeError,KeyError,ValueError) as exc:
+        raise PermissionError(denied) from exc
+
+    def demand_current():
+        now=now_ms()
+        if (type(now) is not int or not doc['issued_ms']<=now<doc['expires_ms']
+                or verify_ticket(receipt,signature,deepcopy(pinned),now) is not True):
+            raise PermissionError(denied)
+        policy=read_policy()
+        if (type(policy) is not dict or policy.get('schema')!='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1'
+                or policy.get('operation')!=purpose or policy.get('state')!='active'
+                or policy.get('owner_nonce')!=nonce or policy.get('scope_digest')!=scope_hash
+                or policy.get('policy_revision')!=pinned['policy_revision']
+                or not policy['starts_ms']<=now<policy['expires_ms']
+                or digest(policy)!=pinned['policy_digest']):
+            raise PermissionError(denied)
+        return now,min(doc['expires_ms'],policy['expires_ms'],now+5000)
+
+    def demand_unused(db):
+        if db.execute('SELECT 1 FROM spent_fresh_epoch WHERE nonce=? OR volume=?',
+                      (nonce,volume)).fetchone() is not None:
+            raise PermissionError(denied)
+
+    class BoundBroker:
+        def __init__(self):
+            self._lock=RLock()
+            self._pending=None
+
+        def __call__(self,challenge,digest_requested):
+            if type(challenge) is not str or not _HASH.fullmatch(challenge) or digest_requested!=ticket_hash:
+                raise PermissionError(denied)
+            with self._lock:
+                self._pending=None
+                observed,expires=demand_current()
+                try:
+                    with closing(open_registry()) as db:
+                        demand_unused(db)
+                    status=frame(dict(schema='C11_PAPER_FRESH_EPOCH_CURRENT_POLICY_V1',
+                        operation=purpose,state='active',owner_nonce=nonce,ticket_sha256=ticket_hash,
+                        challenge=challenge,observed_ms=observed,expires_ms=expires))[:-1]
+                    signed=sign_policy(status)
+                    now,_=demand_current()
+                    if not (observed<=now<expires and type(signed) is bytes and 8<=len(signed)<=72):
+                        raise PermissionError(denied)
+                    with closing(open_registry()) as db:
+                        demand_unused(db)
+                except sqlite3.Error as exc:
+                    raise PermissionError(denied) from exc
+                self._pending=(challenge,expires)
+                return status,signed
+
+        def consume(self,*args):
+            self.consume_signed(*args)
+            return True
+
+        def consume_signed(self,challenge,digest_requested,nonce_requested,volume_requested,scope_requested):
+            with self._lock:
+                pending,self._pending=self._pending,None
+                if (pending is None or challenge!=pending[0]
+                        or (digest_requested,nonce_requested,volume_requested,scope_requested)
+                            !=(ticket_hash,nonce,volume,scope_hash)):
+                    raise PermissionError(denied)
+                try:
+                    with closing(open_registry()) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        now,_=demand_current()
+                        if not now<pending[1]:
+                            raise PermissionError(denied)
+                        demand_unused(db)
+                        status=frame(dict(schema='C11_PAPER_FRESH_EPOCH_CONSUMED_V1',operation=purpose,
+                            owner_nonce=nonce,ticket_sha256=ticket_hash,new_volume_identity=volume,
+                            scope_digest=scope_hash,challenge=challenge,at_ms=now))[:-1]
+                        signed=sign_policy(status)
+                        checked,_=demand_current()
+                        if (not now<=checked<pending[1] or type(signed) is not bytes
+                                or not 8<=len(signed)<=72):
+                            raise PermissionError(denied)
+                        db.execute('INSERT INTO spent_fresh_epoch (nonce,ticket,volume,scope) VALUES (?,?,?,?)',
+                                   (nonce,ticket_hash,volume,scope_hash))
+                        db.commit()
+                except sqlite3.Error as exc:
+                    raise PermissionError(denied) from exc
+                return status,signed
+
+        def serve(self,accepted_client,*,allowed_uid):
+            return serve_policy_connection(accepted_client,allowed_uid=allowed_uid,
+                verified_receipt=lambda offered:offered==ticket_hash,issue=self)
+
+    return BoundBroker()
 
 
 def check_mac_helper_package(plist_bytes, helper_bytes, *, expected_sha256, verified_code_identity):

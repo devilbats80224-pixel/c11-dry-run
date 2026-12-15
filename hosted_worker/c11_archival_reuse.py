@@ -33,6 +33,15 @@ FRESH_RUN=47457836669
 # Do not grant blanket reuse to these paths. The existing transitive-closure
 # verification below still rejects changes reachable by any archived entry.
 DOCKER_PAPER_STARTUP_ONLY = {
+    # Fresh-account-specific lock/lineage on the same native startup route.
+    # Exact startup files only; all historical entrypoints must still have
+    # unchanged direct and transitive implementation below.
+    'hosted_worker/source/c11/paper_runtime.py': (
+        '138e45afc5d40de1eb0bcafcff1fa34e2288439726cd40f38d8df21eaefc780a',
+        '70d60fd0f297978ab4c94ed203082df8be63329a87797b4ecd94f449ede18143'),
+    'hosted_worker/source/c11_worker/v4_entry.py': (
+        'fa428218b39b94c2f561f159b0914e16c07c4edcaa138527a1d1e591fa520189',
+        '219189f814809b176a51b3f3e08ceeb6a4b77e5beced621062c003922a909f13'),
     'hosted_worker/source/c11_owned_modules/guarded_owner_child.py': (
         '4cc53b7bffdb7c6bc001d99a9de8ff3ecedf0785af783f573455937cd8552b84',
         '13818d5b515b9aeef5416a3d8ab3a8b3ef06fde11eaadac0c5e275b3aad65fbe'),
@@ -137,6 +146,18 @@ PAPER_HOLDING_REPLAY_NEW = {
         # Closed-hour recovery changes only the live paper continuity reader.
         '07757614624cff7bcb24f17f0cc31587dda2b695dfb0fc543b9d987e880e92f2',
     )),
+}
+
+
+# Exact new-only preflight helpers. They must be absent from the historical
+# base, byte-pinned on the candidate and outside the archived transitive graph.
+PAPER_FRESH_EPOCH_NEW = {
+    'hosted_worker/source/c11_worker/fresh_epoch_admission.py':
+        '974ef4dc0cfc4bc25e5c32cb5b042093bc6d3556d4cb38b0d0427a46a7d9b286',
+    'hosted_worker/source/c11_worker/fresh_epoch_readonly.py':
+        'c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+    'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
+        'be8b9550843f34add43d1fc6b0ebad50b053dce20f7582487cc368fd45aee269',
 }
 
 
@@ -394,6 +415,11 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
+        if path in PAPER_FRESH_EPOCH_NEW:
+            need(not run('git','ls-tree',base,'--',path)
+                 and sha256(show(exact,path)).hexdigest()==PAPER_FRESH_EPOCH_NEW[path],
+                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         if path in PAPER_HOLDING_REPLAY_NEW:
             need(paper_holding_module_verified(path,show(exact,path)),
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')

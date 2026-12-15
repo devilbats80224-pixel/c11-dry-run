@@ -125,3 +125,129 @@ def installed_policy_authorizer():
     return current_policy_authorizer(
         read_policy=lambda: protected_read(_read_protected_policy,_BASE+('standing.json',)),
         read_enrollment=lambda: protected_read(read_enrollment,_ENROLLMENT))
+
+
+def prepare_fresh_review(*, ci, backup, current, rollback, scope, predecessor,
+                         candidate_runtime, catalog_digest, verify_artifact, read_zero_proof):
+    """Bind a fresh-account review, never authorize, sign, stop, or start anything.
+
+    The caller must independently read CI provenance, the before/current old
+    ledger receipts, the deployed predecessor binding, and the frozen candidate
+    ledger proof. This planning function is not an installed protected issuer.
+    """
+    plan=plan_paper_launch(ci,backup,current,rollback)
+    require(all(r.get('state')=='EXACT_READONLY_RESTORE' for r in (backup,current)),
+            'C11_FRESH_HOST_OLD_BACKUP_TYPE')
+    pins=('old_snapshot_receipt_sha','new_volume_identity','native_row_zero_proof_sha','publication_binding')
+    roles=('ledger_identity','lock_identity','archive_identity')
+    hexdigest=lambda v: type(v) is str and re.fullmatch(r'[a-f0-9]{64}',v)
+    require(type(scope) is dict and set(scope)==set(pins+roles+('mode','dry_run','wallet_usdt','generation_floor'))
+            and scope['mode']=='FRESH_PAPER_EPOCH_V1' and scope['dry_run'] is True
+            and type(scope['wallet_usdt']) is int and scope['wallet_usdt']==1000
+            and type(scope['generation_floor']) is int and 0<scope['generation_floor']<2**53
+            and all(hexdigest(scope[k]) for k in pins)
+            and all(type(scope[k]) is list and len(scope[k])==2
+                    and all(type(x) is int and 0<x<2**64 for x in scope[k]) for k in roles)
+            and len({tuple(scope[k]) for k in roles})==3
+            and len({scope[k][0] for k in roles})==1, 'C11_FRESH_HOST_SCOPE_INVALID')
+    require(scope['old_snapshot_receipt_sha']==digest(backup),'C11_FRESH_HOST_OLD_BACKUP_MISMATCH')
+    require(type(predecessor) is dict and set(predecessor)=={'volume_identity','publication_binding','generation_floor','runtime_scope_sha'}
+            and hexdigest(predecessor['volume_identity']) and hexdigest(predecessor['runtime_scope_sha'])
+            and predecessor['volume_identity']!=scope['new_volume_identity']
+            and predecessor['publication_binding']==scope['publication_binding']
+            and type(predecessor['generation_floor']) is int
+            and predecessor['generation_floor']==scope['generation_floor'], 'C11_FRESH_HOST_PREDECESSOR_MISMATCH')
+    head, artifact=ci.get('head'),ci.get('github_artifact_digest')
+    require(type(head) is str and re.fullmatch(r'[a-f0-9]{40}',head)
+            and type(artifact) is str and re.fullmatch(r'sha256:[a-f0-9]{64}',artifact)
+            and all(hexdigest(v) for v in (candidate_runtime,catalog_digest))
+            and verify_artifact(ci)=='GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED', 'C11_FRESH_HOST_ARTIFACT_UNPROVEN')
+    evidence=read_zero_proof(scope)
+    expected_zero=dict(state='FRESH_NATIVE_EMPTY_READONLY',scope_digest=digest(scope),
+                       volume_identity=scope['new_volume_identity'],proof_sha=scope['native_row_zero_proof_sha'],
+                       wallet_usdt=1000,trades=0,orders=0,pending=0,held=0)
+    require(type(evidence) is dict and evidence==expected_zero and all(type(evidence[k]) is int
+            for k in ('wallet_usdt','trades','orders','pending','held')),'C11_FRESH_HOST_ZERO_PROOF_MISMATCH')
+    return dict(state='FRESH_PAPER_REVIEW_NOT_AUTHORIZED',operation='paper_only_fresh_epoch',bindings=dict(
+        scope_digest=digest(scope),candidate_runtime=candidate_runtime,catalog_digest=catalog_digest,
+        ci_evidence=digest(ci),old_backup=digest(backup),predecessor_digest=digest(predecessor),
+        proof_digest=digest(evidence),candidate_base_image=plan['image'],rollback_image=rollback))
+
+
+def prepare_fresh_authorization_expectation(*, review, scope, policy, now_ms):
+    """Map the independently reviewed scope to the worker's expected wire fields.
+
+    The future protected broker must load both review and owner intent under
+    its own trust and locks. This function never reads policy, signs, grants,
+    spends a nonce, or uses the running service.
+    """
+    refused='C11_FRESH_HOST_OWNER_INTENT_MISMATCH'
+    require(type(review) is dict and set(review)=={'state','operation','bindings'}
+            and review['state']=='FRESH_PAPER_REVIEW_NOT_AUTHORIZED'
+            and review['operation']=='paper_only_fresh_epoch',refused)
+    b=review['bindings']
+    require(type(b) is dict and set(b)=={'scope_digest','candidate_runtime','catalog_digest','ci_evidence',
+                'old_backup','predecessor_digest','proof_digest','candidate_base_image','rollback_image'}
+            and all(type(v) is str and re.fullmatch(
+                r'sha256:[a-f0-9]{64}' if k.endswith('_image') else r'[a-f0-9]{64}',v)
+                for k,v in b.items()),refused)
+    require(type(scope) is dict and scope.get('dry_run') is True
+            and type(scope.get('wallet_usdt')) is int and scope['wallet_usdt']==1000
+            and scope.get('mode')=='FRESH_PAPER_EPOCH_V1' and digest(scope)==b['scope_digest']
+            and scope.get('old_snapshot_receipt_sha')==b['old_backup'],refused)
+    require(type(policy) is dict and set(policy)=={'schema','operation','state','review_digest',
+            'scope_digest','policy_revision','owner_nonce','starts_ms','expires_ms'}
+            and policy['schema']=='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1'
+            and policy['operation']==review['operation'] and policy['state']=='active'
+            and policy['review_digest']==digest(review) and policy['scope_digest']==b['scope_digest']
+            and type(policy['owner_nonce']) is str and re.fullmatch(r'[a-f0-9]{64}',policy['owner_nonce'])
+            and type(policy['policy_revision']) is int and 0<policy['policy_revision']<2**53
+            and type(now_ms) is int and all(type(policy[k]) is int for k in ('starts_ms','expires_ms'))
+            and 0<=policy['starts_ms']<=now_ms<policy['expires_ms']<=policy['starts_ms']+120_000,refused)
+    expected=dict(scope=json.loads(json.dumps(scope)),candidate_runtime=b['candidate_runtime'],
+                  catalog_digest=b['catalog_digest'],ci_evidence=b['ci_evidence'],
+                  rollback_image=b['rollback_image'],owner_nonce=policy['owner_nonce'],
+                  policy_revision=policy['policy_revision'],policy_digest=digest(policy))
+    return {'state':'FRESH_PAPER_EXPECTATION_NOT_AUTHORIZED','expected':expected}
+
+
+def issue_fresh_protected_ticket(*, review, scope, read_protected_policy, read_enrolled_trust,
+                                 clock_ms, sign_release, verify_signature):
+    """Produce a fresh release only from trusted host capabilities.
+
+    The protected caller independently obtains review and enrolled trust,
+    and pins the signer. None are accepted from worker IPC. No signing key,
+    policy or registry is opened here; deployment must provision that trust.
+    """
+    reason='C11_FRESH_PROTECTED_SIGNING_REFUSED'
+    encode=lambda d:json.dumps(d,sort_keys=True,separators=(',',':')).encode('ascii')
+    policy=read_protected_policy()
+    trust=read_enrolled_trust()
+    now=clock_ms()
+    expected=prepare_fresh_authorization_expectation(review=review,scope=scope,
+                                                       policy=policy,now_ms=now)['expected']
+    require(type(trust) is dict and set(trust)=={'schema','release_public_key','policy_public_key','history_quarantine'}
+            and trust['schema']=='C11_FRESH_DETACHED_TRUST_V1'
+            and all(type(trust[k]) is str and re.fullmatch('(?:[0-9a-f]{64}|04[0-9a-f]{128})',trust[k])
+                    for k in ('release_public_key','policy_public_key'))
+            and trust['release_public_key']!=trust['policy_public_key']
+            and type(trust['history_quarantine']) is list
+            and all(type(v) is str and bool(v) for v in trust['history_quarantine'])
+            and len(set(trust['history_quarantine']))==len(trust['history_quarantine']),reason)
+    expiry=min(policy['expires_ms'],now+120_000)
+    release=bytes.fromhex(trust['release_public_key'])
+    fields={k:v for k,v in expected.items() if k!='scope'} | dict(schema='C11_PAPER_FRESH_EPOCH_RELEASE_V1',
+                operation='paper_only_fresh_epoch',issuer=sha256(release).hexdigest(),
+                scope_digest=digest(expected['scope']),issued_ms=now,expires_ms=expiry)
+    ticket=encode(fields)
+    packet=encode(dict(schema='C11_FRESH_EPOCH_ENVELOPE_PREFLIGHT_V1',release_pin=trust['release_public_key'],
+                       expected=expected,ticket_hex=ticket.hex()))
+    policy_pin,trust_digest=digest(policy),digest(trust)
+    signature=sign_release(packet)
+    checked=clock_ms()
+    require(type(signature) is bytes and 8<=len(signature)<=72
+            and type(checked) is int and now<=checked<expiry
+            and digest(read_protected_policy())==policy_pin and digest(read_enrolled_trust())==trust_digest
+            and verify_signature(ticket,signature,release) is True,reason)
+    return dict(state='FRESH_PAPER_SIGNED_NOT_STARTED',expected=expected,ticket=ticket.hex(),
+                signature=signature.hex(),enrolled_trust_sha=trust_digest)

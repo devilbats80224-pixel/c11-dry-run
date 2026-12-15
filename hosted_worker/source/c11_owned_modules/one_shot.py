@@ -140,3 +140,88 @@ class DockerPaperOneShot(OneShot):
     def _check_binding(self):
         if json.loads(self.doc)['ledger_digest']!=native_ledger_binding():
             raise Hold('C11_DOCKER_PAPER_HANDOFF_LEDGER_MISMATCH')
+
+
+class FreshDockerPaperOneShot:
+    """Fresh detached activation through the original native writer only."""
+    def __init__(self,scope,expected,ticket,signature,release_key,policy_key,backup,clock,wire):
+        from copy import deepcopy
+        from standing_launch_wire import PolicyWire
+        if type(wire) is not PolicyWire or release_key==policy_key:
+            raise Hold('C11_FRESH_NATIVE_PROOF_REFUSED')
+        self.scope=scope
+        self.expected=deepcopy(expected)
+        self.manifest,self.catalog=expected['candidate_runtime'],expected['catalog_digest']
+        self.ticket,self.signature,self.release_key,self.policy_key=ticket,signature,release_key,policy_key
+        self.backup,self.clock,self.wire,self.owner=backup,clock,wire,get_ident()
+        self._committed_instant=None
+
+    def _check_current(self):
+        from fresh_epoch_receipt import inspect_signed_fresh_ticket
+        instant=self.clock() if self._committed_instant is None else self._committed_instant
+        verified=inspect_signed_fresh_ticket(self.ticket,self.signature,self.release_key,self.expected,instant)
+        if get_ident()!=self.owner or verified is None:
+            raise Hold('C11_FRESH_NATIVE_PROOF_REFUSED')
+        return verified
+
+    def _check_binding(self):
+        from startup_status import ARCHIVE
+        for path,role in ((LEDGER,'ledger_identity'),(LOCK,'lock_identity'),(ROOT/ARCHIVE,'archive_identity')):
+            if list(private_identity(path))!=self.expected['scope'][role]:
+                raise Hold('C11_FRESH_NATIVE_PROOF_REFUSED')
+
+    def check_lineage(self,state):
+        from fresh_epoch_readonly import verify_fresh_epoch
+        outer=self.scope.outer
+        if (type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked
+                or outer.fd!=state.fd or self.manifest!=outer.manifest or self.catalog!=outer.pin):
+            raise Hold('C11_EXISTING_OUTER_WRITER_REQUIRED')
+        state.check_locked()
+        self._check_current()
+        self._check_binding()
+        verify_fresh_epoch(ROOT,state.fd,self.expected['scope'],self.backup)
+
+    def consume(self,state):
+        from binding import canonical,load
+        from fresh_epoch_receipt import verify_fresh_policy_witness,verify_fresh_consumption
+        from secrets import token_hex
+        if self._committed_instant is not None:
+            raise Hold('C11_FRESH_NATIVE_PROOF_REFUSED')
+        self.check_lineage(state)
+        nonce=self.expected['owner_nonce']
+        if os.path.lexists(ROOT/('c11-fresh-epoch-'+nonce+'.consumed')):
+            raise Hold('C11_FRESH_NATIVE_ALREADY_CONSUMED')
+        start=self.clock()
+        verified=self._check_current()
+        challenge=token_hex(32)
+        digest=sha256(self.ticket).hexdigest()
+        status,sig=self.wire(challenge,digest)
+        if not verify_fresh_policy_witness(self.ticket,verified,challenge,status,sig,self.policy_key,self.clock()):
+            raise Hold('C11_FRESH_DETACHED_POLICY_REFUSED')
+        self.check_lineage(state)
+        fresh=self.expected['scope']
+        nonce=self.expected['owner_nonce']
+        status,sig=self.wire.consume_fresh(challenge,digest,nonce,fresh['new_volume_identity'],
+                                         sha256(canonical(fresh)).hexdigest())
+        if not verify_fresh_consumption(self.ticket,self.expected,status,sig,self.policy_key,
+                    started_ms=start,now_ms=self.clock(),challenge=challenge):
+            raise Hold('C11_FRESH_NATIVE_PROOF_REFUSED')
+        self.check_lineage(state)
+        stamp=load(status,4096)['at_ms']
+        receipt=canonical(dict(schema='C11_FRESH_DURABLE_CONSUMPTION_V1',status=status.hex(),signature=sig.hex()))
+        directory=os.open(ROOT,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY|os.O_CLOEXEC)
+        try:
+            state.check_locked()
+            fd=os.open('c11-fresh-epoch-'+nonce+'.consumed',
+                       os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=directory)
+            with os.fdopen(fd,'wb') as out:
+                out.write(receipt)
+                out.flush()
+                os.fsync(out.fileno())
+            os.fsync(directory)
+            state.check_locked()
+            self._check_binding()
+        finally:
+            os.close(directory)
+        self._committed_instant=stamp
+        return sha256(receipt).hexdigest()

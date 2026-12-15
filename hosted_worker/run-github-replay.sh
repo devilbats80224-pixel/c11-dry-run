@@ -134,6 +134,13 @@ else
         docker load -i "$artifact/image.tar.gz"
     fi
 fi
+if [ "$2" = build ] || [ "$2" = build-only ]; then
+    # Same archive as the independently attested OCI, without owner consent,
+    # enrollment, protected evidence files, registry, keys or live state.
+    python3 -I -B "$d/../release_regressions/package_a1_fresh_boot.py" "$artifact/a1-fresh-boot.pyz"
+    python3 -I -B "$d/../release_regressions/package_a1_fresh_boot.py" "$artifact/a1-fresh-supervise.pyz" --supervisor
+    (cd "$artifact" && sha256sum a1-fresh-boot.pyz a1-fresh-supervise.pyz >>SHA256SUMS)
+fi
 printf '%s\n' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$'
 test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$image arm64"
 runtime_pin=$(cat "$artifact/runtime.sha")
@@ -187,6 +194,9 @@ else
     printf 'C11_CURRENT_PACKAGE_LAUNCH_SNAPSHOT %s:%s\n' "$snapshot_source" "$snapshot_digest"
 fi
 if [ "$2" = build-only ]; then exit 0; fi
+if [ "$2" = build-proof ] || [ "$2" = build ]; then
+    sh "$d/check-fresh-epoch-package.sh" "$image" "$out" "$artifact"
+fi
 if [ "$2" = build-proof ]; then prepare_full_history; fi
 if [ "$2" = build ] || [ "$2" = build-proof ]; then
     oct_root=https://github.com/devilbats80224-pixel/c11-dry-run/releases/download/c11-ci-replay-fixtures-v1
