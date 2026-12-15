@@ -5,7 +5,8 @@ from shutil import copyfile
 import re
 import sys
 
-FILES = ('image.tar.gz','image.iid','runtime.sha','source.sha','input.tgz','warm-input.tgz')
+FILES = ('image.tar.gz','image.iid','runtime.sha','source.sha','input.tgz','warm-input.tgz',
+         'a1-fresh-boot.pyz','a1-fresh-supervise.pyz')
 
 
 class EnvelopeError(ValueError):
