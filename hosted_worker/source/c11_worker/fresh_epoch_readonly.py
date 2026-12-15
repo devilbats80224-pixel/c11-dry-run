@@ -21,6 +21,12 @@ IDENTITY = 'C11_FRESH_EPOCH_IDENTITY'
 OLD_SNAPSHOT = 'C11_FRESH_EPOCH_OLD_SNAPSHOT'
 LEDGER_EMPTY = 'C11_FRESH_EPOCH_LEDGER_EMPTY'
 OBSERVER_BINDING = 'C11_FRESH_EPOCH_OBSERVER_BINDING'
+PRIOR_STATE = 'C11_FRESH_EPOCH_PRIOR_STATE'
+# A new account must have no older submission, sizing, risk or native-market
+# state copiable from the old writable account. Public inputs are separate.
+_PRIOR_ACCOUNT_DATABASES = ('intents.sqlite', 'paper-evidence.sqlite', 'hard-stop.sqlite', 'causal-candles.sqlite')
+_SQLITE_SUFFIXES = ('', '-wal', '-shm', '-journal')
+
 
 
 def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_receipt):
@@ -46,6 +52,18 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
             raise Refused(IDENTITY) from exc
         need(os.path.samestat(fd, file_info(lock, IDENTITY)), IDENTITY)
 
+    def check_no_prior_account_state():
+        for basename in _PRIOR_ACCOUNT_DATABASES:
+            for suffix in _SQLITE_SUFFIXES:
+                try:
+                    # lstat also sees a broken link and never follows it.
+                    (root / (basename + suffix)).lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise Refused(PRIOR_STATE) from exc
+                raise Refused(PRIOR_STATE)
+
     def query(path, sql, args, failure):
         try:
             with closing(sqlite3.connect(quiet_readonly_uri(path), uri=True, timeout=1)) as db:
@@ -55,6 +73,7 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
             raise Refused(failure) from exc
 
     match_files()
+    check_no_prior_account_state()
     need(query(ledger, 'SELECT (SELECT COUNT(*) FROM trades), (SELECT COUNT(*) FROM orders)',
                (), LEDGER_EMPTY) == [(0, 0)], LEDGER_EMPTY)
     dev, inode = scope['ledger_identity']
@@ -69,3 +88,4 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
     need(bound and query(archive, 'SELECT COUNT(*) FROM native_position_sample', (),
                          OBSERVER_BINDING) == [(0,)], OBSERVER_BINDING)
     match_files()
+    check_no_prior_account_state()

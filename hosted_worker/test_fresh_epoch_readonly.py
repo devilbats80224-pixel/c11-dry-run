@@ -84,6 +84,22 @@ class Validation(unittest.TestCase):
             with closing(sqlite3.connect(self.ledger)) as db, db:
                 db.execute(f'DELETE FROM {table}')
 
+    def test_no_old_intents_or_runtime_risk_state_even_if_trades_empty(self):
+        for name in ('intents.sqlite', 'paper-evidence.sqlite-wal', 'hard-stop.sqlite',
+                     'causal-candles.sqlite-journal'):
+            wrong = self.root / name
+            wrong.touch(mode=0o600)
+            try:
+                with self.assertRaisesRegex(Refused, 'C11_FRESH_EPOCH_PRIOR_STATE'):
+                    self.check()
+            finally:
+                wrong.unlink()
+
+    def test_resume_journal_symlink_must_fail_even_if_dangling(self):
+        (self.root / 'intents.sqlite').symlink_to(self.root / 'absent-old-db')
+        with self.assertRaisesRegex(Refused, 'C11_FRESH_EPOCH_PRIOR_STATE'):
+            self.check()
+
     def test_bad_lock_stale_inode(self):
         self.lock.rename(self.root / 'prior')
         self.lock.touch(mode=0o600)
