@@ -196,5 +196,33 @@ class FreshAccountReview(unittest.TestCase):
                 issue_fresh_protected_ticket(**kwargs)
         self.assertEqual(len(calls),1)
 
+    def test_fresh_operator_registration_preview_cannot_replace_or_authorize(self):
+        from independent_release_review import digest
+        from mac_admin_registration import preview_fresh_operator_enrollment
+        scope=dict(mode='FRESH_PAPER_EPOCH_V1',dry_run=True,wallet_usdt=1000,
+                   old_snapshot_receipt_sha=digest(BACKUP),new_volume_identity='8'*64,
+                   ledger_identity=[1,11],lock_identity=[1,12],archive_identity=[1,13],
+                   native_row_zero_proof_sha='9'*64,publication_binding='a'*64,generation_floor=12)
+        review=self.make()
+        owner_intent=dict(schema='C11_PAPER_FRESH_EPOCH_OWNER_INTENT_V1',operation='paper_only_fresh_epoch',
+            state='active',review_digest=digest(review),scope_digest=digest(scope),policy_revision=3,
+            owner_nonce='4'*64,starts_ms=1000,expires_ms=5000)
+        trust=dict(schema='C11_FRESH_DETACHED_TRUST_V1',release_public_key='04'+'1'*128,
+                   policy_public_key='04'+'2'*128,history_quarantine=['RETAINED'])
+        pins=dict(service_artifact_sha256='a'*64,native_release_signer_sha256='b'*64,
+                  native_policy_signer_sha256='c'*64,native_verifier_sha256='d'*64,
+                  fresh_registry_schema_sha256='e'*64)
+        request=dict(review=review,scope=scope,owner_intent=owner_intent,trust=trust,now_ms=1400,
+                    reviewed_artifacts=pins,read_existing_registration=lambda:dict(standing='present_preserve',fresh='absent'))
+        result=preview_fresh_operator_enrollment(**request)
+        self.assertFalse(result['authorizes_enrollment'])
+        self.assertFalse(result['authorizes_dry_run'])
+        self.assertTrue(result['request']['preserve_existing_registration'])
+        for bad in (dict(standing='present_replace',fresh='absent'),dict(standing='present_preserve',fresh='present')):
+            with self.assertRaises(PermissionError):
+                preview_fresh_operator_enrollment(**(request|{'read_existing_registration':lambda:bad}))
+        with self.assertRaises(ValueError):
+            preview_fresh_operator_enrollment(**(request|{'owner_intent':owner_intent|{'operation':'paper_only_cutover'}}))
+
 if __name__=='__main__':
     unittest.main()

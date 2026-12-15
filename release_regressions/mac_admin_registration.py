@@ -218,3 +218,40 @@ def register_installed():
         if type(exc) is PermissionError and str(exc).startswith('C11_MAC_ADMIN_'):
             raise
         raise PermissionError(_DENIED) from None
+
+
+def preview_fresh_operator_enrollment(*, review, scope, owner_intent, trust, now_ms,
+                                      reviewed_artifacts, read_existing_registration):
+    """Isolated, read-only administrator handoff; not a registration or key grant.
+
+    reviewed_artifacts must arrive from independent artifact verification,
+    not from the package requesting trust. An installed standing service is
+    explicitly never considered absent or replaceable by this review.
+    """
+    from independent_release_review import digest,prepare_fresh_authorization_expectation
+    expected=prepare_fresh_authorization_expectation(review=review,scope=scope,
+                                                       policy=owner_intent,now_ms=now_ms)['expected']
+    if (type(trust) is not dict or set(trust)!={'schema','release_public_key','policy_public_key','history_quarantine'}
+            or trust['schema']!='C11_FRESH_DETACHED_TRUST_V1'
+            or any(type(trust[k]) is not str or not re.fullmatch('04[0-9a-f]{128}',trust[k])
+                   for k in ('release_public_key','policy_public_key'))
+            or trust['release_public_key']==trust['policy_public_key']
+            or type(trust['history_quarantine']) is not list
+            or any(type(x) is not str or not x for x in trust['history_quarantine'])
+            or len(set(trust['history_quarantine']))!=len(trust['history_quarantine'])):
+        raise PermissionError(_DENIED)
+    names={'service_artifact_sha256','native_release_signer_sha256','native_policy_signer_sha256',
+           'native_verifier_sha256','fresh_registry_schema_sha256'}
+    if (type(reviewed_artifacts) is not dict or set(reviewed_artifacts)!=names
+            or any(type(v) is not str or not re.fullmatch('[0-9a-f]{64}',v) for v in reviewed_artifacts.values())):
+        raise PermissionError(_DENIED)
+    registered=read_existing_registration()
+    if type(registered) is not dict or set(registered)!={'standing','fresh'} or registered['fresh']!='absent' \
+       or registered['standing'] not in ('absent','present_preserve'):
+        raise PermissionError(_DENIED)
+    return dict(state='C11_FRESH_OPERATOR_REVIEW_NOT_REGISTERED',
+                authorizes_enrollment=False,authorizes_dry_run=False,
+                request=dict(operation='register_isolated_fresh_paper_realm',
+                  purpose='paper_only_fresh_epoch',preserve_existing_registration=True,
+                  reviewed_scope_sha256=digest(expected['scope']),owner_intent_sha256=expected['policy_digest'],
+                  enrolled_public_trust_sha256=digest(trust),reviewed_artifacts=dict(reviewed_artifacts)))
