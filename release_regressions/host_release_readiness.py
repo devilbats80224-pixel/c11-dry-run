@@ -245,6 +245,51 @@ def verify_github_provenance(checked, artifact, signer_revision, *, gh_cli, stag
     return 'GITHUB_RELEASE_PROVENANCE_VERIFIED_NOT_AUTHORIZED'
 
 
+def verify_fresh_host_payload(checked, artifact, signer_revision, *, gh_cli):
+    """Read attested Linux installable bytes; never enroll or promote a role."""
+    import os
+    import stat
+
+    denied='C11_A1_FRESH_HOST_PAYLOAD_INVALID'
+    source=checked.get('packaged_source') if type(checked) is dict else None
+    require(type(source) is str and SHA.fullmatch(source), denied)
+    names={'image.tar.gz','image.iid','runtime.sha','source.sha','input.tgz','warm-input.tgz',
+           'a1-fresh-boot.pyz','a1-fresh-supervise.pyz'}
+    pin=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    try:
+        with os.fdopen(os.open(artifact,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+            before=os.fstat(stream.fileno())
+            require(stat.S_ISREG(before.st_mode) and before.st_nlink==1,denied)
+            verify_github_provenance(checked,artifact,signer_revision,gh_cli=gh_cli)
+            require(pin(before)==pin(artifact.stat()),denied)
+            with zipfile.ZipFile(stream) as arc:
+                listing=arc.infolist()
+                require(len(listing)==len(names)+1 and {i.filename for i in listing}==names|{'SHA256SUMS'}
+                        and all(not i.is_dir() and (i.external_attr >> 16)&0o170000 in (0,0o100000)
+                                for i in listing),denied)
+                def read(name,maximum):
+                    require(0<arc.getinfo(name).file_size<=maximum,denied)
+                    return arc.read(name)
+                require(read('source.sha',41)==(source+'\n').encode('ascii'),denied)
+                lines=read('SHA256SUMS',1024).decode('ascii').splitlines()
+                entries=[re.fullmatch('([a-f0-9]{64})  ([a-z0-9.-]+)',line) for line in lines]
+                require(len(entries)==len(names) and all(entries),denied)
+                seals={m[2]:m[1] for m in entries}
+                require(set(seals)==names,denied)
+                output={}
+                for name,field in (('a1-fresh-boot.pyz','launcher_sha256'),
+                                   ('a1-fresh-supervise.pyz','supervisor_sha256')):
+                    digest=sha256(read(name,1048576)).hexdigest()
+                    require(digest==seals[name],denied)
+                    output[field]=digest
+            require(pin(before)==pin(os.fstat(stream.fileno()))==pin(artifact.stat()),denied)
+    except (OSError,UnicodeError,zipfile.BadZipFile,RuntimeError) as exc:
+        raise ReadinessError(denied) from exc
+    return dict(state='A1_FRESH_HOST_PAYLOAD_VERIFIED_NOT_AUTHORIZED',
+                readback=output,packaged_source=source,merged=checked['merged'],
+                archive_digest=checked['github_artifact_digest'])
+
+
 def discover_release():
     branch=f'repos/{REPO}/branches/main'
     info=gh('api',branch)
@@ -369,7 +414,7 @@ def inspect(pr_number, run_id, downloaded, repo, local_image=None):
     require(len(expected_parents)==3 and expected_parents[0]==package_source and expected_parents[2]==head,
             'C11_HOST_SYNTHETIC_MERGE_PARENTS_MISMATCH')
     result=verify(pr,run,names,head,merged,expected_parents[0],package_source,tree(repo,merged),tree(repo,package_source))
-    return dict(result,github_artifact_digest=expected,github_artifact_id=artifacts[0]['id'],
+    return dict(result,packaged_source=package_source,github_artifact_digest=expected,github_artifact_id=artifacts[0]['id'],
                 packaged_config_id=pinned_image,packaged_manifest_id=manifest_id,verified_local_image_id=local_image)
 
 
@@ -382,17 +427,25 @@ if __name__=='__main__':
     p.add_argument('--discover-only',action='store_true',help='Find exact protected-main PR and CI without fetching an image')
     p.add_argument('--local-image', help='Compare an already-loaded image by immutable ID, read-only')
     p.add_argument('--attestation-signer-revision', help='Verify the same archive against a separately enrolled workflow revision')
+    p.add_argument('--fresh-linux-host',action='store_true',
+                   help='Read exact attested fresh Linux package digests, not authority or enrollment')
+    p.add_argument('--attestation-gh',help='Absolute trusted gh executable path for Linux proof')
     a=p.parse_args()
     try:
         if a.discover_only:
-            if any(v is not None for v in (a.pr,a.run,a.artifact,a.repository,a.local_image)):
+            if any(v is not None for v in (a.pr,a.run,a.artifact,a.repository,a.local_image,a.attestation_gh)) or a.fresh_linux_host:
                 p.error('discovery does not accept caller-selected release inputs')
             print(json.dumps(discover_release(),sort_keys=True))
         else:
             if any(v is None for v in (a.pr,a.run,a.artifact,a.repository)) or a.pr<=0 or a.run<=0:
                 p.error('positive PR, run, artifact and repository required')
             checked=inspect(a.pr,a.run,a.artifact,a.repository,a.local_image)
-            if a.attestation_signer_revision is not None:
+            if a.fresh_linux_host:
+                if a.attestation_signer_revision is None or a.attestation_gh is None:
+                    p.error('fresh Linux proof requires reviewed signer revision and absolute gh')
+                checked=verify_fresh_host_payload(checked,a.artifact,a.attestation_signer_revision,
+                                                 gh_cli=a.attestation_gh)
+            elif a.attestation_signer_revision is not None:
                 checked['attestation']=verify_github_provenance(checked,a.artifact,
                     a.attestation_signer_revision,gh_cli='/opt/homebrew/bin/gh')
             print(json.dumps(checked,sort_keys=True))

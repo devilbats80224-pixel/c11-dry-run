@@ -55,6 +55,46 @@ class TestHostProof(unittest.TestCase):
                 with self.assertRaisesRegex(ReadinessError,'ATTESTATION_ARTIFACT_CHANGED'):
                     verify_github_provenance(checked,artifact,signer,gh_cli=tool)
 
+    def test_fresh_linux_host_attested_bytes_without_enrollment(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from host_release_readiness import verify_fresh_host_payload
+        from package_a1_fresh_boot import build
+
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            boot=root/'a1-fresh-boot.pyz'
+            supervisor=root/'a1-fresh-supervise.pyz'
+            build(boot)
+            build(supervisor, supervisor=True)
+            bodies={boot.name:boot.read_bytes(),supervisor.name:supervisor.read_bytes(),
+                    'image.tar.gz':b'OCI','image.iid':b'expected','runtime.sha':b'pin',
+                    'source.sha':(HEAD+'\n').encode(),'input.tgz':b'paper','warm-input.tgz':b'warm'}
+            seal=''.join(f'{sha256(value).hexdigest()}  {name}\n' for name,value in bodies.items())
+            artifact=root/'sealed.zip'
+            for mode in ('ok','tampered','extra','wrong-source'):
+                with zipfile.ZipFile(artifact,'w') as zipped:
+                    for name,value in bodies.items():
+                        if mode=='tampered' and name==boot.name:
+                            value=b'substitute after manifest'
+                        zipped.writestr(name,value)
+                    zipped.writestr('SHA256SUMS',seal)
+                    if mode=='extra':
+                        zipped.writestr('registration.json',b'{}')
+                checked=dict(state='CHECKS_VERIFIED_NOT_AUTHORIZED',merged=MAIN,
+                    packaged_source=('7'*40 if mode=='wrong-source' else HEAD),
+                    github_artifact_digest='sha256:'+sha256(artifact.read_bytes()).hexdigest())
+                with patch('host_release_readiness.command',return_value='verified'):
+                    if mode=='ok':
+                        out=verify_fresh_host_payload(checked,artifact,'8'*40,gh_cli='/usr/bin/gh')
+                        self.assertEqual(out['state'],'A1_FRESH_HOST_PAYLOAD_VERIFIED_NOT_AUTHORIZED')
+                        self.assertEqual(out['readback']['launcher_sha256'],sha256(bodies[boot.name]).hexdigest())
+                        self.assertEqual(out['readback']['supervisor_sha256'],sha256(bodies[supervisor.name]).hexdigest())
+                    else:
+                        with self.assertRaisesRegex(ReadinessError,'C11_A1_FRESH_HOST_'):
+                            verify_fresh_host_payload(checked,artifact,'8'*40,gh_cli='/usr/bin/gh')
+
     def test_mac_provenance_cannot_reuse_worker_signer_or_predicate(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
