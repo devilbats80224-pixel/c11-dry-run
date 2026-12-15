@@ -140,6 +140,18 @@ PAPER_HOLDING_REPLAY_NEW = {
 }
 
 
+# Exact new-only preflight helpers. They must be absent from the historical
+# base, byte-pinned on the candidate and outside the archived transitive graph.
+PAPER_FRESH_EPOCH_NEW = {
+    'hosted_worker/source/c11_worker/fresh_epoch_admission.py':
+        '37c7421496165d405745fd17a6fd993c6dcf3c8d04b37ea36b0127a5186b4431',
+    'hosted_worker/source/c11_worker/fresh_epoch_readonly.py':
+        'cbe8c4bb00597b8e211f2b44e22467e4d7fb17880109d43a7ab3d935c1968444',
+    'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
+        'b4c3c1efeee84d7ae092f1a8958912499ce88451957b510de1e79db95e66d72b',
+}
+
+
 def paper_holding_module_verified(path, content):
     # The archived base did not have this module. These exact bytes still
     # have to be unreachable from every archived entry point below.
@@ -394,6 +406,11 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
+        if path in PAPER_FRESH_EPOCH_NEW:
+            need(not run('git','ls-tree',base,'--',path)
+                 and sha256(show(exact,path)).hexdigest()==PAPER_FRESH_EPOCH_NEW[path],
+                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         if path in PAPER_HOLDING_REPLAY_NEW:
             need(paper_holding_module_verified(path,show(exact,path)),
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
