@@ -46,10 +46,10 @@ def serve_a1_guarded_fresh_attach(*, read_operator_review, read_final_oci, read_
         exact=dict(state='C11_A1_FRESH_TARGET_AND_OLD_ARCHIVE_RECONCILED',
             incumbent_backup_sha256=bindings['old_backup'],new_volume_identity=scope['new_volume_identity'],
             zero_rows_proof_sha256=scope['native_row_zero_proof_sha'],old_writer_count=0,
-            fresh_writer_count=1,orders_pending=0,unconfirmed=0)
+            fresh_writer_count=1,positions_open=0,orders_pending=0,unconfirmed=0)
         if (type(accounts) is not dict or accounts!=exact or
             any(type(accounts[k]) is not int for k in ('old_writer_count','fresh_writer_count',
-                                                       'orders_pending','unconfirmed'))):
+                                                       'positions_open','orders_pending','unconfirmed'))):
             raise PermissionError(_DENIED)
     assert_protected_host()
     read_registration=prepared.pop('read_installed_registration')

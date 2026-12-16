@@ -24,7 +24,7 @@ set -- --mount "type=bind,src=$artifact/a1-fresh-supervise.pyz,dst=/ci/a1-fresh-
 for test in "$d"/test_fresh_epoch_*.py; do
     set -- "$@" --mount "type=bind,src=$test,dst=/ci/${test##*/},readonly"
 done
-for host in a1_fresh_boot.py fresh_policy_boot.py independent_release_review.py launcher_policy_relay.py host_release_readiness.py; do
+for host in a1_fresh_registry.py a1_fresh_boot.py fresh_policy_boot.py independent_release_review.py launcher_policy_relay.py host_release_readiness.py; do
     set -- "$@" --mount "type=bind,src=$d/../release_regressions/$host,dst=/ci/$host,readonly"
 done
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
@@ -45,11 +45,13 @@ for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt
 supervisor="/ci/a1-fresh-supervise.pyz"
 sprobe=subprocess.run([sys.executable,"-E",supervisor,"--help"],capture_output=True,text=True)
 assert sprobe.returncode==0 and "--signing-fd" in sprobe.stdout, "C11_PACKAGED_A1_SUPERVISOR_ENTRY_MISSING"
+registry_help=subprocess.run([sys.executable,"-E",supervisor,"--registry-tool","--help"],capture_output=True,text=True)
+assert registry_help.returncode==0 and "{initialize,preflight}" in registry_help.stdout, "C11_PACKAGED_A1_REGISTRY_ENTRY_MISSING"
 sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
 assert sblocked.returncode==1 and sblocked.stderr.strip()=="C11_A1_FRESH_SUPERVISOR_REFUSED", "C11_PACKAGED_A1_SUPERVISOR_UNENROLLED_DID_NOT_REFUSE"
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=46
+expected=50
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -60,7 +62,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 46 cases, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 50 cases, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
@@ -78,7 +80,7 @@ import sys,site,glob,unittest
 for p in glob.glob("/home/ftuser/.local/lib/python*/site-packages"):
     site.addsitedir(p)
 sys.path[:0]=["/opt/c11_owned_modules","/ci"]
-assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_fresh_epoch_a1_host")).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
+assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
 ' >"$out/a1-fresh-supervisor.log" 2>&1; then
     printf '%s\n' '### A1 fresh supervisor root fixture' '- Failed step: actual isolated root-owned supervisor and pinned launcher with distinct synthetic signer roles.' '- Expected: exact artifact and scope enter once; wrong input and replay refused; worker sees no protected capability.' '- Actual: see a1-fresh-supervisor.log for earliest error and expected vs actual values.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/a1-fresh-supervisor.log"
