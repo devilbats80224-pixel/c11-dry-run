@@ -1,5 +1,6 @@
 """Inherited protected Linux capability entrypoint; never starts/stops containers."""
 import argparse
+import fcntl
 import json
 import os
 import socket
@@ -77,10 +78,21 @@ def run(*, directory_fd, signing_fd, request_fd, reply_fd, diagnostic_fd, _owner
         _clock=lambda: time.time_ns() // 1_000_000):
     evidence = ProtectedEvidence(directory_fd, _owner)
     fds = (directory_fd, signing_fd, request_fd, reply_fd, diagnostic_fd)
-    if len(set(fds)) != len(fds) or min(fds) < 3 or any(
-            not stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in fds[2:]):
+    if len(set(fds)) != len(fds) or min(fds) < 3:
         raise PermissionError(_DENIED)
+    pipe_ids = set()
+    # The supervisor reads requests and diagnostics, and writes replies.
+    # Different descriptor integers can still refer to the same Linux FIFO.
+    for fd, mode in zip(fds[2:], (os.O_RDONLY, os.O_WRONLY, os.O_RDONLY), strict=True):
+        info = os.fstat(fd)
+        identity = (info.st_dev, info.st_ino)
+        if (not stat.S_ISFIFO(info.st_mode) or identity in pipe_ids or
+                (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) != mode):
+            raise PermissionError(_DENIED)
+        pipe_ids.add(identity)
     with socket.socket(fileno=os.dup(signing_fd)) as signer:
+        if signer.family != socket.AF_UNIX or signer.type != socket.SOCK_SEQPACKET:
+            raise PermissionError(_DENIED)
         signer.settimeout(2)
         # A connected descriptor is issued upstream; there is no path lookup,
         # bind/connect, or way for a worker request to select the signer.
