@@ -50,8 +50,16 @@ assert registry_help.returncode==0 and "{initialize,preflight}" in registry_help
 sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
 assert sblocked.returncode==1 and sblocked.stderr.strip()=="C11_A1_FRESH_SUPERVISOR_REFUSED", "C11_PACKAGED_A1_SUPERVISOR_UNENROLLED_DID_NOT_REFUSE"
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
+def case_ids(group):
+    for case in group:
+        if isinstance(case, unittest.TestSuite):
+            yield from case_ids(case)
+        else:
+            yield case.id()
+descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
+assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=50
+expected=51
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -62,7 +70,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 50 cases, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 51 cases including the descriptor regression exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"

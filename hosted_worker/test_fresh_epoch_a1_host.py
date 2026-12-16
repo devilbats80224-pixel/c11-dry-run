@@ -22,6 +22,36 @@ from independent_release_review import digest,prepare_fresh_authorization_expect
 
 
 class A1FreshProtected(TestCase):
+    def test_descriptor_directions_and_pipe_identity_before_review(self):
+        with TemporaryDirectory() as tmp:
+            # Use actual Linux FIFO endpoints, not mocks or installed state.
+            from contextlib import ExitStack
+            with ExitStack() as exits:
+                a, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                exits.callback(a.close)
+                exits.callback(peer.close)
+                stream, stream_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                exits.callback(stream.close)
+                exits.callback(stream_peer.close)
+                def keep(fd):
+                    exits.callback(os.close,fd)
+                    return fd
+                rootfd=keep(os.open(tmp,os.O_RDONLY|os.O_DIRECTORY))
+                req_r,req_w=map(keep,os.pipe())
+                rsp_r,rsp_w=map(keep,os.pipe())
+                diag_r,diag_w=map(keep,os.pipe())
+                args=dict(directory_fd=rootfd,signing_fd=a.fileno(),request_fd=req_r,
+                          reply_fd=rsp_w,diagnostic_fd=diag_r,_owner=os.getuid())
+                with self.assertRaises(FileNotFoundError) as valid:
+                    run(**args)
+                self.assertEqual(valid.exception.filename,'review.json')
+                for change in (dict(request_fd=req_w),dict(reply_fd=rsp_r),
+                               dict(diagnostic_fd=diag_w),dict(diagnostic_fd=keep(os.dup(req_r))),
+                               dict(reply_fd=req_w),dict(signing_fd=stream.fileno())):
+                    with self.subTest(change=change):
+                        with self.assertRaisesRegex(PermissionError,'C11_A1_FRESH_DESCRIPTOR_REFUSED'):
+                            run(**(args|change))
+
     def test_real_distinct_ed25519_bound_old_new_and_no_replay(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as Key
         root_supervisor=os.environ.get('C11_TEST_A1_SUPERVISOR_ROOT')=='1'
