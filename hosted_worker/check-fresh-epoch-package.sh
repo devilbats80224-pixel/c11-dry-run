@@ -117,17 +117,19 @@ fi
 # Candidate packaged native clients, using synthetic public bodies on a real Unix socket.
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt=no-new-privileges --user 1000:2000 \
+    -e C11_TEST_PACKAGED_CLASSIFIER_RELAY=1 \
+    --mount "type=bind,src=$d/../release_regressions/test_a1_native_classifier_relay.py,dst=/ci/test_a1_native_classifier_relay.py,readonly" \
     --mount "type=bind,src=$d/../release_regressions/test_a1_native_candle_relay.py,dst=/ci/test_a1_native_candle_relay.py,readonly" \
     --mount "type=bind,src=$d/../runtime_support,dst=/ci/runtime_support,readonly" \
     --entrypoint python "$image" -B -c '
 import importlib.util,sys,unittest
 sys.path[:0]=["/opt/c11_owned_modules","/ci"]
-for name in ("public_history_ccxt","async_native_ccxt","public_oi_receipt","auto_cold_archive","binance_quantity"):
+for name in ("paper_public_relay","public_market","entry_feed","public_history_ccxt","async_native_ccxt","public_oi_receipt","auto_cold_archive","binance_quantity"):
     assert importlib.util.find_spec(name).origin.startswith("/opt/"),"C11_RELAY_NONPACKAGED_CLIENT: "+name
-suite=unittest.defaultTestLoader.loadTestsFromName("test_a1_native_candle_relay")
+suite=unittest.defaultTestLoader.loadTestsFromNames(["test_a1_native_candle_relay","test_a1_native_classifier_relay"])
 r=unittest.TextTestRunner(verbosity=2).run(suite)
-assert r.wasSuccessful() and not r.skipped and r.testsRun==5,(
-    "C11_PACKAGED_PUBLIC_RELAY_FAILED expected=5 actual=%d skipped=%d failures=%d errors=%d" %
+assert r.wasSuccessful() and not r.skipped and r.testsRun==9,(
+    "C11_PACKAGED_PUBLIC_RELAY_FAILED expected=9 actual=%d skipped=%d failures=%d errors=%d" %
     (r.testsRun,len(r.skipped),len(r.failures),len(r.errors)))
 ' >"$out/a1-public-market-relay.log" 2>&1; then
     printf '%s\n' '### A1 packaged public relay' \

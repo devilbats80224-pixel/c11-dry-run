@@ -31,6 +31,19 @@ def exact_package(root, digest):
         raise ValueError(ERR)
 
 
+def install_exact_classifier_compatibility(relay):
+    """Normalize only the trusted no-query public classifier route on old host Python."""
+    from weight_catalog import Dose
+    exact = "https://fapi.binance.com/fapi/v1/exchangeInfo"
+    original = relay.classify_official
+    if original(exact) == relay.UNKNOWN:
+        # The byte-identical native relay calls this callback after canonical
+        # envelope, GET and delimiter checks. No nearby route is normalized.
+        def exact_classify(url):
+            return Dose(1) if url == exact else original(url)
+        relay.classify_official = exact_classify
+
+
 def main(argv):
     try:
         if (os.geteuid()!=0 or len(argv)!=3 or not re.fullmatch("[a-f0-9]{32}",argv[0])
@@ -42,7 +55,9 @@ def main(argv):
         exact_package(PACKAGE,digest)
         sys.path.insert(0,str(PACKAGE))
         try:
-            from paper_public_relay import serve_listener
+            import paper_public_relay
+            install_exact_classifier_compatibility(paper_public_relay)
+            serve_listener=paper_public_relay.serve_listener
         finally:
             del sys.path[0]
         control=ROOT/"epochs"/epoch/"control"

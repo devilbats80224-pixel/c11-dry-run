@@ -1,11 +1,12 @@
 """Native classifier parity through an actual credential-checked local stream."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 import os
 import socket
 import threading
 import unittest
+from urllib.parse import parse_qsl
 from unittest.mock import patch
 
 from bridge_protocol import Refused
@@ -62,6 +63,41 @@ class NativeClassifierRelayTests(unittest.TestCase):
             self.assertIs(feed.refresh_classification(), result)
 
         self.assertEqual(seen, [("futures", public_market.PATH)] * 3)
+
+    def test_mounted_native_default_classifier_with_strict_host_broker(self):
+        packaged = os.environ.get("C11_TEST_PACKAGED_CLASSIFIER_RELAY") == "1"
+        if packaged:
+            from supervisor_relay import supervisor_scope
+        seen = []
+        def strict_host(raw, **opts):
+            if raw == "" and opts.get("strict_parsing"):
+                raise ValueError("bad query field")
+            return parse_qsl(raw, **opts)
+        def server(req):
+            seen.append((req.origin, req.target))
+            return Reply(200, (("Content-Type", "application/json"),), BODY)
+        def transport(origin, target):
+            a,b = socket.socketpair()
+            with closing(a), closing(b):
+                thread = threading.Thread(target=serve_one, args=(a, os.getuid(), os.getgid(), server))
+                thread.start()
+                try:
+                    return exchange(b, origin, target)
+                finally:
+                    thread.join(2)
+                    self.assertFalse(thread.is_alive())
+        import paper_public_relay
+        from runtime_support.paper.a1_relay_socket_boot import install_exact_classifier_compatibility
+        with (patch("weight_catalog.parse_qsl", side_effect=strict_host),
+              patch.object(paper_public_relay,"classify_official",paper_public_relay.classify_official),
+              patch("supervisor_relay.sync", side_effect=transport) if packaged else nullcontext(),
+              patch.object(public_market.http.client, "HTTPSConnection",
+                           side_effect=AssertionError("direct HTTPS forbidden")),
+              supervisor_scope(True) if packaged else nullcontext()):
+            install_exact_classifier_compatibility(paper_public_relay)
+            result = EntryFeed(None, 0, classifier_transport=None if packaged else transport).refresh_classification()
+        self.assertEqual(result.verified, {"BTCUSDT": "BTC/USDT:USDT"})
+        self.assertEqual(seen, [("futures", public_market.PATH)])
 
     def test_no_ambiguous_dual_transport(self):
         feed = EntryFeed(None, 0, classifier_transport=lambda *a: self.fail("relay unexpectedly called"))
