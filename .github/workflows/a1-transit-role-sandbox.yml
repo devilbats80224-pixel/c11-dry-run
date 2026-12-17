@@ -20,7 +20,7 @@ jobs:
         run: |
           set -o pipefail
           export PYTHONPATH=release_regressions:hosted_worker/source/c11_owned_modules:hosted_worker/source/c11_worker
-          python -m unittest -v release_regressions.test_a1_transit_signing_adapter release_regressions.test_a1_fresh_release_issuer 2>&1 | tee "$RUNNER_TEMP/a1-adapter.log"
+          python -m unittest -v release_regressions.test_a1_transit_signing_adapter release_regressions.test_a1_fresh_release_issuer release_regressions.test_a1_transit_owner_handoff release_regressions.test_a1_transit_install_plan 2>&1 | tee "$RUNNER_TEMP/a1-adapter.log"
       - name: Verify public response protocol and cross-role refusals on official disposable Vault
         run: |
           set -euo pipefail
@@ -36,6 +36,52 @@ jobs:
           sudo nsenter -t "$target" -n -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
             env C11_TRANSIT_DEV_LOOPBACK=1 PYTHONPATH=release_regressions "$(command -v python)" \
             -m unittest -v release_regressions.test_a1_transit_vendor_loopback 2>&1 | tee "$RUNNER_TEMP/a1-vault.log"
+      - name: Verify unopened native Vault status over pinned TLS
+        run: |
+          set -euo pipefail
+          image=hashicorp/vault@sha256:268bb80aa9c6d13d65fcfa05c0c268caca068952240a8087291a6ce0b66e3a10
+          d="$(mktemp -d)"
+          trap 'docker rm -f c11-transit-unopened >/dev/null 2>&1 || true; rm -rf "$d"' EXIT
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=a1-c11-paper-signer.local' \
+            -addext 'subjectAltName=DNS:a1-c11-paper-signer.local' -keyout "$d/synthetic.key" -out "$d/synthetic.pem" 2>/dev/null
+          chmod 755 "$d"
+          sudo chown 100:1000 "$d/synthetic.key"
+          cat >"$d/vault.hcl" <<'EOF'
+          disable_mlock = true
+          api_addr = "https://a1-c11-paper-signer.local:18272"
+          cluster_addr = "https://127.0.0.1:18273"
+          storage "raft" {
+            path = "/fresh-raft"
+            node_id = "isolated-ci"
+          }
+          listener "tcp" {
+            address = "127.0.0.1:18272"
+            cluster_address = "127.0.0.1:18273"
+            tls_cert_file = "/fixture/synthetic.pem"
+            tls_key_file = "/fixture/synthetic.key"
+          }
+          EOF
+          docker run -d --name c11-transit-unopened --network none --user 100:1000 --cap-drop ALL \
+            --security-opt no-new-privileges --read-only --entrypoint vault \
+            --mount "type=bind,src=$d,dst=/fixture,readonly" \
+            --tmpfs /fresh-raft:rw,nosuid,nodev,noexec,uid=100,gid=1000,mode=0700 \
+            "$image" server -config=/fixture/vault.hcl >/dev/null
+          pin="$(openssl x509 -in "$d/synthetic.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          for _ in {1..12}; do
+            target="$(docker inspect --format '{{.State.Pid}}' c11-transit-unopened)"
+            test "$target" -gt 0 || { echo "::error::Unopened Vault process did not start"; exit 1; }
+            if sudo nsenter -t "$target" -n -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+               "$(command -v python)" release_regressions/a1_transit_owner_handoff.py \
+               --owner-approved-ca "$d/synthetic.pem" --independently-approved-leaf-sha256 "$pin" \
+               > "$RUNNER_TEMP/a1-unopened.log" 2>&1; then
+              grep -q A1_OWNER_HANDOFF_UNINITIALIZED_NO_AUTHORIZATION "$RUNNER_TEMP/a1-unopened.log"
+              cat "$RUNNER_TEMP/a1-unopened.log"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Expected exact TLS hostname and leaf and native unopened status HTTP 501; read-only probe refused."
+          exit 1
       - name: Report first confirmed boundary without secrets
         if: failure()
         run: |
