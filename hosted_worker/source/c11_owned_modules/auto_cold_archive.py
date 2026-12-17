@@ -90,12 +90,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 class OfficialArchiveHTTP:
     """Dedicated public static download only. No proxy, redirects or credentials."""
-    def __init__(self,wall):
+    def __init__(self,wall,*,relay=None):
         self.wall=wall
+        self.relay=relay
         self.retry_lock=Lock()
-        context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(DEFAULT_CA_BUNDLE_PATH)
-        self.opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=context))
+        self.opener=None
+        if relay is None:
+            context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_verify_locations(DEFAULT_CA_BUNDLE_PATH)
+            self.opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=context))
         self.next_allowed_ms=0
 
     def get(self,url,maximum,cancel):
@@ -108,6 +111,20 @@ class OfficialArchiveHTTP:
         if cancel.is_set():
             raise Hold('AUTO_ARCHIVE_CANCELLED')
         try:
+            if self.relay is not None:
+                target=url.removeprefix('https://data.binance.vision')
+                try:
+                    proof,body=self.relay('archive',target)
+                except ValueError as exc:
+                    raise Hold('AUTO_ARCHIVE_UNVERIFIED') from exc
+                status=proof['status']
+                if status!=200:
+                    self._http_hold(status,proof['headers'].get('retry-after',''))
+                if cancel.is_set():
+                    raise Hold('AUTO_ARCHIVE_CANCELLED')
+                if len(body)>maximum:
+                    raise Hold('AUTO_ARCHIVE_BUDGET')
+                return Receipt(body,self.wall())
             with self.opener.open(Request(url,method='GET'),timeout=7) as response:
                 if response.status!=200 or response.geturl()!=url:
                     raise Hold('AUTO_ARCHIVE_UNVERIFIED')
@@ -124,19 +141,25 @@ class OfficialArchiveHTTP:
                         raise Hold('AUTO_ARCHIVE_BUDGET')
                 raise Hold('AUTO_ARCHIVE_CANCELLED')
         except HTTPError as exc:
-            if exc.code in (404,410):
-                raise Hold('AUTO_ARCHIVE_FILE_MISSING') from exc
-            if exc.code in (408,425,429,500,502,503,504):
-                retry=exc.headers.get('Retry-After','')
-                wait=int(retry)*1000 if retry.isdecimal() and len(retry)<=5 else 30_000
-                with self.retry_lock:
-                    self.next_allowed_ms=max(self.next_allowed_ms,self.wall()+wait)
-                raise Hold('AUTO_ARCHIVE_TRANSIENT',wait_ms=wait) from exc
-            raise Hold('AUTO_ARCHIVE_UNVERIFIED') from exc
+            try:
+                self._http_hold(exc.code,exc.headers.get('Retry-After',''))
+            finally:
+                exc.close()
         except (URLError,TimeoutError,ConnectionError,OSError) as exc:
             if isinstance(getattr(exc,'reason',None),ssl.SSLCertVerificationError):
                 raise Hold('AUTO_ARCHIVE_UNVERIFIED') from exc
             raise Hold('AUTO_ARCHIVE_TRANSIENT',wait_ms=30_000) from exc
+
+
+    def _http_hold(self,status,retry):
+        if status in (404,410):
+            raise Hold('AUTO_ARCHIVE_FILE_MISSING')
+        if status in (408,425,429,500,502,503,504):
+            wait=int(retry)*1000 if retry.isascii() and retry.isdecimal() and len(retry)<=5 else 30_000
+            with self.retry_lock:
+                self.next_allowed_ms=max(self.next_allowed_ms,self.wall()+wait)
+            raise Hold('AUTO_ARCHIVE_TRANSIENT',wait_ms=wait)
+        raise Hold('AUTO_ARCHIVE_UNVERIFIED')
 
 
 def windows(symbol,origin,boundary):

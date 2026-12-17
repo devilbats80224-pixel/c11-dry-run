@@ -183,6 +183,12 @@ def serve_one(sock, worker_uid, worker_gid, upstream=https_pull):
 def receive_reply(sock, request):
     sock.settimeout(12)
     receipt = _frame(sock)
+    size = _receipt_size(receipt, request)
+    body = _read(sock, size)
+    return _checked_body(receipt, body)
+
+
+def _receipt_size(receipt, request):
     origin, size = receipt.get("observed_origin"), receipt.get("body_size")
     status = receipt.get("status")
     if (set(receipt) != {"body_sha256", "body_size", "headers", "nonce", "observed_origin",
@@ -194,7 +200,10 @@ def receive_reply(sock, request):
             or type(status) is not int or not 200 <= status <= 599 or 300 <= status < 400
             or type(size) is not int or not 0 <= size <= _body_limit(origin, request.target)):
         raise Refused("response boundary")
-    body = _read(sock, size)
+    return size
+
+
+def _checked_body(receipt, body):
     if hashlib.sha256(body).hexdigest() != receipt.get("body_sha256"):
         raise Refused("response digest")
     return receipt, body
@@ -211,3 +220,34 @@ def exchange(sock, origin, target):
     sock.settimeout(10)
     sock.sendall(len(raw).to_bytes(4, "big") + raw)
     return receive_reply(sock, request)
+
+
+async def async_exchange(sock, origin, target):
+    """Nonblocking local exchange; cancelling the caller cancels local I/O."""
+    import asyncio
+    from secrets import token_hex
+
+    if sock.family != socket.AF_UNIX or sock.type != socket.SOCK_STREAM:
+        raise Refused("local stream required")
+    raw = encode_request(origin, target, token_hex(16))
+    request = decode_request(raw)
+    sock.setblocking(False)
+    loop = asyncio.get_running_loop()
+
+    async def read(n):
+        result = bytearray()
+        while len(result) < n:
+            part = await loop.sock_recv(sock, min(65536, n - len(result)))
+            if not part:
+                raise Refused("truncated frame")
+            result.extend(part)
+        return bytes(result)
+
+    async with asyncio.timeout(10):
+        await loop.sock_sendall(sock, len(raw).to_bytes(4, "big") + raw)
+        length = int.from_bytes(await read(4), "big")
+        if not 0 < length <= _MAX_FRAME:
+            raise Refused("refused or oversized frame")
+        receipt = _load(await read(length))
+        body = await read(_receipt_size(receipt, request))
+        return _checked_body(receipt, body)

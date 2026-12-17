@@ -111,3 +111,29 @@ if ! sh "$d/check-supervisor-mounted-proof.sh" "$image" "$out"; then
       >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     exit 2
 fi
+
+# Candidate packaged native clients, using synthetic public bodies on a real Unix socket.
+if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    --security-opt=no-new-privileges --user 1000:2000 \
+    --mount "type=bind,src=$d/../release_regressions/test_a1_native_candle_relay.py,dst=/ci/test_a1_native_candle_relay.py,readonly" \
+    --mount "type=bind,src=$d/../runtime_support,dst=/ci/runtime_support,readonly" \
+    --entrypoint python "$image" -B -c '
+import importlib.util,sys,unittest
+sys.path[:0]=["/opt/c11_owned_modules","/ci"]
+for name in ("public_history_ccxt","async_native_ccxt","public_oi_receipt","auto_cold_archive","binance_quantity"):
+    assert importlib.util.find_spec(name).origin.startswith("/opt/"),"C11_RELAY_NONPACKAGED_CLIENT: "+name
+suite=unittest.defaultTestLoader.loadTestsFromName("test_a1_native_candle_relay")
+r=unittest.TextTestRunner(verbosity=2).run(suite)
+assert r.wasSuccessful() and not r.skipped and r.testsRun==4,(
+    "C11_PACKAGED_PUBLIC_RELAY_FAILED expected=4 actual=%d skipped=%d failures=%d errors=%d" %
+    (r.testsRun,len(r.skipped),len(r.failures),len(r.errors)))
+' >"$out/a1-public-market-relay.log" 2>&1; then
+    printf '%s\n' '### A1 packaged public relay' \
+        '- Failed step: actual packaged sync/async CCXT, current/historical OI and archive at Unix-only relay.' \
+        '- Expected: four native regressions, exact payload/sequence/status, denied order and before-wire claim.' \
+        '- Actual / first confirmed phase:' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    grep -E '^(FAIL:|ERROR:|AssertionError:|ImportError:|ModuleNotFoundError:)' "$out/a1-public-market-relay.log" | head -6 >>"${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+    cat "$out/a1-public-market-relay.log"
+    exit 2
+fi
+cat "$out/a1-public-market-relay.log"
