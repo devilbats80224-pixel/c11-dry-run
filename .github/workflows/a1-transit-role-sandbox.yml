@@ -20,7 +20,7 @@ jobs:
         run: |
           set -o pipefail
           export PYTHONPATH=release_regressions:hosted_worker/source/c11_owned_modules:hosted_worker/source/c11_worker
-          python -m unittest -v release_regressions.test_a1_transit_signing_adapter release_regressions.test_a1_fresh_release_issuer release_regressions.test_a1_transit_owner_handoff release_regressions.test_a1_transit_install_plan 2>&1 | tee "$RUNNER_TEMP/a1-adapter.log"
+          python -m unittest -v release_regressions.test_a1_transit_signing_adapter release_regressions.test_a1_fresh_release_issuer release_regressions.test_a1_transit_owner_handoff release_regressions.test_a1_transit_install_plan release_regressions.test_a1_preinit_installer 2>&1 | tee "$RUNNER_TEMP/a1-adapter.log"
       - name: Verify public response protocol and cross-role refusals on official disposable Vault
         run: |
           set -euo pipefail
