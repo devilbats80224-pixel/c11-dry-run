@@ -117,3 +117,40 @@ class A1PublicObservation(TestCase):
             gate.verify_mount_pair([mounts[0] | {"RW":True},mounts[1]],fresh_epoch_volume="epoch-one")
         with self.assertRaisesRegex(ValueError,"MOUNTS_REFUSED"):
             gate.verify_mount_pair(mounts,fresh_epoch_volume="epoch-two")
+
+    def test_exact_stopped_oci_namespace_matches_held_fresh_state_and_two_mounts(self):
+        from copy import deepcopy
+        import json
+        from runtime_support.paper.a1_oci_scope import ENTRY,verify_created_scope
+        from runtime_support.paper.oi20_publication_gate import VOLUME
+        from runtime_support.paper.paper_epoch_admission import Binding,allocate_new
+        binding=Binding("a"*64,"b"*64)
+        with tempfile.TemporaryDirectory() as base:
+            with allocate_new(Path(base),"fresh",installed=binding,observed=binding) as epoch:
+                expected_env=["LANG=C","PATH=/usr/bin:/bin"]
+                env_pin=hashlib.sha256(json.dumps(expected_env,separators=(",",":")).encode()).hexdigest()
+                config={"Image":IMAGE,"Path":ENTRY[0],"Args":ENTRY[1:],
+                        "State":{"Status":"created","Running":False},
+                        "Config":{"Env":expected_env,"Entrypoint":ENTRY,"Cmd":None,
+                                  "User":"1000:2000","Tty":False},
+                        "HostConfig":{"NetworkMode":"public-c11","ReadonlyRootfs":True,
+                                      "Privileged":False,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],
+                                      "RestartPolicy":{"Name":"no"},"IpcMode":"private"},
+                        "Mounts":[{"Destination":"/c11-paper","Name":"test-paper-fresh","Type":"volume",
+                                   "Source":str(epoch.directory),"RW":True},
+                                  {"Destination":"/oi20-docker-publication","Name":VOLUME,"Type":"volume","RW":False}]}
+                def verify(candidate):
+                    return verify_created_scope(candidate,installed_image=IMAGE,
+                         fresh_volume="test-paper-fresh",public_network="public-c11",
+                         installed_environment_sha256=env_pin,
+                         directory_fd=epoch.directory_fd,writer_fd=epoch.writer_fd)
+                self.assertEqual(verify(config),IMAGE)
+                for area,key,foreign in (("State","Running",True),("Config","Env",["BINANCE_KEY=synthetic"]),
+                                         ("HostConfig","Privileged",True),("Mounts",0,None)):
+                    candidate=deepcopy(config)
+                    if area=="Mounts":
+                        candidate[area][key]["Source"]=base
+                    else:
+                        candidate[area][key]=foreign
+                    with self.assertRaisesRegex(ValueError,"OCI_PROFILE_REFUSED"):
+                        verify(candidate)

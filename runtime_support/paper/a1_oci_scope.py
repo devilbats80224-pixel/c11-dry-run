@@ -1,0 +1,75 @@
+"""Exact stopped OCI namespace boundary for the already approved A1 supervisor.
+
+No Docker client or privilege is granted here. Use an independently
+instrumented backend which preserves the approved descriptors. Never turn an
+unreviewed container into an active runner because its labels say "paper".
+"""
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from .oi20_publication_gate import VOLUME,verify_mount_pair
+
+IMAGE=re.compile(r"sha256:[0-9a-f]{64}",re.ASCII)
+ENTRY=["python","-B","/opt/c11_owned_modules/release_stage.py"]
+
+
+def verify_created_scope(inspect, *, installed_image, fresh_volume, public_network,
+                         installed_environment_sha256, directory_fd, writer_fd):
+    """Reject any stopped profile that isn't the leased private state + public RO.
+
+    Exact image and network are part of the protected one-time installation;
+    callers must not pass per-account overrides. Mount source is compared to
+    the actual held directory inode, not name or a mutable label alone.
+    """
+    reason="PAPER_A1_NATIVE_OCI_PROFILE_REFUSED"
+    try:
+        if (not IMAGE.fullmatch(installed_image) or inspect["Image"]!=installed_image
+                or public_network in ("bridge","default","host","none")
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}",public_network)):
+            raise ValueError(reason)
+        config,host,status=inspect["Config"],inspect["HostConfig"],inspect["State"]
+        env=config["Env"]
+        if (type(env) is not list or any(type(item) is not str or "=" not in item for item in env)
+                or len({item.split("=",1)[0] for item in env})!=len(env)
+                or sha256(json.dumps(env,separators=(",",":")).encode()).hexdigest()!=installed_environment_sha256):
+            raise ValueError(reason)
+        keys={item.split("=",1)[0].upper() for item in env}
+        if any(key.startswith(("FREQTRADE__","BINANCE","BINANCE_","CCXT_","OPENMARKET_",
+                               "AWS_","PYTHONHOME","LD_PRELOAD")) for key in keys):
+            raise ValueError(reason)
+        if (status["Status"]!="created" or status["Running"] is not False
+                or inspect["Path"]!=ENTRY[0] or inspect["Args"]!=ENTRY[1:]
+                or config["Entrypoint"]!=ENTRY or config.get("Cmd") not in (None,[])
+                or config["User"]!="1000:2000" or config.get("Tty") is not False
+                or host["NetworkMode"]!=public_network or host["ReadonlyRootfs"] is not True
+                or host["Privileged"] is not False or host["CapDrop"]!=["ALL"]
+                or host.get("CapAdd") or host["SecurityOpt"]!=["no-new-privileges"]
+                or any(host.get(key) for key in ("Devices","DeviceRequests","DeviceCgroupRules",
+                                                  "PortBindings","VolumesFrom","Links"))
+                or host.get("PublishAllPorts") or host.get("PidMode") not in (None,"")
+                or host.get("IpcMode") not in ("private","none")
+                or host["RestartPolicy"]["Name"]!="no"):
+            raise ValueError(reason)
+        mounts=inspect["Mounts"]
+        verify_mount_pair(mounts,fresh_epoch_volume=fresh_volume)
+        source,= [Path(item["Source"]) for item in mounts if item["Name"]!=VOLUME]
+        if not source.is_absolute():
+            raise ValueError(reason)
+        held=os.fstat(directory_fd)
+        lock=os.fstat(writer_fd)
+        lock_path=os.stat("writer.lock",dir_fd=directory_fd,follow_symlinks=False)
+        if (not stat.S_ISDIR(held.st_mode) or stat.S_IMODE(held.st_mode)!=0o700
+                or (held.st_uid,held.st_gid)!=(os.geteuid(),os.getegid())
+                or not os.path.samestat(held,source.lstat())
+                or not stat.S_ISREG(lock.st_mode) or stat.S_IMODE(lock.st_mode)!=0o600
+                or lock.st_nlink!=1 or not os.path.samestat(lock,lock_path)):
+            raise ValueError(reason)
+        fcntl.flock(writer_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return installed_image
+    except (OSError,TypeError,KeyError,ValueError,AttributeError) as exc:
+        raise ValueError(reason) from exc
