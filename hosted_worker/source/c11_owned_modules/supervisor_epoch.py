@@ -40,6 +40,7 @@ class Permit:
     floor: int
     publication_binding: str
     successor: tuple | None = None
+    constructor_continuation: bool = False
     _provenance: object=field(default=None,repr=False,compare=False)
 
     def scope(self):
@@ -83,9 +84,13 @@ def verify_permit(profile, profile_bytes, pin, grant, grant_bytes, *, manifest, 
         raise Hold(DENIED)
     successor = grant.get("successor")
     if "successor" in grant and not (
-        type(successor) is dict and set(successor)=={"grant","marker","container","status"}
-        and all(type(v) is str and HEX.fullmatch(v) for v in successor.values())
-        and len(set(successor.values()))==4
+        type(successor) is dict
+        and (set(successor)=={"grant","marker","container","status"}
+             or (set(successor)=={"grant","marker","container","status","constructor"}
+                 and successor["constructor"] is True))
+        and all(type(successor[k]) is str and HEX.fullmatch(successor[k])
+                for k in ("grant","marker","container","status"))
+        and len({successor[k] for k in ("grant","marker","container","status")})==4
     ):
         raise Hold(DENIED)
     from docker_observer import binding_for
@@ -94,7 +99,8 @@ def verify_permit(profile, profile_bytes, pin, grant, grant_bytes, *, manifest, 
                   grant["expires_ms"],grant["epoch"],public,tuple(grant["state_volume"]),
                   tuple(grant["ledger"]),tuple(grant["archive"]),tuple(grant["writer"]),
                   grant["generation_floor"],binding_for(public),
-                  tuple(successor[k] for k in ("grant","marker","container","status")) if successor else None)
+                  tuple(successor[k] for k in ("grant","marker","container","status")) if successor else None,
+                  constructor_continuation=bool(successor and successor.get("constructor") is True))
 
 
 def read_current(*, require_current=True):
@@ -122,7 +128,8 @@ def read_current(*, require_current=True):
                            now=time.time_ns()//1_000_000,require_current=False)
         if not (all(old_profile[key]==profile[key] for key in (
                     "installation_id","catalog","public_mount","paper_only"))
-                and prior.successor is None and prior.grant_sha==previous_grant
+                and (prior.successor is not None)==permit.constructor_continuation
+                and prior.constructor_continuation is False and prior.grant_sha==previous_grant
                 and prior.expires_ms<=permit.issued_ms and prior.epoch!=permit.epoch
                 and (prior.volume,prior.ledger,prior.archive,prior.writer)==(
                      permit.volume,permit.ledger,permit.archive,permit.writer)
@@ -131,7 +138,34 @@ def read_current(*, require_current=True):
                 and status["code"]=="OTHER_STARTUP_ERROR"
                 and type(status["wall_ms"]) is int and prior.issued_ms<=status["wall_ms"]<permit.issued_ms):
             raise Hold(DENIED)
-        with_private_marker(prior, permit)
+        if permit.constructor_continuation:
+            oldest, raw_oldest = _read_standing_record(MOUNT,"original-consumed-grant.json",4096,must_be_root=True)
+            original_profile, raw_original_profile = _read_standing_record(
+                MOUNT,"original-installed-profile.json",4096,must_be_root=True)
+            original_status, raw_original_status = _read_standing_record(
+                MOUNT,"original-startup-status.json",2048,must_be_root=True)
+            original = verify_permit(original_profile,raw_original_profile,sha256(raw_original_profile).hexdigest(),
+                                     oldest,raw_oldest,manifest=original_profile["manifest"],
+                                     catalog=original_profile["catalog"],now=permit.issued_ms,require_current=False)
+            if not (all(original_profile[key]==profile[key] for key in
+                        ("installation_id","catalog","public_mount","paper_only"))
+                    and original.successor is None and original.grant_sha==prior.successor[0]
+                    and original.expires_ms<=prior.issued_ms
+                    and len({original.epoch,prior.epoch,permit.epoch})==3
+                    and (original.volume,original.ledger,original.archive,original.writer)==(
+                         permit.volume,permit.ledger,permit.archive,permit.writer)
+                    and sha256(raw_original_status).hexdigest()==prior.successor[3]
+                    and set(original_status)=={"phase","code","wall_ms"}
+                    and original_status["phase"]=="REFUSED" and original_status["code"]=="OTHER_STARTUP_ERROR"
+                    and type(original_status["wall_ms"]) is int
+                    and original.issued_ms<=original_status["wall_ms"]<prior.issued_ms):
+                raise Hold(DENIED)
+            original_ticks = with_private_marker(original, prior)
+            prior_ticks = with_private_marker(prior, permit)
+            if original_ticks==prior_ticks:
+                raise Hold(DENIED)
+        else:
+            with_private_marker(prior, permit)
     return replace(permit,_provenance=HANDOFF_COOKIE)
 
 
@@ -172,7 +206,7 @@ def marker_name(permit):
 def with_private_marker(prior, permit):
     """Verify original one-use marker; never retire, rename, or rewrite it."""
     from outer_seed_lock import ROOT,private_identity
-    marker=ROOT/MARKER
+    marker=ROOT/marker_name(prior)
     reference=private_identity(marker)
     fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as f:
@@ -187,6 +221,7 @@ def with_private_marker(prior, permit):
     if type(prior_ticks) is not int or prior_ticks<=0 or prior_ticks==process_start_ticks():
         raise Hold(DENIED)
     validate_marker(prior,data,prior_ticks,permit.issued_ms)
+    return prior_ticks
 
 
 def require_child_permit():

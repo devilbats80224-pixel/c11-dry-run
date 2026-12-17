@@ -68,17 +68,17 @@ class SuccessorLinux(unittest.TestCase):
             raw=canonical(profile);pin=sha256(raw).hexdigest()
             put(new/"prior-installed-profile.json",raw,0,2000,0o440)
             now=time.time_ns()//1_000_000
-            with patch("runtime_support.paper.a1_supervisor_permit.time.time_ns",return_value=(now-62_000)*1_000_000):
+            with patch("runtime_support.paper.a1_supervisor_permit.time.time_ns",return_value=(now-125_000)*1_000_000):
                 previous=create_epoch_permit(authority_fd=oldfd,fresh_state_fd=statefd,installed_profile=profile,
                                               installed_pin=pin,generation_floor=5)
             oldraw=(old/"epoch.json").read_bytes()
             p=verify_permit(profile,raw,pin,json.loads(oldraw),oldraw,
-                            manifest=RUNTIME_SHA,catalog=CATALOG_SHA,now=now-61_000)
+                            manifest=RUNTIME_SHA,catalog=CATALOG_SHA,now=now-124_000)
             self.assertEqual(p.grant_sha,previous)
-            created=canonical(marker_record(p,now-61_000,100))
+            created=canonical(marker_record(p,now-124_000,100))
             put(state/MARKER,created,1000,2000,0o600)
             put(state/"c11-native-owned-startup-status.json",
-                canonical(dict(phase="REFUSED",code="OTHER_STARTUP_ERROR",wall_ms=now-60_000)),1000,2000,0o600)
+                canonical(dict(phase="REFUSED",code="OTHER_STARTUP_ERROR",wall_ms=now-123_000)),1000,2000,0o600)
             def m(name,dst,host,write):return dict(Name=name,Destination=dst,Source=str(host),RW=write,Type="volume")
             common=[m("private-state","/c11-paper",state,True),m("private-public","/oi20-docker-publication",pub,False)]
             configs=dict(Entrypoint=ENTRY,User="1000:2000",Env=["HOME=/home/ftuser"],
@@ -119,11 +119,12 @@ class SuccessorLinux(unittest.TestCase):
             old_inode=(old/"epoch.json").stat().st_ino; marker_inode=(state/MARKER).stat().st_ino
             preserve_predecessor(authority_fd=newfd,predecessor_authority_fd=oldfd,state_fd=statefd,checked=eligible)
             self.assertEqual(check_retired_sandbox(**args),eligible)
-            current=create_epoch_permit(authority_fd=newfd,fresh_state_fd=statefd,installed_profile=profile,
-                     installed_pin=pin,generation_floor=6,authenticated_successor=eligible)
+            with patch("runtime_support.paper.a1_supervisor_permit.time.time_ns",return_value=(now-62_000)*1_000_000):
+                current=create_epoch_permit(authority_fd=newfd,fresh_state_fd=statefd,installed_profile=profile,
+                         installed_pin=pin,generation_floor=6,authenticated_successor=eligible)
             newraw=(new/"epoch.json").read_bytes()
             q=verify_permit(profile,raw,pin,json.loads(newraw),newraw,
-                            manifest=RUNTIME_SHA,catalog=CATALOG_SHA,now=time.time_ns()//1_000_000)
+                            manifest=RUNTIME_SHA,catalog=CATALOG_SHA,now=now-61_000)
             self.assertEqual(q.grant_sha,current)
             self.assertEqual((q.ledger,q.archive,q.writer),(p.ledger,p.archive,p.writer))
             self.assertNotEqual(p.epoch,q.epoch)
@@ -136,3 +137,55 @@ class SuccessorLinux(unittest.TestCase):
                             args|{"logs":trace+b'\n{"schema":"c11-reviewed-startup-info-v1","state":"NATIVE_RUN_ENTERED"}'}):
                 with self.assertRaises(ValueError):
                     check_retired_sandbox(**invalid)
+
+
+            # The first successor consumed its own marker but failed in the
+            # constructor. Replicate the initialized files, not a pristine DB.
+            later,laterfd=directory("next-control",0,2000,0o750)
+            listener(later/"public-market.sock")
+            put(later/"prior-installed-profile.json",raw,0,2000,0o440)
+            second_marker=canonical(marker_record(q,now-61_000,101))
+            put(state/marker_name(q),second_marker,1000,2000,0o600)
+            status_file=state/"c11-native-owned-startup-status.json"
+            status_file.write_bytes(canonical(
+                dict(phase="REFUSED",code="OTHER_STARTUP_ERROR",wall_ms=now-60_500)))
+            for name,table in (("intents.sqlite","intents"),("hard-stop.sqlite","hard")):
+                path=state/name
+                with closing(sqlite3.connect(path)) as db,db:
+                    db.execute(f"CREATE TABLE {table} (fixture)")
+                os.chown(path,1000,2000);path.chmod(0o600)
+            with closing(sqlite3.connect(state/"docker-observer.sqlite")) as db,db:
+                db.execute("INSERT INTO openmarket VALUES (1)")
+                db.execute("CREATE TABLE openmarket_row (fixture)")
+                db.executemany("INSERT INTO openmarket_row VALUES (?)",[(i,) for i in range(60)])
+            mid=target|{"State":prior["State"]}
+            next_target=target|{"Id":"d"*64,"Mounts":common+[m("control-next",CONTROL,later,False)]}
+            refused=trace.replace(FAILURE.encode(),
+                       b"PAPER_STARTUP_REFUSED_NATIVE_WORKER_CONSTRUCTOR_OTHER_STARTUP_ERROR")
+            step=dict(authority_fd=laterfd,predecessor_authority_fd=newfd,state_fd=statefd,writer_fd=writerfd,
+                      profile=profile,previous=mid,candidate=next_target,logs=refused,constructor=True)
+            for wrong in (step|{"logs":trace},step|{"logs":refused+
+                          b'\n{"schema":"c11-reviewed-startup-info-v1","state":"NATIVE_RUN_ENTERED"}'}):
+                with self.assertRaises(ValueError):
+                    check_retired_sandbox(**wrong,archived=False)
+            with closing(sqlite3.connect(state/"intents.sqlite")) as db,db:
+                db.execute("INSERT INTO intents VALUES (1)")
+            with self.assertRaises(ValueError):
+                check_retired_sandbox(**step,archived=False)
+            with closing(sqlite3.connect(state/"intents.sqlite")) as db,db:
+                db.execute("DELETE FROM intents")
+            continuation=check_retired_sandbox(**step,archived=False)
+            preserve_predecessor(authority_fd=laterfd,predecessor_authority_fd=newfd,state_fd=statefd,
+                                 checked=continuation)
+            self.assertEqual(check_retired_sandbox(**step),continuation)
+            nonce=create_epoch_permit(authority_fd=laterfd,fresh_state_fd=statefd,installed_profile=profile,
+                        installed_pin=pin,generation_floor=7,authenticated_successor=continuation)
+            self.assertNotEqual(nonce,current)
+            later_raw=(later/"epoch.json").read_bytes()
+            r=verify_permit(profile,raw,pin,json.loads(later_raw),later_raw,manifest=RUNTIME_SHA,
+                            catalog=CATALOG_SHA,now=time.time_ns()//1_000_000)
+            self.assertTrue(r.constructor_continuation)
+            self.assertEqual((r.ledger,r.archive,r.writer),(p.ledger,p.archive,p.writer))
+            self.assertEqual((state/MARKER).read_bytes(),created)
+            self.assertEqual((state/marker_name(q)).read_bytes(),second_marker)
+            self.assertFalse((state/marker_name(r)).exists())

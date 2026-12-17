@@ -57,23 +57,26 @@ def _listing(raw, key):
     return records[0]
 
 
-def classifier_probe_argv(image, authority_volume):
+def classifier_probe_argv(image, authority_volume, *, constructor=False):
     """One approved public classification via local IPC before minting a grant."""
     if not re.fullmatch("sha256:[0-9a-f]{64}",image) or not re.fullmatch(
             "[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}",authority_volume):
         raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
+    time_probe = ('import json;receipt,body=sync("futures","/fapi/v1/time");'
+                  'doc=json.loads(body);assert receipt["status"]==200 and set(doc)=={"serverTime"} '
+                  'and type(doc["serverTime"]) is int and doc["serverTime"]>0;') if constructor else ""
     return ("run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL",
             "--security-opt","no-new-privileges","--user","1000:2000","--ipc","private",
             "--mount","type=volume,src="+authority_volume+",dst=/run/c11-paper-supervisor,readonly,volume-nocopy",
             "--entrypoint","python",image,"-B","-c",
             'import sys;sys.path.insert(0,"/opt/c11_owned_modules");'
             'from public_market import fetch_via_relay;from supervisor_relay import sync;'
-            'assert fetch_via_relay(sync).verified;print("C11_PREISSUE_CLASSIFIER_PASS")')
+            'assert fetch_via_relay(sync).verified;'+time_probe+'print("C11_PREISSUE_CLASSIFIER_PASS")')
 
 
 def start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,
                                    state_dir_fd, writer_fd, authority_fd, publisher_fd,
-                                   backend=_call, prior_container_id=None):
+                                   backend=_call, prior_container_id=None, constructor_refusal=False):
     """Create the protected epoch automatically, then start only this CID.
 
     The installed supervisor owns separate fresh volumes it just created,
@@ -81,6 +84,8 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
     Docker start, compare the actual stopped OCI config and recheck the
     publication. Return a start receipt, not proof that native startup passed.
     """
+    if constructor_refusal and prior_container_id is None:
+        raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
     if (os.geteuid()!=0 or type(install) is not Installed
             or type(container_id) is not str or not CID.fullmatch(container_id)
             or type(install.profile_sha256) is not str or not HEX.fullmatch(install.profile_sha256)
@@ -149,9 +154,9 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
                     logs=backend(("logs","--tail","40",prior_container_id), merge_stderr=True)
                     return check_retired_sandbox(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
                             state_fd=state_dir_fd,writer_fd=writer_fd,profile=profile,previous=live_previous,
-                            candidate=current,logs=logs,archived=archived)
+                            candidate=current,logs=logs,archived=archived,constructor=constructor_refusal)
                 successor=confirm(False)
-                result=backend(classifier_probe_argv(install.worker_image,authority_volume))
+                result=backend(classifier_probe_argv(install.worker_image,authority_volume,constructor=constructor_refusal))
                 if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(False)!=successor:
                     raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
                 preserve_predecessor(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
@@ -214,7 +219,9 @@ def main(argv):
     """Start a freshly created stopped OCI supplied only by the installed supervisor."""
     try:
         prior=None
-        if len(argv)==3 and argv[0]=="--first-refused-successor":
+        constructor=False
+        if len(argv)==3 and argv[0] in ("--first-refused-successor","--constructor-refused-continuation"):
+            constructor=argv[0]=="--constructor-refused-continuation"
             prior=argv[1]
             if not CID.fullmatch(prior):
                 raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
@@ -244,7 +251,8 @@ def main(argv):
                                   dir_fd=published))
             receipt=start_verified_fresh_container(install=runtime,container_id=selected,
                     state_volume=account["Name"],authority_volume=authority["Name"],state_dir_fd=state,
-                    writer_fd=writer,authority_fd=control,publisher_fd=snapshot,prior_container_id=prior)
+                    writer_fd=writer,authority_fd=control,publisher_fd=snapshot,prior_container_id=prior,
+                    constructor_refusal=constructor)
             print(json.dumps(receipt,sort_keys=True))
     except (KeyError,TypeError,ValueError,OSError,RuntimeError,subprocess.SubprocessError):
         print("PAPER_SUPERVISOR_REFUSED",file=sys.stderr)
