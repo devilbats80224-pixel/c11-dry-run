@@ -1,0 +1,41 @@
+name: A1 paper-only signer sandbox
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  paper-only-signer:
+    name: A1 disposable signer and role separation
+    timeout-minutes: 8
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography==51.0.1
+      - name: Verify exact C11 caller and Ed25519 negative cases
+        run: |
+          set -o pipefail
+          export PYTHONPATH=release_regressions:hosted_worker/source/c11_owned_modules:hosted_worker/source/c11_worker
+          python -m unittest -v release_regressions.test_a1_transit_signing_adapter release_regressions.test_a1_fresh_release_issuer 2>&1 | tee "$RUNNER_TEMP/a1-adapter.log"
+      - name: Verify public response protocol and cross-role refusals on official disposable Vault
+        run: |
+          set -euo pipefail
+          image=hashicorp/vault@sha256:268bb80aa9c6d13d65fcfa05c0c268caca068952240a8087291a6ce0b66e3a10
+          docker pull "$image"
+          docker network create --internal c11-transit-fixture
+          trap 'docker rm -f c11-transit-fixture >/dev/null 2>&1 || true; docker network rm c11-transit-fixture >/dev/null 2>&1 || true' EXIT
+          docker run -d --name c11-transit-fixture --network c11-transit-fixture -p 127.0.0.1:18272:8200 \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e VAULT_DEV_ROOT_TOKEN_ID=c11-fixture-only -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 "$image" >/dev/null
+          C11_TRANSIT_DEV_LOOPBACK=1 PYTHONPATH=release_regressions python -m unittest -v release_regressions.test_a1_transit_vendor_loopback 2>&1 | tee "$RUNNER_TEMP/a1-vault.log"
+      - name: Report first confirmed boundary without secrets
+        if: failure()
+        run: |
+          printf 'Expected exact reviewed C11 scope, independent Vault Ed25519 signers and refusals. Actual: first failure in adapter tests, official image startup/health, protocol or role checks (specific case below if tests ran). No credentials are printed.\n' >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP/a1-adapter.log" "$RUNNER_TEMP/a1-vault.log"; do
+            if test -f "$f"; then grep -E '^(FAIL|ERROR|AssertionError|Ran )' "$f" >> "$GITHUB_STEP_SUMMARY" || true; fi
+          done
