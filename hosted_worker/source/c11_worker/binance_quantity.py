@@ -11,10 +11,24 @@ HOST = 'fapi.binance.com'
 PATH = '/futures/data/openInterestHist'
 
 
-def latest_quantity(symbol):
+def _quantity_result(status,content_type,raw,requested,seen):
+    need(status==200,f'C11_QUANTITY_HTTP_{status}')
+    need(content_type.split(';')[0].strip()=='application/json','C11_QUANTITY_CONTENT_TYPE')
+    need(0<len(raw)<=32768,'C11_QUANTITY_SIZE')
+    rows=json.loads(raw)
+    need(type(rows) is list and len(rows)==1,'C11_QUANTITY_RESPONSE')
+    return requested//FIVE*FIVE,requested,seen,rows[0]
+
+
+def latest_quantity(symbol,*,transport=None):
     need(type(symbol) is str and SYMBOL.fullmatch(symbol) and symbol.endswith('USDT'),
          'C11_QUANTITY_VERIFIED_SYMBOL_REQUIRED')
     query = urlencode({'symbol':symbol,'period':'5m','limit':'1'})
+    if transport is not None:
+        requested=wall_ms()
+        proof,raw=transport('futures',PATH+'?'+query)
+        return _quantity_result(proof['status'],proof['headers'].get('content-type',''),
+                                raw,requested,wall_ms())
     connection = http.client.HTTPSConnection(HOST, timeout=5, context=ssl.create_default_context())
     try:
         requested = wall_ms()
@@ -25,9 +39,6 @@ def latest_quantity(symbol):
              'C11_QUANTITY_CONTENT_TYPE')
         raw = response.read(32769)
         seen = wall_ms()
-        need(0<len(raw)<=32768,'C11_QUANTITY_SIZE')
-        rows = json.loads(raw)
-        need(type(rows) is list and len(rows)==1,'C11_QUANTITY_RESPONSE')
-        return requested//FIVE*FIVE,requested,seen,rows[0]
+        return _quantity_result(response.status,response.getheader('Content-Type',''),raw,requested,seen)
     finally:
         connection.close()

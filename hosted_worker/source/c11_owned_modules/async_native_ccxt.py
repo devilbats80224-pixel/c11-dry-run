@@ -4,6 +4,8 @@ It grants no authorization or budget; the original owner supplies before_wire.
 from contextvars import ContextVar
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from http import HTTPStatus
+from multidict import CIMultiDict
 from time import time_ns
 from typing import Callable
 import aiohttp
@@ -25,11 +27,27 @@ class Ticket:
     status:int|None=None
     weight:int|None=None
 
+class RelayCandleResponse:
+    history=()
+
+    def __init__(self,url,proof,body):
+        self.url=url
+        self.status=proof['status']
+        try:self.reason=HTTPStatus(self.status).phrase
+        except ValueError:self.reason=''
+        self.headers=CIMultiDict(proof['headers'])
+        self._body=body
+
+    async def text(self,errors='strict'):
+        return self._body.decode('utf-8',errors=errors)
+
+
 class CandleSession:
     headers={}  # no ambient header inheritance
 
-    def __init__(self,session):
+    def __init__(self,session,transport=None):
         self.session=session
+        self.transport=transport
 
     @asynccontextmanager
     async def get(self,url,**kw):
@@ -41,12 +59,20 @@ class CandleSession:
         if t.before_wire() is not True:
             raise ValueError('C11_ASYNC_STALE_BEFORE_WIRE')
         t.entered=True;t.sent=time_ns()//1_000_000
+        if self.transport is not None:
+            proof,body=await self.transport('futures',str(url).removeprefix('https://fapi.binance.com'))
+            response=RelayCandleResponse(url,proof,body)
+            self._witness(t,response)
+            if (t.response_witness is not None and t.status==200
+                    and type(t.weight) is int and 0<=t.weight<=50000):
+                await t.response_witness(t.sent,time_ns()//1_000_000)
+            if len(body)>BODY_CAP:raise ValueError('C11_ASYNC_BODY_CAP')
+            t.received=time_ns()//1_000_000
+            yield response
+            return
         async with self.session.get(url,allow_redirects=False,**kw) as response:
             if response.history or response.url!=url:raise ValueError('C11_ASYNC_REDIRECT_REFUSED')
-            t.status=response.status
-            w=response.headers.get('x-mbx-used-weight-1m')
-            if w is not None and w.isascii() and w.isdecimal() and len(w)<=5:
-                t.weight=int(w)
+            self._witness(t,response)
             if (t.response_witness is not None and t.status==200
                     and type(t.weight) is int and 0<=t.weight<=50000):
                 # We already received authentic HTTP headers. Unlike a
@@ -63,10 +89,18 @@ class CandleSession:
             t.received=time_ns()//1_000_000
             yield response
 
+    @staticmethod
+    def _witness(t,response):
+        t.status=response.status
+        w=response.headers.get('x-mbx-used-weight-1m')
+        if w is not None and w.isascii() and w.isdecimal() and len(w)<=5:
+            t.weight=int(w)
+
+
 class SharedNativeAsync:
-    def __init__(self,session):
+    def __init__(self,session,*,transport=None):
         if __version__!='4.5.90':raise ValueError('C11_ASYNC_CCXT_VERSION')
-        self.exchange=binance(dict(session=CandleSession(session),enableRateLimit=False,timeout=900,
+        self.exchange=binance(dict(session=CandleSession(session,transport),enableRateLimit=False,timeout=900,
           enableLastHttpResponse=False,enableLastResponseHeaders=False,enableLastJsonResponse=False,
           returnResponseHeaders=False,options={'maxRetriesOnFailure':0}))
         if any(getattr(self.exchange,k,None) for k in ('apiKey','secret','password','uid','accountId','walletAddress','privateKey')):

@@ -4,6 +4,8 @@ from exact_symbol import quote_contract_shape
 from dataclasses import dataclass
 import time
 from urllib.parse import parse_qs,urlsplit
+from requests import Response
+from requests.structures import CaseInsensitiveDict
 from ccxt import binance
 from installed_build_inputs import KlineOnlySession
 from native_shadow_queue import headers_copy,weight,source_status
@@ -34,7 +36,7 @@ def installed_unsigned():
         raise ValueError('HISTORY_UNSIGNED_REQUIRED')
     return client
 
-def checked_public_one(client,page,claim):
+def checked_public_one(client,page,claim,*,transport=None):
     """One prepared request. Caller implements parent handshake authority."""
     if type(client) is not binance or type(client.session) is not KlineOnlySession or type(page) is not ClosedPage:
         raise ValueError('HISTORY_NATIVE_CLIENT_PAGE_ONLY')
@@ -52,7 +54,18 @@ def checked_public_one(client,page,claim):
             or kw.get('timeout')!=(.45,.45) or claim() is not True):
             raise ValueError('HISTORY_EXACT_BEFORE_WIRE_CLAIM_REQUIRED')
         entered.append(1)
-        response=physical(prepared,**{**kw,'stream':True})
+        if transport is None:
+            response=physical(prepared,**{**kw,'stream':True})
+        else:
+            target=prepared.url.removeprefix('https://fapi.binance.com')
+            proof,body=transport('futures',target)
+            response=Response()
+            response.url=prepared.url
+            response.request=prepared
+            response.status_code=proof['status']
+            response.headers=CaseInsensitiveDict(proof['headers'])
+            response._content=body
+            response._content_consumed=True
         try:
             if response.url!=prepared.url or response.history:raise ValueError('HISTORY_REDIRECT_REFUSED')
             status.append(response.status_code)

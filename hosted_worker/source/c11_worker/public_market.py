@@ -56,6 +56,9 @@ def classify(body, received):
 
 
 def fetch():
+    from supervisor_relay import SCOPED, sync
+    if SCOPED.get():
+        return fetch_via_relay(sync)
     connection = http.client.HTTPSConnection(HOST, timeout=7, context=ssl.create_default_context())
     try:
         connection.request('GET', PATH, headers={'Accept': 'application/json'})
@@ -68,3 +71,16 @@ def fetch():
         return classify(body, time.monotonic_ns())
     finally:
         connection.close()
+
+
+def fetch_via_relay(transport):
+    """Preserve classifier semantics; transport is explicitly installed by caller."""
+    receipt, body = transport('futures', PATH)
+    status = receipt['status']
+    need(status == 200, f'C11_BINANCE_HTTP_{status}')
+    need(receipt['headers'].get('content-type', '').split(';')[0].strip() == 'application/json',
+         'C11_BINANCE_CONTENT_TYPE')
+    need(type(body) is bytes and 0 < len(body) <= MAX_BYTES, 'C11_BINANCE_BODY_LIMIT')
+    need(hashlib.sha256(body).hexdigest() == receipt['body_sha256'], 'C11_BINANCE_BODY_DIGEST')
+    # Use our monotonic clock after IPC; never use the relay's wall-clock for leases.
+    return classify(body, time.monotonic_ns())

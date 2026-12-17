@@ -30,6 +30,9 @@ class C11PaperExchange(Binance):
         from public_only import guard_client
         from startup_public_meter import original_bootstrap_client
         client=guard_client(super()._init_ccxt(exchange_config,sync,ccxt_kwargs))
+        from supervisor_relay import SCOPED, wire_client
+        if SCOPED.get():
+            client=wire_client(client,sync)
         return original_bootstrap_client(client,sync)
 
     @contextmanager

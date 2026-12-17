@@ -34,10 +34,12 @@ class Ranked:
 
 
 class EntryFeed:
-    def __init__(self, pipe, generation_floor):
+    def __init__(self, pipe, generation_floor, *, classifier_transport=None):
         self.pipe = pipe
         self.generation_floor = generation_floor
         self.classification = None
+        need(classifier_transport is None or callable(classifier_transport), 'C11_CLASSIFIER_TRANSPORT_INVALID')
+        self._classifier_transport = classifier_transport
         self.retry_metadata_ns = 0
         self._reviewed_metaclass_fetch = None
         self._classification_rollover_attempt = None
@@ -46,13 +48,18 @@ class EntryFeed:
         self._owner_read_sequence = 0
 
     def refresh_classification(self):
+        need(self._classifier_transport is None or self._reviewed_metaclass_fetch is None,
+             'C11_CLASSIFIER_TRANSPORT_CONFLICT')
         now = time.monotonic_ns()
         if self.classification is not None and now < self.classification.received_monotonic_ns + METADATA_NS:
             return self._cover_active_acquisition(now)
         need(now >= self.retry_metadata_ns, 'C11_BINANCE_CLASSIFICATION_NOT_READY')
         self.retry_metadata_ns = now + 60_000_000_000
-        fetch = self._reviewed_metaclass_fetch or public_market.fetch
-        self.classification = fetch()
+        if self._classifier_transport is not None:
+            self.classification = public_market.fetch_via_relay(self._classifier_transport)
+        else:
+            fetch = self._reviewed_metaclass_fetch or public_market.fetch
+            self.classification = fetch()
         return self.classification
 
     def _cover_active_acquisition(self, now):
