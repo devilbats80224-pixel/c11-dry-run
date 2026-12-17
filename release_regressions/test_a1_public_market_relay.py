@@ -37,6 +37,25 @@ class MarketRelayTests(unittest.TestCase):
             with self.subTest(origin=origin,target=target):
                 self.assertEqual(decode_request(self.request(origin,target)).target,target)
 
+    def test_exchange_info_exact_queryless_route_on_strict_host_python(self):
+        from urllib.parse import parse_qsl
+        def strict_host(raw, **opts):
+            if raw == "" and opts.get("strict_parsing"):
+                raise ValueError("bad query field")
+            return parse_qsl(raw, **opts)
+        with patch("weight_catalog.parse_qsl", side_effect=strict_host):
+            route = "/fapi/v1/exchangeInfo"
+            self.assertEqual(decode_request(self.request("futures", route)).target, route)
+            for origin, target in (("futures", route + "?"), ("futures", route + "?apiKey=x"),
+                                    ("futures", route + "?signature=x"), ("futures", route + "/"),
+                                    ("archive", route), ("futures", "/fapi/v1/order")):
+                with self.assertRaises(Refused):
+                    decode_request(self.request(origin, target))
+            for raw in (self.request("futures", route).replace(b'"GET"', b'"POST"'),
+                        self.request("futures", route)[:-1] + b',"Authorization":"x"}'):
+                with self.assertRaises(Refused):
+                    decode_request(raw)
+
     def test_rejects_order_and_escape_routes_before_upstream_call(self):
         for origin,target in [
             ("futures","/fapi/v1/order"),("futures","/fapi/v2/account"),

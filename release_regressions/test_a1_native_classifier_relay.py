@@ -6,6 +6,7 @@ import os
 import socket
 import threading
 import unittest
+from urllib.parse import parse_qsl
 from unittest.mock import patch
 
 from bridge_protocol import Refused
@@ -62,6 +63,35 @@ class NativeClassifierRelayTests(unittest.TestCase):
             self.assertIs(feed.refresh_classification(), result)
 
         self.assertEqual(seen, [("futures", public_market.PATH)] * 3)
+
+    def test_mounted_native_default_classifier_with_strict_host_broker(self):
+        from supervisor_relay import supervisor_scope
+        seen = []
+        def strict_host(raw, **opts):
+            if raw == "" and opts.get("strict_parsing"):
+                raise ValueError("bad query field")
+            return parse_qsl(raw, **opts)
+        def server(req):
+            seen.append((req.origin, req.target))
+            return Reply(200, (("Content-Type", "application/json"),), BODY)
+        def transport(origin, target):
+            a,b = socket.socketpair()
+            with closing(a), closing(b):
+                thread = threading.Thread(target=serve_one, args=(a, os.getuid(), os.getgid(), server))
+                thread.start()
+                try:
+                    return exchange(b, origin, target)
+                finally:
+                    thread.join(2)
+                    self.assertFalse(thread.is_alive())
+        with (patch("weight_catalog.parse_qsl", side_effect=strict_host),
+              patch("supervisor_relay.sync", side_effect=transport),
+              patch.object(public_market.http.client, "HTTPSConnection",
+                           side_effect=AssertionError("direct HTTPS forbidden")),
+              supervisor_scope(True)):
+            result = EntryFeed(None, 0).refresh_classification()
+        self.assertEqual(result.verified, {"BTCUSDT": "BTC/USDT:USDT"})
+        self.assertEqual(seen, [("futures", public_market.PATH)])
 
     def test_no_ambiguous_dual_transport(self):
         feed = EntryFeed(None, 0, classifier_transport=lambda *a: self.fail("relay unexpectedly called"))
