@@ -1,0 +1,28 @@
+name: Isolated ARM64 private mount namespace proof
+on:
+  push:
+    branches: [test/a1-private-namespace-mount-proof]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  private-dockerd-synthetic-host-proof:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prove shared parent unchanged while private nested engine uses protected mounts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash hosted_worker/prove_private_supervisor_namespace.sh
+      - name: Bounded failure summary
+        if: failure()
+        run: |
+          {
+            echo '### Private paper mount namespace proof'
+            echo '- Expected: synthetic outer shared ext4 stays unchanged while new private inner mount and Docker engine use verified guest mount flags and native lock.'
+            echo '- The last public phase marker reports the earliest failing boundary; no production endpoints or secrets participate.'
+          } >> "$GITHUB_STEP_SUMMARY"
