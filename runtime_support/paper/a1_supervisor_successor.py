@@ -18,6 +18,11 @@ ENTRY = ["python","-B","/opt/c11_owned_modules/release_stage.py"]
 MARKER = "c11-supervisor-fresh.consumed"
 KINDS = ("trades.c11.paper.sqlite","observer-native-owned-v1.sqlite","c11-paper.writer.lock")
 CONTROL = "/run/c11-paper-supervisor"
+CONSTRUCTOR_NATIVE_ZERO_TABLES = {
+    "intents.sqlite": frozenset({"intents","c11_paper_buy_receipt","c11_paper_buy_precommit",
+                         "c11_slot_claim","c11_supplement","c11_nw5_proposal","c11_nw5_entry","c11_route_exit"}),
+    "hard-stop.sqlite": frozenset({"hard"}),
+}
 
 
 def scope_mounts(prior, candidate):
@@ -296,7 +301,12 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
             allow={"source_bucket":1} if name in (KINDS[1],"docker-observer.sqlite") else {}
             if constructor and name=="docker-observer.sqlite":
                 allow.update(openmarket=1,openmarket_row=60)
-            if not names or not set(allow)<=set(names) or any(not re.fullmatch("[a-z_]+",t) and t!="KeyValueStore" and t!="rpd_closed_sample_v2" for t in names):
+            if constructor and name in CONSTRUCTOR_NATIVE_ZERO_TABLES:
+                if set(names)!=CONSTRUCTOR_NATIVE_ZERO_TABLES[name]:
+                    raise ValueError(DENIED)
+            elif not names or not set(allow)<=set(names) or any(
+                    not re.fullmatch("[a-z_]+",t) and t not in {"KeyValueStore","rpd_closed_sample_v2"}
+                    for t in names):
                 raise ValueError(DENIED)
             for table in names:
                 if connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()!=(allow.get(table,0),):
