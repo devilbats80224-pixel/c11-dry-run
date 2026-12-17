@@ -38,6 +38,32 @@ class SupervisorPermitTest(unittest.TestCase):
             with self.assertRaises(Hold):
                 validate_marker(permit,receipt,ticks,4100)
 
+    def test_distinct_successor_receipt_never_reuses_predecessor_marker(self):
+        from supervisor_epoch import MARKER,marker_name,marker_record,validate_marker,verify_permit
+        from stage_pin import CATALOG_SHA,RUNTIME_SHA
+        profile=dict(schema="C11_SUPERVISOR_INSTALL_V1",installation_id="a"*64,
+                     manifest=RUNTIME_SHA,catalog=CATALOG_SHA,public_mount=[1,2,3,4],paper_only=True)
+        raw=canonical(profile); pin=hashlib.sha256(raw).hexdigest()
+        old=dict(schema="C11_SUPERVISOR_PURE_EPOCH_V1",install_sha=pin,epoch="e"*64,
+                 issued_ms=1000,expires_ms=2000,state_volume=[5,6],ledger=[5,7],archive=[5,8],writer=[5,9],
+                 generation_floor=10,mode="FRESH_PAPER_EPOCH_V1",dry_run=True,wallet_usdt=1000)
+        def verify(grant,now):
+            return verify_permit(profile,raw,pin,grant,canonical(grant),manifest=RUNTIME_SHA,catalog=CATALOG_SHA,now=now)
+        first=verify(old,1500)
+        predecessor=canonical(marker_record(first,1400,100))
+        new=old|dict(epoch="f"*64,issued_ms=2001,expires_ms=3001,successor={
+            "grant":first.grant_sha,"marker":hashlib.sha256(predecessor).hexdigest(),"container":"b"*64,"status":"c"*64})
+        fresh=verify(new,2500)
+        self.assertEqual(first.ledger,fresh.ledger)
+        self.assertEqual(marker_name(first),MARKER)
+        self.assertEqual(marker_name(fresh),MARKER+"-"+fresh.grant_sha)
+        validate_marker(fresh,canonical(marker_record(fresh,2400,101)),101,2500)
+        with self.assertRaises(Hold):
+            validate_marker(fresh,predecessor,100,2500)
+        for evidence in (None, {}, new["successor"]|{"status":new["successor"]["grant"]}):
+            with self.assertRaises(Hold):
+                verify(new|{"successor":evidence},2500)
+
     def test_default_candidate_declines_without_installed_authority_and_rejects_legacy_conflict(self):
         from unittest.mock import patch
         from release_stage import dispatch_entry

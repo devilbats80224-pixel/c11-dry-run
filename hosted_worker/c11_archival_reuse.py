@@ -171,9 +171,12 @@ PAPER_FRESH_EPOCH_NEW = {
     'hosted_worker/source/c11_worker/fresh_epoch_admission.py':
         '974ef4dc0cfc4bc25e5c32cb5b042093bc6d3556d4cb38b0d0427a46a7d9b286',
     'hosted_worker/source/c11_worker/fresh_epoch_readonly.py':
-        frozenset(('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8','7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9')),
+        frozenset(('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8', '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9',
+                    # First-refused supervisor only. The historical closure proof still runs.
+                    'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea')),
     'hosted_worker/source/c11_owned_modules/supervisor_epoch.py':
-        '8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
+        frozenset(('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
+                   '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5')),
     'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
         'be8b9550843f34add43d1fc6b0ebad50b053dce20f7582487cc368fd45aee269',
 }
@@ -489,8 +492,12 @@ def verify_scope(base,exact):
             # reader. Only this exact extraction of common read-only
             # checks is compatible; the archival closure check still runs.
             need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())
-                 == ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
-                     '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9'), 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+                 in {
+                     ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+                      '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9'),
+                     ('7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9',
+                      'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea'),
+                 }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)

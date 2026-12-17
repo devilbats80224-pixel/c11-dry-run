@@ -6,7 +6,9 @@ from pathlib import Path
 import json
 import runpy
 import sqlite3
+import socket
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -79,22 +81,45 @@ else:
 def intake(mount,floor,binding):
     assert (mount,floor,binding)==(permit.publication,permit.floor,permit.publication_binding)
     if mount_mode:
-        from docker_publication import Publication
-        with_public=Publication(Path("/oi20-docker-publication"),501,2000,floor,
-                                expected_mount=mount,require_readonly=True)
-        try:
-            with_public.arm_local_initial_descriptor()
-            observed=with_public.response("a"*32)
-            assert (observed["generation"]>=floor and observed["rows"][0]["symbol"]=="SYNTHUSDT"), (
-                "C11_SUPERVISOR_EXPECTED_PUBLIC_FIXTURE")
-        finally:
-            with_public.close()
+        from docker_c11_intake import open_intake
+        import paper_public_relay as relay
+        import public_market
+        from supervisor_relay import supervisor_scope
+        fixture=json.dumps({"symbols":[{"symbol":"SYNTHUSDT","underlyingSubType":["CRYPTO"],
+                       "underlyingType":"COIN","contractType":"PERPETUAL","baseAsset":"SYNTH",
+                       "status":"TRADING","quoteAsset":"USDT","marginAsset":"USDT"}]}).encode()
+        def provider(request):
+            assert (request.origin,request.target)==("futures",public_market.PATH)
+            return relay.Reply(200,(("Content-Type","application/json"),),fixture)
+        def transport(origin,target):
+            a,b=socket.socketpair()
+            with a,b:
+                thread=threading.Thread(target=relay.serve_one,args=(a,1000,2000,provider))
+                thread.start()
+                try:
+                    return relay.exchange(b,origin,target)
+                finally:
+                    thread.join(2)
+                    assert not thread.is_alive()
+        with (patch("supervisor_relay.sync",side_effect=transport),
+              patch.object(public_market.http.client,"HTTPSConnection",
+                           side_effect=AssertionError("DIRECT_CLASSIFIER_NETWORK")),
+              supervisor_scope(True),
+              open_intake(mount,floor,binding,use_local_initial=True) as actual):
+            # The Worker callback remains the existing deterministic fixture.
+            # Opening and classifying the mounted publication is now native.
+            yield actual
+        return
     yield SimpleNamespace(read=lambda:[SimpleNamespace(pair="SYNTH/USDT:USDT")]),object()
 
 
 class OfflineNative:
     def __init__(self,config,policy,feed,obs):
         assert type(StrategyResolver.load_strategy(config)).__name__=="C11ManagedPaper"
+        if mount_mode:
+            assert feed.latest_owner_observation[0].pair=="SYNTH/USDT:USDT"
+            assert feed.owner_cycle_stamp()==1
+            assert (root/"docker-observer.sqlite").is_file()
         assert config["dry_run"] is True and config["dry_run_wallet"]==1000
         assert not any(config["exchange"].get(k) for k in ("apiKey","secret","password"))
         # The native worker opens its own database only after the existing
@@ -136,6 +161,6 @@ assert len(events)==1
 print("C11_FRESH_NAMESPACE_NATIVE_DECISION "+json.dumps({
     "epoch":sys.argv[1],"wallet_usdt":1000,"callbacks":1,"state":events[0].state,"reason":events[0].reason,
     "market":"SYNTHETIC_PUBLIC_FIXTURE","inherited_ledger":False,"network":"none","signed_epoch":False,
-    "unpatched_root_install_verification":mount_mode,
+    "unpatched_root_install_verification":mount_mode,"native_source_open":mount_mode,
     "installation_sha256":permit.install_sha,"grant_sha256":permit.grant_sha},
     sort_keys=True))

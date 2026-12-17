@@ -155,6 +155,41 @@ class A1PublicObservation(TestCase):
                     with self.assertRaisesRegex(ValueError,"OCI_PROFILE_REFUSED"):
                         verify(candidate)
 
+    def test_first_refusal_recovery_binds_old_oci_and_exact_empty_classifier_probe(self):
+        import json
+        from copy import deepcopy
+        from runtime_support.paper.a1_supervisor_runtime import classifier_probe_argv
+        from runtime_support.paper.a1_supervisor_successor import validate_source_receipt,FAILURE
+        original={"Id":"a"*64,"State":{"Status":"exited","Running":False,"ExitCode":2,
+                                         "Pid":0,"FinishedAt":"2026-01-01T00:00:01Z"},
+                  "Config":{"Entrypoint":["python","-B","/opt/c11_owned_modules/release_stage.py"],
+                           "User":"1000:2000","Env":["HOME=/home/ftuser"]},
+                  "HostConfig":{"ReadonlyRootfs":True},"Mounts":[{"Destination":"/c11-paper","RW":True}]}
+        new=deepcopy(original);new.update(Id="b"*64,State={"Status":"created","Running":False})
+        def lines(values):
+            return "\n".join(json.dumps(dict(schema="c11-reviewed-startup-info-v1",state=v),
+                                       separators=(",",":")) for v in values).encode()
+        labels=["VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE",FAILURE,"PAPER_STARTUP_REFUSED_OR_STOPPED"]
+        self.assertEqual(validate_source_receipt(original,new,lines(labels)),"a"*64)
+        for prior, candidate, receipt in (
+              (original|{"State":original["State"]|{"Running":True}},new,lines(labels)),
+              (original|{"State":original["State"]|{"Pid":7}},new,lines(labels)),
+              (original,new|{"Id":"a"*64},lines(labels)),
+              (original,new|{"Mounts":[{"Destination":"/different","RW":True}]},lines(labels)),
+              (original,new,lines(labels[:1]+["NATIVE_RUN_ENTERED"]+labels[1:])),
+              (original,new,lines(labels[:1]+["PAPER_STARTUP_REFUSED_NAT_WORKER_OTHER_STARTUP_ERROR"]+labels[2:]))):
+            with self.assertRaisesRegex(ValueError,"PAPER_SUPERVISOR_SUCCESSOR_REFUSED"):
+                validate_source_receipt(prior,candidate,receipt)
+        argv=classifier_probe_argv("sha256:"+"f"*64,"same-control")
+        self.assertEqual(argv[argv.index("--network")+1],"none")
+        self.assertIn("--read-only",argv)
+        self.assertEqual(argv.count("--mount"),1)
+        self.assertIn("type=volume,src=same-control,dst=/run/c11-paper-supervisor,readonly,volume-nocopy",argv)
+        self.assertNotIn("dst=/c11-paper,"," ".join(argv))
+        self.assertIn("fetch_via_relay(sync).verified",argv[-1])
+        with self.assertRaises(ValueError):
+            classifier_probe_argv("sha256:"+"f"*64,"escape,dst=/other")
+
     def test_root_supervisor_accepts_only_worker_owned_native_state_and_lock(self):
         from types import SimpleNamespace
         from unittest.mock import patch

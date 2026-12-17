@@ -39,6 +39,7 @@ class Permit:
     writer: tuple
     floor: int
     publication_binding: str
+    successor: tuple | None = None
     _provenance: object=field(default=None,repr=False,compare=False)
 
     def scope(self):
@@ -63,9 +64,11 @@ def verify_permit(profile, profile_bytes, pin, grant, grant_bytes, *, manifest, 
         and profile["schema"]=="C11_SUPERVISOR_INSTALL_V1" and profile["paper_only"] is True
         and type(profile["installation_id"]) is str and HEX.fullmatch(profile["installation_id"])
         and (profile["manifest"],profile["catalog"])==(manifest,catalog)
+        and all(type(value) is str and HEX.fullmatch(value) for value in (manifest,catalog))
         and _identity(profile["public_mount"],4)
         and set(grant)=={"schema","install_sha","epoch","issued_ms","expires_ms","state_volume",
                         "ledger","archive","writer","generation_floor"} | set(PROOF_SCOPE)
+                         | ({"successor"} if "successor" in grant else set())
         and grant["schema"]=="C11_SUPERVISOR_PURE_EPOCH_V1" and grant["install_sha"]==pin
         and type(grant["epoch"]) is str and HEX.fullmatch(grant["epoch"])
         and all(type(grant[key]) is type(value) and grant[key]==value for key,value in PROOF_SCOPE.items())
@@ -78,12 +81,20 @@ def verify_permit(profile, profile_bytes, pin, grant, grant_bytes, *, manifest, 
         and _exact_int(grant["generation_floor"]) and grant["generation_floor"]<2**53
     ):
         raise Hold(DENIED)
+    successor = grant.get("successor")
+    if "successor" in grant and not (
+        type(successor) is dict and set(successor)=={"grant","marker","container","status"}
+        and all(type(v) is str and HEX.fullmatch(v) for v in successor.values())
+        and len(set(successor.values()))==4
+    ):
+        raise Hold(DENIED)
     from docker_observer import binding_for
     public=tuple(profile["public_mount"])
     return Permit(pin,sha256(grant_bytes).hexdigest(),manifest,catalog,grant["issued_ms"],
                   grant["expires_ms"],grant["epoch"],public,tuple(grant["state_volume"]),
                   tuple(grant["ledger"]),tuple(grant["archive"]),tuple(grant["writer"]),
-                  grant["generation_floor"],binding_for(public))
+                  grant["generation_floor"],binding_for(public),
+                  tuple(successor[k] for k in ("grant","marker","container","status")) if successor else None)
 
 
 def read_current(*, require_current=True):
@@ -101,6 +112,26 @@ def read_current(*, require_current=True):
     grant,grant_raw=_read_standing_record(MOUNT,"epoch.json",4096,must_be_root=True)
     permit=verify_permit(profile,raw,trust,grant,grant_raw,manifest=stage_pin.RUNTIME_SHA,
                          catalog=stage_pin.CATALOG_SHA,now=time.time_ns()//1_000_000,require_current=require_current)
+    if permit.successor:
+        previous_grant, _, _, prior_status = permit.successor
+        old,raw_old=_read_standing_record(MOUNT,"prior-consumed-grant.json",4096,must_be_root=True)
+        status,raw_status=_read_standing_record(MOUNT,"prior-startup-status.json",2048,must_be_root=True)
+        old_profile, old_profile_raw=_read_standing_record(MOUNT,"prior-installed-profile.json",4096,must_be_root=True)
+        prior=verify_permit(old_profile,old_profile_raw,sha256(old_profile_raw).hexdigest(),
+                           old,raw_old,manifest=old_profile["manifest"],catalog=old_profile["catalog"],
+                           now=time.time_ns()//1_000_000,require_current=False)
+        if not (all(old_profile[key]==profile[key] for key in (
+                    "installation_id","catalog","public_mount","paper_only"))
+                and prior.successor is None and prior.grant_sha==previous_grant
+                and prior.expires_ms<=permit.issued_ms and prior.epoch!=permit.epoch
+                and (prior.volume,prior.ledger,prior.archive,prior.writer)==(
+                     permit.volume,permit.ledger,permit.archive,permit.writer)
+                and sha256(raw_status).hexdigest()==prior_status
+                and set(status)=={"phase","code","wall_ms"} and status["phase"]=="REFUSED"
+                and status["code"]=="OTHER_STARTUP_ERROR"
+                and type(status["wall_ms"]) is int and prior.issued_ms<=status["wall_ms"]<permit.issued_ms):
+            raise Hold(DENIED)
+        with_private_marker(prior, permit)
     return replace(permit,_provenance=HANDOFF_COOKIE)
 
 
@@ -134,12 +165,36 @@ def validate_marker(permit, data, ticks, now_ms):
         raise Hold(DENIED)
 
 
+def marker_name(permit):
+    return MARKER if permit.successor is None else MARKER + "-" + permit.grant_sha
+
+
+def with_private_marker(prior, permit):
+    """Verify original one-use marker; never retire, rename, or rewrite it."""
+    from outer_seed_lock import ROOT,private_identity
+    marker=ROOT/MARKER
+    reference=private_identity(marker)
+    fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        before=os.fstat(f.fileno())
+        data=f.read(2049)
+        if not (len(data)==before.st_size<=2048 and
+                (before.st_dev,before.st_ino)==reference==private_identity(marker)
+                and before.st_mtime_ns==os.fstat(f.fileno()).st_mtime_ns
+                and sha256(data).hexdigest()==permit.successor[1]):
+            raise Hold(DENIED)
+    prior_ticks=load(data,2048).get("process_start_ticks")
+    if type(prior_ticks) is not int or prior_ticks<=0 or prior_ticks==process_start_ticks():
+        raise Hold(DENIED)
+    validate_marker(prior,data,prior_ticks,permit.issued_ms)
+
+
 def require_child_permit():
     import time as clock
     from outer_seed_lock import ROOT,private_identity
     permit=read_current(require_current=False)
     check_objects(permit)
-    marker=ROOT/MARKER
+    marker=ROOT/marker_name(permit)
     wanted=private_identity(marker)
     fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:

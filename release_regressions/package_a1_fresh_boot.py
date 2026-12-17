@@ -15,7 +15,7 @@ MODULES = {
 SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/__init__.py', 'runtime_support/paper/__init__.py',
     'runtime_support/paper/a1_supervisor_runtime.py',
-    'runtime_support/paper/a1_supervisor_permit.py',
+    'runtime_support/paper/a1_supervisor_permit.py', 'runtime_support/paper/a1_supervisor_successor.py',
     'runtime_support/paper/a1_supervisor_overlay.py',
     'runtime_support/paper/a1_oci_scope.py', 'runtime_support/paper/oi20_publication_gate.py',
     'runtime_support/paper/a1_fresh_install_bridge.py', 'runtime_support/paper/a1_relay_socket_boot.py',
