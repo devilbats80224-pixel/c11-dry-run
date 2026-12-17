@@ -40,11 +40,26 @@ class Installed:
     publisher_relative_path: str
 
 
+def _exact_constructor_preissue(argv):
+    # The private VFS engine copies image data when creating this disposable
+    # probe. Give only this pre-permit, no-ledger path more wall time; do not
+    # extend the native socket deadlines, start, or permit validity.
+    if not argv or argv[0]!="run":
+        return False
+    try:
+        app=argv[-4]
+        mount=argv[argv.index("--mount")+1]
+        match=re.fullmatch(r"type=volume,src=([A-Za-z0-9_.-]+),dst=/run/c11-paper-supervisor,readonly,volume-nocopy",mount)
+        return bool(match and tuple(argv)==classifier_probe_argv(app,match.group(1),constructor=True))
+    except (IndexError,ValueError):
+        return False
+
+
 def _call(argv, *, merge_stderr=False):
     # A fixed executable and fixed local engine are part of enrollment.
     runner=subprocess.run((DOCKER,"--host","unix:///var/run/docker.sock",*argv),
         stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
-        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=20)
+        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=120 if _exact_constructor_preissue(argv) else 20)
     if runner.returncode:
         raise RuntimeError("PAPER_SUPERVISOR_DOCKER_CALL_REFUSED")
     return runner.stdout
