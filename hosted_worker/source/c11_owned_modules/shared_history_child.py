@@ -35,9 +35,10 @@ def decode_page(p):
         raise PeerHold('C11_SHARED_CLOSED_1M_ONLY')
     return dict(symbol=s,interval='1m',startTime=a,endTime=b-1,limit=n)
 
-async def serve(sock,abi,session):
+async def serve(sock,abi,session,*,transport=None):
     loop=asyncio.get_running_loop()
-    e=SharedNativeAsync(session)
+    # Legacy callers and reviewed fixtures keep their original constructor ABI.
+    e=SharedNativeAsync(session) if transport is None else SharedNativeAsync(session,transport=transport)
     buf=b''; parked={}; running={}; revoked=set(); write=asyncio.Lock()
     async def send(value,cap=None):
         data=frame(value) if cap is None else frame(value,cap)
@@ -108,7 +109,11 @@ async def serve(sock,abi,session):
         if tasks:await asyncio.gather(*tasks,return_exceptions=True)
         await e.close()
 
-async def main(sock,abi):
+async def main(sock,abi,relay=False):
+    if relay:
+        from supervisor_relay import asynchronous
+        await serve(sock,abi,None,transport=asynchronous)
+        return
     tls=ssl.create_default_context(cafile=DEFAULT_CA_BUNDLE_PATH)
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=tls),
                 cookie_jar=aiohttp.DummyCookieJar(),trust_env=False) as session:
@@ -121,9 +126,11 @@ def guarded_main():
         if stage_pin.AUTH_SHA is None:
             from history_startup_receipt import require_docker_paper_child_parent
             require_docker_paper_child_parent(peer)
+        from supervisor_relay import child_mode
+        relay=stage_pin.AUTH_SHA is None and child_mode()
         abi,_=lock_system_reads(DEFAULT_CA_BUNDLE_PATH)
         sock.setblocking(False)
-        asyncio.run(main(sock,abi))
+        asyncio.run(main(sock,abi,relay))
 
 if __name__=='__main__':
     if sys.argv[1:]!=['--fd','1']:raise SystemExit(24)

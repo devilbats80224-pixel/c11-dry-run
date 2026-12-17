@@ -71,6 +71,39 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.verify_scope(base,head)
 
+    def test_public_relay_allows_only_exact_pairs_never_archive_reachability(self):
+        import subprocess
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        base = '42b4496d62a900b8890a98d1e3a5336adb9da7df'
+        head = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+        original=mod.run
+        changes=original('git','diff','--name-only',base,head,'--','hosted_worker/source').decode().splitlines()
+        paths=sorted(set(changes)&mod.PAPER_PUBLIC_RELAY_ONLY.keys())
+        # Walk every admitted file for the first relay rollout; later scopes
+        # with no changed relay files still exercise the hashed predicate below.
+        for path in paths:
+            before=original('git','show',base+':'+path)
+            after=original('git','show',head+':'+path)
+            self.assertTrue(mod.paper_public_relay_transition(path,before,after))
+            self.assertFalse(mod.paper_public_relay_transition(path,before+b'# drift',after))
+            self.assertFalse(mod.paper_public_relay_transition(path,before,after+b'# drift'))
+            self.assertFalse(mod.paper_public_relay_transition('other.py',before,after))
+        if paths:
+            path=paths[0]
+            def tamper(*args):
+                out=original(*args)
+                return out+b'# relay drift' if args==('git','show',head+':'+path) else out
+            with patch.object(mod,'run',tamper):
+                with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
+                    mod.verify_scope(base,head)
+            real_describe=mod.describe
+            def now_reached(old,new,target):
+                return real_describe(old,new,target)|{'changed_direct_or_transitive_sources':[path]}
+            with patch.object(mod,'describe',now_reached):
+                with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                    mod.verify_scope(base,head)
+
     def test_fresh_epoch_shared_startup_review_accepts_only_pinned_transitions(self):
         import subprocess
         import c11_archival_reuse as mod

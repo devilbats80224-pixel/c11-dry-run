@@ -518,8 +518,9 @@ def compiled_factory(inputs,expected_digest,*,startup_meter=None,diagnostic_sink
             store=b.position_observer.store
             if not all(callable(getattr(store,name,None)) for name in ('usd_oi_as_of','record_usd_oi')):
                 raise ValueError('C11_PUBLIC_OI_ORIGINAL_OBSERVER_STORE_REQUIRED')
+            from supervisor_relay import SCOPED,native_sync
             public_oi=make_public_oi_acquisition(store=store,wall=inputs.wall,monotonic=inputs.mono,
-                budget=budget,authorized=b.observed_ranked,
+                budget=budget,authorized=b.observed_ranked,send=native_sync if SCOPED.get() else None,
                 protection_due=lambda:fence.due() or not current_meters() or inputs.protection_due())
             run.public_oi=public_oi
             original_close=run.stop_and_join

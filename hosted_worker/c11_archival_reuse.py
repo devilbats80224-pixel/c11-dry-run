@@ -399,6 +399,56 @@ def late_only_transition(path,before,after):
             and (transition[0] in reviewed or transition[0]==diagnostics[0]))
 
 
+# Only exact fresh supervisor relay transitions, never a filename exemption.
+# Independently reject changed transitive inputs to every protected replay root.
+PAPER_PUBLIC_RELAY_ONLY = {
+    'hosted_worker/source/c11_owned_modules/async_native_ccxt.py': (
+        frozenset(('943512c2e39f6b893dd7df6e8108a56028649c5456a239e95a1205b4af213505',)),
+        'be4a31710d51359a82115e16c0f676794066abf67f5fc3d0745c45c685bee880'),
+    'hosted_worker/source/c11_owned_modules/compiled_candidate_factory.py': (
+        frozenset(('bf44c99844643c4e1a66c193688eeb19954e12054f67185db0eab46d07489283', 'f653ae9a86a1a4bb5a3c422878bdeeca85d1ed45199baf65e6d5456718d20a53')),
+        'c794f204473405e7c40685980adc08cac797abcb1c531b4cd3c545a53be83d5b'),
+    'hosted_worker/source/c11_owned_modules/guarded_owner_child.py': (
+        frozenset(('13818d5b515b9aeef5416a3d8ab3a8b3ef06fde11eaadac0c5e275b3aad65fbe', '4cc53b7bffdb7c6bc001d99a9de8ff3ecedf0785af783f573455937cd8552b84')),
+        'bb5952d172a5e3f5351f37957c1678fe64db92bdfef5b9ff3b782719c778308e'),
+    'hosted_worker/source/c11_owned_modules/installed_build_inputs.py': (
+        frozenset(('2cf974db3cf1eee75620c66c1e8d38f287ac1869f28b91754316a8777bd13c3c',)),
+        'd8adf33117ae4d1a547d8462e523776b7696d54e69bc7334426a866fd40925bc'),
+    'hosted_worker/source/c11_owned_modules/public_history_ccxt.py': (
+        frozenset(('b2672440139989a2625a5ed6ab6af33cb95dbccb6c530584b1fd4a9b788c3ecd',)),
+        '110aef599cea593472dc6d4e341c964a9f205f180f392e5b8d272d9537a11a9a'),
+    'hosted_worker/source/c11_owned_modules/public_oi_receipt.py': (
+        frozenset(('e2f225170379cf98005a839467f0b68c508290bb161f63885aec909b41263b20',)),
+        'b990667e1df213fb0a034c83a1cb7734561eb906569667ab9208b31c4fdb1508'),
+    'hosted_worker/source/c11_owned_modules/shared_history_child.py': (
+        frozenset(('205dcc25747405de5e2eabe699514eca0837af1133603e6872feaa3e07b1df1a', 'b6452cc400187e5117b4e7bdd94f86c13583b0621616bd4cfaa2119c7fc0694e')),
+        '2f0b21b28427a020405abb4b25749126838291eee3181205052a3c5700371bfb'),
+    'hosted_worker/source/c11_worker/binance_quantity.py': (
+        frozenset(('19a3210b16597382c7c97fe79d12d7465335d2bbeec8521360c12848614e26eb',)),
+        '4018fbf385db09abc7bba7f37c66ef05149365469f177eb4c3db6925232d03cc'),
+    'hosted_worker/source/c11_worker/entry_feed.py': (
+        frozenset(('92f73acf641bb9597be593d2ce9d8c1a057b0fbd6aaec67e988bd9c516ffb710',)),
+        '5f62b29ce458f58d17e27d7fc16ac8fa8329504e0e3b6702bbf774081a021f7f'),
+    'hosted_worker/source/c11_worker/ports/c11_paper_exchange.py': (
+        frozenset(('6fd2cf4b000b1309fe36b520c95c88ea2c026414fe52fd07e8c61030ad9da858',)),
+        '77c1018c90985d196de5121de7a104702e1b4cf80a024e28a80e054e7dda47c2'),
+    'hosted_worker/source/c11_worker/public_market.py': (
+        frozenset(('ede3ed09305fb6e376f255b93766cf122c4f03ccf2b6a378e8f1cd4c4fa74007',)),
+        'dd8783a9c0fbbfe80a1dd160c958de36643b7504d3ed61ea53dc7da6c1422b28'),
+}
+
+PAPER_PUBLIC_RELAY_NEW = {
+    'hosted_worker/source/c11_owned_modules/supervisor_relay.py': '8e285a4371a7e935849bfdea05b6b46716adf2fc628924031aac411e4c271317',
+    'hosted_worker/source/c11_owned_modules/paper_public_relay.py': 'b18a91282968d3d8b8dd2987d586c85613da99ead8c940edd7031a708493c574',
+    'hosted_worker/source/c11_owned_modules/paper_relay_archive.py': '5162fddd01871ec57ef98e9310bac31d81b6a7bafd9f9442fb09e89fb7e3f520',
+}
+
+
+def paper_public_relay_transition(path, before, after):
+    pair=PAPER_PUBLIC_RELAY_ONLY.get(path)
+    return bool(pair and sha256(before).hexdigest() in pair[0] and sha256(after).hexdigest()==pair[1])
+
+
 def startup_only_transition(path,before,after):
     return DOCKER_PAPER_STARTUP_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
 
@@ -452,6 +502,11 @@ def verify_scope(base,exact):
             need(paper_holding_module_verified(path,show(exact,path)),
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
+        if path in PAPER_PUBLIC_RELAY_NEW:
+            need(not run('git','ls-tree',base,'--',path)
+                 and sha256(show(exact,path)).hexdigest()==PAPER_PUBLIC_RELAY_NEW[path],
+                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         before,after=show(base,path),show(exact,path)
         scoped=SUPERVISOR_STARTUP_ONLY.get(path)
         if scoped and sha256(before).hexdigest() in scoped[0] and sha256(after).hexdigest()==scoped[1]:
@@ -473,6 +528,7 @@ def verify_scope(base,exact):
              or original_prewire_transition(path,before,after)
              or reviewed_scope_receipt_transition(path,before,after)
              or opg_native_retained_transition(path,before,after)
+             or paper_public_relay_transition(path,before,after)
              or PAPER_ARCHIVE_SIZING_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest()),
              'ARCHIVE_RUNTIME_SCOPE_CHANGED')
     old,new=checkout(base),checkout(exact)

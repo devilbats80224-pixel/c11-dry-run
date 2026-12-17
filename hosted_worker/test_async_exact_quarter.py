@@ -50,6 +50,10 @@ async def physical_overlap():
         child=asyncio.create_task(serve(b,3,None))
         tags=('a'*32,'b'*32)
         try:
+            # Surface child constructor failure directly, not as a READY timeout.
+            await asyncio.sleep(0)
+            if child.done():
+                child.result()
             other=dict(task,symbol='PEERUSDT',start=E-3*Q,stop=E-2*Q,count=1)
             await loop.sock_sendall(a,b''.join(frame(dict(tag=tag,page=p)) for tag,p in zip(tags,(task,other))))
             async def receive(n):

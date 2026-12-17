@@ -2,8 +2,9 @@
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from requests import Request, RequestException, Session
+from requests import Request, RequestException, Response, Session
 from requests.adapters import HTTPAdapter
+from requests.structures import CaseInsensitiveDict
 
 from public_only import check_request
 from weight_catalog import classify_official
@@ -39,7 +40,7 @@ class OiReceipt:
     body: bytes
 
 
-def fetch_receipt(scope, *, wall, budget, send=None, allowed=None):
+def fetch_receipt(scope, *, wall, budget, send=None, allowed=None, transport=None):
     """Capture the typed public response off-thread, without a DB handle."""
     if type(scope) is not OiRange:
         raise ValueError('C11_ORIGINAL_OI_EXACT_RANGE')
@@ -48,8 +49,10 @@ def fetch_receipt(scope, *, wall, budget, send=None, allowed=None):
     check_request(prepared.url,prepared.method,prepared.headers,prepared.body)
     if prepared.url!=url:
         raise ValueError('C11_ORIGINAL_OI_PREPARED_SCOPE')
+    if send is not None and transport is not None:
+        raise ValueError('C11_ORIGINAL_OI_TRANSPORT_CONFLICT')
     session=None
-    if send is None:
+    if send is None and transport is None:
         session=Session()
         session.trust_env=False
         session.mount('https://',HTTPAdapter(max_retries=0,pool_connections=1,pool_maxsize=1))
@@ -60,8 +63,20 @@ def fetch_receipt(scope, *, wall, budget, send=None, allowed=None):
             return None
         budget.claim_public_oi_before_wire()
         try:
-            response=send(prepared,verify=True,allow_redirects=False,timeout=(2,2),stream=True,
-                          proxies={},cert=None)
+            if transport is None:
+                response=send(prepared,verify=True,allow_redirects=False,timeout=(2,2),stream=True,
+                              proxies={},cert=None)
+            else:
+                try:
+                    proof,raw=transport('futures',url.removeprefix('https://fapi.binance.com'))
+                except (OSError,ValueError):
+                    return None
+                response=Response()
+                response.url=url
+                response.status_code=proof['status']
+                response.headers=CaseInsensitiveDict(proof['headers'])
+                response._content=raw
+                response._content_consumed=True
             try:
                 if response.url!=prepared.url or response.history:
                     return None
