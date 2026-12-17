@@ -43,8 +43,14 @@ class MarketRelayTests(unittest.TestCase):
             if raw == "" and opts.get("strict_parsing"):
                 raise ValueError("bad query field")
             return parse_qsl(raw, **opts)
-        with patch("weight_catalog.parse_qsl", side_effect=strict_host):
+        import paper_public_relay
+        from runtime_support.paper.a1_relay_socket_boot import install_exact_classifier_compatibility
+        with (patch("weight_catalog.parse_qsl", side_effect=strict_host),
+              patch.object(paper_public_relay,"classify_official",paper_public_relay.classify_official)):
             route = "/fapi/v1/exchangeInfo"
+            with self.assertRaises(Refused):
+                decode_request(self.request("futures", route))
+            install_exact_classifier_compatibility(paper_public_relay)
             self.assertEqual(decode_request(self.request("futures", route)).target, route)
             for origin, target in (("futures", route + "?"), ("futures", route + "?apiKey=x"),
                                     ("futures", route + "?signature=x"), ("futures", route + "/"),

@@ -17,11 +17,10 @@ from weight_catalog import UNKNOWN, classify_official
 _ORIGINS = {"futures": "fapi.binance.com", "archive": "data.binance.vision"}
 _LIMITS = {"futures": 4 << 20, "archive": 2 << 20}
 _MAX_FRAME = 4096
-_EXCHANGE_INFO = ("futures", "/fapi/v1/exchangeInfo")
 
 
 def _body_limit(origin, target):
-    return 8 << 20 if (origin, target) == _EXCHANGE_INFO else _LIMITS[origin]
+    return 8 << 20 if (origin, target) == ("futures", "/fapi/v1/exchangeInfo") else _LIMITS[origin]
 _HEADERS = frozenset(("content-type", "date", "retry-after",
                      "x-mbx-used-weight", "x-mbx-used-weight-1m"))
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -97,12 +96,8 @@ def decode_request(raw):
             or re.search(r"[\x00-\x20\x7f#\\]", target) or target.endswith("?")):
         raise Refused("request boundary")
     url = "https://" + _ORIGINS[origin] + target
-    # This exact public bootstrap route has no query. Some host Python
-    # builds reject strict parsing of an empty query; do not normalize
-    # a bare delimiter or accept any query parameters.
     allowed = (official_archive_url(url) if origin == "archive"
-               else ((origin, target) == _EXCHANGE_INFO
-                     or classify_official(url) != UNKNOWN or _latest_oi(target)))
+               else classify_official(url) != UNKNOWN or _latest_oi(target))
     if not allowed:
         raise Refused("route or query not allowed")
     return Request(origin, target, nonce)

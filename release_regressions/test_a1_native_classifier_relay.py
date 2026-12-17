@@ -86,11 +86,15 @@ class NativeClassifierRelayTests(unittest.TestCase):
                 finally:
                     thread.join(2)
                     self.assertFalse(thread.is_alive())
+        import paper_public_relay
+        from runtime_support.paper.a1_relay_socket_boot import install_exact_classifier_compatibility
         with (patch("weight_catalog.parse_qsl", side_effect=strict_host),
+              patch.object(paper_public_relay,"classify_official",paper_public_relay.classify_official),
               patch("supervisor_relay.sync", side_effect=transport) if packaged else nullcontext(),
               patch.object(public_market.http.client, "HTTPSConnection",
                            side_effect=AssertionError("direct HTTPS forbidden")),
               supervisor_scope(True) if packaged else nullcontext()):
+            install_exact_classifier_compatibility(paper_public_relay)
             result = EntryFeed(None, 0, classifier_transport=None if packaged else transport).refresh_classification()
         self.assertEqual(result.verified, {"BTCUSDT": "BTC/USDT:USDT"})
         self.assertEqual(seen, [("futures", public_market.PATH)])
