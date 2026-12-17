@@ -64,7 +64,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
             if struct.unpack_from("H",fcntl.ioctl(probe,0x8913,struct.pack("16s16x",name.encode())),16)[0]&1}
 assert active=={"lo"},"C11_SUPERVISOR_PROOF_NETWORK_NOT_ISOLATED"
 runpy.run_path("/ci/supervisor_fixture.py")' "$epoch" >"$out/fresh-native-namespace-$epoch.log" 2>&1
-    grep '^C11_FRESH_NAMESPACE_NATIVE_DECISION ' "$out/fresh-native-namespace-$epoch.log" | grep '"unpatched_root_install_verification": true'
+    grep '^C11_FRESH_NAMESPACE_NATIVE_DECISION ' "$out/fresh-native-namespace-$epoch.log" | grep '"unpatched_root_install_verification": true' | grep '"native_source_open": true'
 done
 python3 - "$out" <<'PY'
 import json,sys

@@ -45,7 +45,7 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
     return verify_fresh_epoch_files(root,owned_lock_fd,scope)
 
 
-def verify_fresh_epoch_files(root, owned_lock_fd, scope):
+def verify_fresh_epoch_files(root, owned_lock_fd, scope, *, refused_public_binding=None):
     """Common fresh-file checks after the caller has authenticated its scope."""
     root=Path(root)
     need(scope.get('mode')==MODE and scope.get('dry_run') is True
@@ -66,7 +66,9 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope):
 
     def check_no_prior_account_state():
         for basename in (*_PRIOR_ACCOUNT_DATABASES, CAUSAL):
-            for suffix in (_SQLITE_SUFFIXES[1:] if basename == CAUSAL else _SQLITE_SUFFIXES):
+            skip_main = basename == CAUSAL or (
+                        refused_public_binding is not None and basename == "docker-observer.sqlite")
+            for suffix in (_SQLITE_SUFFIXES[1:] if skip_main else _SQLITE_SUFFIXES):
                 try:
                     # lstat also sees a broken link and never follows it.
                     (root / (basename + suffix)).lstat()
@@ -100,9 +102,29 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope):
         need(os.path.samestat(before, after), PRIOR_STATE)
         return after.st_dev, after.st_ino
 
+    def check_refused_observer():
+        if refused_public_binding is None:
+            return None
+        from docker_publication import QUERY_SHA, SOURCE
+        path=root/"docker-observer.sqlite"
+        before=file_info(path,PRIOR_STATE)
+        tables=dict(query(path,"SELECT name,type FROM sqlite_schema WHERE substr(name,1,7)!='sqlite_' AND type='table'",
+                          (),PRIOR_STATE))
+        need(set(tables)=={"source_bucket","openmarket","openmarket_row","binance_quantity","gaps",
+                           "native_position_sample","usd_oi_page","usd_oi_observation"},PRIOR_STATE)
+        binding=json.dumps({"publication":refused_public_binding,"query_sha256":QUERY_SHA},
+                           sort_keys=True,separators=(",",":"))
+        need(query(path,"SELECT source,binding FROM source_bucket",(),PRIOR_STATE)==[(SOURCE,binding)],PRIOR_STATE)
+        for name in sorted(set(tables)-{"source_bucket"}):
+            need(query(path,f'SELECT 1 FROM "{name}" LIMIT 1',(),PRIOR_STATE)==[],PRIOR_STATE)
+        after=file_info(path,PRIOR_STATE)
+        need(os.path.samestat(before,after),PRIOR_STATE)
+        return after.st_dev,after.st_ino
+
     match_files()
     check_no_prior_account_state()
     causal_identity = check_causal()
+    refused_observer = check_refused_observer()
     need(query(ledger, 'SELECT (SELECT COUNT(*) FROM trades), (SELECT COUNT(*) FROM orders)',
                (), LEDGER_EMPTY) == [(0, 0)], LEDGER_EMPTY)
     dev, inode = scope['ledger_identity']
@@ -118,4 +140,4 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope):
                          OBSERVER_BINDING) == [(0,)], OBSERVER_BINDING)
     match_files()
     check_no_prior_account_state()
-    need(check_causal() == causal_identity, PRIOR_STATE)
+    need(check_causal() == causal_identity and check_refused_observer() == refused_observer, PRIOR_STATE)

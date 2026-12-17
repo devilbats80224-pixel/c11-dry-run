@@ -29,7 +29,7 @@ def _sid(fd, name):
 
 
 def create_epoch_permit(*, authority_fd, fresh_state_fd, installed_profile, installed_pin,
-                        generation_floor):
+                        generation_floor, authenticated_successor=None):
     """Create one permit with O_EXCL; callers cannot provide nonce, time or wallet."""
     if (os.geteuid()!=0 or not isinstance(installed_pin,str) or not HEX.fullmatch(installed_pin)
             or sha256(_canonical(installed_profile)).hexdigest()!=installed_pin
@@ -48,11 +48,21 @@ def create_epoch_permit(*, authority_fd, fresh_state_fd, installed_profile, inst
             or any(item[0]!=state.st_dev for item in (ledger,archive,writer))):
         raise ValueError("PAPER_SUPERVISOR_NATIVE_FILE_REFUSED")
     now=time.time_ns()//1_000_000
-    data=_canonical(dict(schema="C11_SUPERVISOR_PURE_EPOCH_V1",install_sha=installed_pin,
+    if authenticated_successor is not None:
+        from .a1_supervisor_successor import CheckedSuccessor
+        if (type(authenticated_successor) is not CheckedSuccessor or
+                authenticated_successor.authority!=(authority.st_dev,authority.st_ino) or
+                authenticated_successor.state!=(state.st_dev,state.st_ino) or
+                authenticated_successor.files!=(tuple(ledger),tuple(archive),tuple(writer))):
+            raise PermissionError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+    message=dict(schema="C11_SUPERVISOR_PURE_EPOCH_V1",install_sha=installed_pin,
                          epoch=secrets.token_hex(32),issued_ms=now,expires_ms=now+60_000,
                          state_volume=[state.st_dev,state.st_ino],ledger=ledger,archive=archive,
                          writer=writer,generation_floor=generation_floor,
-                         mode="FRESH_PAPER_EPOCH_V1",dry_run=True,wallet_usdt=1000))
+                         mode="FRESH_PAPER_EPOCH_V1",dry_run=True,wallet_usdt=1000)
+    if authenticated_successor is not None:
+        message["successor"]=authenticated_successor.proof()
+    data=_canonical(message)
     fd=os.open("epoch.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
                0o440,dir_fd=authority_fd)
     with os.fdopen(fd,"wb") as slot:

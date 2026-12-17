@@ -257,13 +257,15 @@ class SupervisorPaperOneShot:
         state.check_locked()
         self._check_current()
         self._check_binding()
-        verify_fresh_epoch_files(ROOT,state.fd,self.permit.scope())
+        verify_fresh_epoch_files(ROOT,state.fd,self.permit.scope(),
+                                 refused_public_binding=self.permit.publication_binding if self.permit.successor else None)
 
     def consume(self,state):
-        from supervisor_epoch import MARKER,marker_record,process_start_ticks,DENIED
+        from supervisor_epoch import marker_name,marker_record,process_start_ticks,DENIED
         from binding import canonical
         from time import time_ns
-        if self._committed or os.path.lexists(ROOT/MARKER):
+        name=marker_name(self.permit)
+        if self._committed or os.path.lexists(ROOT/name):
             raise Hold('C11_FRESH_NATIVE_ALREADY_CONSUMED')
         self.check_lineage(state)
         stamp=time_ns()//1_000_000
@@ -273,7 +275,7 @@ class SupervisorPaperOneShot:
         parent=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
         try:
             state.check_locked()
-            fd=os.open(MARKER,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
                        0o600,dir_fd=parent)
             with os.fdopen(fd,'wb') as out:
                 out.write(raw)

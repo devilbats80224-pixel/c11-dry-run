@@ -63,7 +63,7 @@ def case_ids(group):
 descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
 assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=60
+expected=62
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -74,7 +74,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 60 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 62 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
@@ -85,14 +85,15 @@ grep -Fx C11_PACKAGED_FRESH_EPOCH_PROOF_PASS "$out/fresh-epoch-package.log"
 
 # Root ownership is exercised only in a disposable, network-none ARM64 fixture.
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
-    --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE \
+    --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=0,gid=0,mode=0700 \
+    --mount "type=bind,src=$d/successor_linux_fixture.py,dst=/ci/successor_linux_fixture.py,readonly" \
     -e HOME=/home/ftuser -e C11_TEST_A1_SUPERVISOR_ROOT=1 "$@" --entrypoint python "$image" -B -c '
 import sys,site,glob,unittest
 for p in glob.glob("/home/ftuser/.local/lib/python*/site-packages"):
     site.addsitedir(p)
-sys.path[:0]=["/opt/c11_owned_modules","/ci"]
-assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
+sys.path[:0]=["/opt/c11_owned_modules","/ci","/ci/a1-fresh-supervise.pyz"]
+assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry","successor_linux_fixture"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
 ' >"$out/a1-fresh-supervisor.log" 2>&1; then
     printf '%s\n' '### A1 fresh supervisor root fixture' '- Failed step: actual isolated root-owned supervisor and pinned launcher with distinct synthetic signer roles.' '- Expected: exact artifact and scope enter once; wrong input and replay refused; worker sees no protected capability.' '- Actual: see a1-fresh-supervisor.log for earliest error and expected vs actual values.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/a1-fresh-supervisor.log"

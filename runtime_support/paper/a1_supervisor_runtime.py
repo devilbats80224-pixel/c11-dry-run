@@ -40,10 +40,10 @@ class Installed:
     publisher_relative_path: str
 
 
-def _call(argv):
+def _call(argv, *, merge_stderr=False):
     # A fixed executable and fixed local engine are part of enrollment.
     runner=subprocess.run((DOCKER,"--host","unix:///var/run/docker.sock",*argv),
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
         env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=20)
     if runner.returncode:
         raise RuntimeError("PAPER_SUPERVISOR_DOCKER_CALL_REFUSED")
@@ -57,9 +57,23 @@ def _listing(raw, key):
     return records[0]
 
 
+def classifier_probe_argv(image, authority_volume):
+    """One approved public classification via local IPC before minting a grant."""
+    if not re.fullmatch("sha256:[0-9a-f]{64}",image) or not re.fullmatch(
+            "[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}",authority_volume):
+        raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
+    return ("run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL",
+            "--security-opt","no-new-privileges","--user","1000:2000","--ipc","private",
+            "--mount","type=volume,src="+authority_volume+",dst=/run/c11-paper-supervisor,readonly,volume-nocopy",
+            "--entrypoint","python",image,"-B","-c",
+            'import sys;sys.path.insert(0,"/opt/c11_owned_modules");'
+            'from public_market import fetch_via_relay;from supervisor_relay import sync;'
+            'assert fetch_via_relay(sync).verified;print("C11_PREISSUE_CLASSIFIER_PASS")')
+
+
 def start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,
                                    state_dir_fd, writer_fd, authority_fd, publisher_fd,
-                                   backend=_call):
+                                   backend=_call, prior_container_id=None):
     """Create the protected epoch automatically, then start only this CID.
 
     The installed supervisor owns separate fresh volumes it just created,
@@ -98,6 +112,7 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
                     or not os.path.samestat(os.fstat(publisher_fd),
                        os.stat("latest.json",dir_fd=pub,follow_symlinks=False))):
                 raise ValueError("PAPER_SUPERVISOR_PUBLICATION_MOUNT_REFUSED")
+        return current
     def observation():
         file=os.fstat(publisher_fd)
         before=(file.st_dev,file.st_ino,file.st_ctime_ns,file.st_size)
@@ -114,11 +129,40 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
                                volume_name=install.publisher_volume,relative_path=install.publisher_relative_path)
     # Use only one exact container and its held state lease. If anything
     # fails after issuing its permit, there is no implicit restart or retry.
-    inspect()
+    current=inspect()
     try:
+        successor=None
+        if prior_container_id is not None:
+            if not CID.fullmatch(prior_container_id) or prior_container_id==container_id:
+                raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            from .a1_supervisor_successor import check_retired_sandbox,preserve_predecessor,scope_mounts
+            prior=_listing(backend(("inspect","--type","container",prior_container_id)),
+                           "PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            if prior.get("Id")!=prior_container_id:
+                raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            old_control,_=scope_mounts(prior,current)
+            oldfd=os.open(old_control["Source"],DIR_FLAGS)
+            try:
+                def confirm(archived):
+                    live_previous=_listing(backend(("inspect","--type","container",prior_container_id)),
+                                           "PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+                    logs=backend(("logs","--tail","40",prior_container_id), merge_stderr=True)
+                    return check_retired_sandbox(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
+                            state_fd=state_dir_fd,writer_fd=writer_fd,profile=profile,previous=live_previous,
+                            candidate=current,logs=logs,archived=archived)
+                successor=confirm(False)
+                result=backend(classifier_probe_argv(install.worker_image,authority_volume))
+                if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(False)!=successor:
+                    raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
+                preserve_predecessor(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
+                                     state_fd=state_dir_fd,checked=successor)
+                if confirm(True)!=successor:
+                    raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            finally:os.close(oldfd)
         floor=observation()
         receipt=create_epoch_permit(authority_fd=authority_fd,fresh_state_fd=state_dir_fd,
-            installed_profile=profile,installed_pin=install.profile_sha256,generation_floor=floor)
+            installed_profile=profile,installed_pin=install.profile_sha256,generation_floor=floor,
+            authenticated_successor=successor)
         inspect()
         if observation()!=floor:
             raise ValueError("PAPER_SUPERVISOR_PUBLICATION_RACE")
@@ -169,6 +213,12 @@ def _select_unique_stopped(runtime):
 def main(argv):
     """Start a freshly created stopped OCI supplied only by the installed supervisor."""
     try:
+        prior=None
+        if len(argv)==3 and argv[0]=="--first-refused-successor":
+            prior=argv[1]
+            if not CID.fullmatch(prior):
+                raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            argv=argv[2:]
         if os.geteuid()!=0 or len(argv)>1 or (argv and not CID.fullmatch(argv[0])):
             raise PermissionError("PAPER_SUPERVISOR_INSTALL_REFUSED")
         runtime=_read_installed()
@@ -194,7 +244,7 @@ def main(argv):
                                   dir_fd=published))
             receipt=start_verified_fresh_container(install=runtime,container_id=selected,
                     state_volume=account["Name"],authority_volume=authority["Name"],state_dir_fd=state,
-                    writer_fd=writer,authority_fd=control,publisher_fd=snapshot)
+                    writer_fd=writer,authority_fd=control,publisher_fd=snapshot,prior_container_id=prior)
             print(json.dumps(receipt,sort_keys=True))
     except (KeyError,TypeError,ValueError,OSError,RuntimeError,subprocess.SubprocessError):
         print("PAPER_SUPERVISOR_REFUSED",file=sys.stderr)
