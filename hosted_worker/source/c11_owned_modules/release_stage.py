@@ -192,7 +192,8 @@ def _installed_optional_opg_review(pins, now_ms):
     return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
 
 
-def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None):
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None,
+                       initial_publication=None):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
@@ -249,7 +250,9 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
            if held_resume is not None:
                policy.reviewed_held_resume=held_resume
            return policy
-       run_locked(runtime_scope,mount_identity,State,verify_state_file,open_intake,startup_config,
+       def intake(mount,floor,binding):
+           return open_intake(mount,floor,binding,initial_publication=initial_publication)
+       run_locked(runtime_scope,mount_identity,State,verify_state_file,intake,startup_config,
                   build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
