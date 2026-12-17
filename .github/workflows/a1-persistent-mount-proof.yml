@@ -45,7 +45,14 @@ jobs:
           gh api "repos/$repo/actions/artifacts/17106187561/zip" > "$dir/package.zip"
           test "$(wc -c < "$dir/package.zip" | tr -d ' ')" = 400276909
           test "$(sha256sum "$dir/package.zip" | cut -d' ' -f1)" = 19a7e04e07bcf801445ea0a3162bf90f16db624cd1b3e31b85ec991a2dfe9583
-          gh attestation verify "$dir/package.zip" -R "$repo" --signer-workflow "$repo/.github/workflows/c11-release-provenance.yml"
+          gh attestation verify "$dir/package.zip" -R "$repo" \
+            --predicate-type "https://github.com/$repo/release-artifact/v1" \
+            --signer-workflow "$repo/.github/workflows/c11-release-provenance-signer.yml" \
+            --signer-digest 762a4a7ccfe9136f268c9128f10c40f5eefb0a59 \
+            --source-ref refs/heads/main --source-digest 42b4496d62a900b8890a98d1e3a5336adb9da7df \
+            --deny-self-hosted-runners --format json > "$dir/proof.json"
+          jq -e 'all(.[]; .verificationResult.statement.predicate.authorization == false and .verificationResult.statement.predicate.purpose == "artifact_provenance_only")' "$dir/proof.json" >/dev/null
+          echo C11_PROTECTED_RELEASE_BYTES_ATTESTED_NOT_AUTHORIZATION
           unzip -p "$dir/package.zip" image.tar.gz > "$dir/image.tar.gz"
           image_archive=$(unzip -p "$dir/package.zip" SHA256SUMS | awk '$2=="image.tar.gz"{print $1}')
           test "$(sha256sum "$dir/image.tar.gz" | cut -d' ' -f1)" = "$image_archive"
