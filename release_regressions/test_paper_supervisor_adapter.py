@@ -170,6 +170,10 @@ class A1PublicObservation(TestCase):
                     {"Destination":"/run/c11-paper-supervisor","RW":False,"Name":"first-control","Type":"volume","Source":"/fixtures/control"}]}
         new=deepcopy(original);new.update(Id="b"*64,State={"Status":"created","Running":False})
         new["Mounts"][2].update(Name="new-control",Source="/fixtures/newcontrol")
+        # Docker creates an explicit false for a previous null on this
+        # matched host. Both retain the default OOM-kill protection.
+        original["HostConfig"]["OomKillDisable"]=None
+        new["HostConfig"]["OomKillDisable"]=False
         def lines(values):
             return "\n".join(json.dumps(dict(schema="c11-reviewed-startup-info-v1",state=v),
                                        separators=(",",":")) for v in values).encode()
@@ -179,6 +183,12 @@ class A1PublicObservation(TestCase):
               (original|{"State":original["State"]|{"Running":True}},new,lines(labels)),
               (original|{"State":original["State"]|{"Pid":7}},new,lines(labels)),
               (original,new|{"Id":"a"*64},lines(labels)),
+              (original,new|{"HostConfig":new["HostConfig"]|{"OomKillDisable":True}},lines(labels)),
+              (original,new|{"HostConfig":new["HostConfig"]|{"OomKillDisable":0}},lines(labels)),
+              (original,new|{"HostConfig":new["HostConfig"]|{"OomKillDisable":"false"}},lines(labels)),
+              (original,new|{"HostConfig":new["HostConfig"]|{"ReadonlyRootfs":False}},lines(labels)),
+              (original|{"HostConfig":original["HostConfig"]|{"OomKillDisable":True}},
+               new|{"HostConfig":new["HostConfig"]|{"OomKillDisable":True}},lines(labels)),
               (original,new|{"Mounts":original["Mounts"]},lines(labels)),
               (original,new|{"Mounts":new["Mounts"][:2]+[new["Mounts"][2]|{"RW":True}]},lines(labels)),
               (original,new|{"Mounts":[{"Destination":"/different","RW":True}]},lines(labels)),
