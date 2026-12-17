@@ -174,7 +174,8 @@ PAPER_FRESH_EPOCH_NEW = {
         frozenset(('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8', '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9',
                     # First-refused supervisor only. The historical closure proof still runs.
                     'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea',
-                    '09f68ac43846f98b8650fc2623d304204c7fb4722c0533bb46397260eb2c1035')),
+                    '09f68ac43846f98b8650fc2623d304204c7fb4722c0533bb46397260eb2c1035',
+                    '2c9f5ce0b3b97a8643b759e5d7bd08aaed8eb37ba678615bf1d33c548f5fe4a9')),
     'hosted_worker/source/c11_owned_modules/supervisor_epoch.py':
         frozenset(('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
                    '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5',
@@ -507,6 +508,14 @@ def verify_scope(base,exact):
                       '09f68ac43846f98b8650fc2623d304204c7fb4722c0533bb46397260eb2c1035'),
                      ('bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea',
                       '09f68ac43846f98b8650fc2623d304204c7fb4722c0533bb46397260eb2c1035'),
+                     ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+                      '2c9f5ce0b3b97a8643b759e5d7bd08aaed8eb37ba678615bf1d33c548f5fe4a9'),
+                     ('7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9',
+                      '2c9f5ce0b3b97a8643b759e5d7bd08aaed8eb37ba678615bf1d33c548f5fe4a9'),
+                     ('bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea',
+                      '2c9f5ce0b3b97a8643b759e5d7bd08aaed8eb37ba678615bf1d33c548f5fe4a9'),
+                     ('09f68ac43846f98b8650fc2623d304204c7fb4722c0533bb46397260eb2c1035',
+                      '2c9f5ce0b3b97a8643b759e5d7bd08aaed8eb37ba678615bf1d33c548f5fe4a9'),
                  }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path=='hosted_worker/source/c11_owned_modules/supervisor_epoch.py' and run('git','ls-tree',base,'--',path):

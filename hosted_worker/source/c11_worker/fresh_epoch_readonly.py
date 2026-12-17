@@ -36,6 +36,14 @@ _CONSTRUCTOR_EMPTY = {
                        'c11_slot_claim','c11_supplement','c11_nw5_proposal','c11_nw5_entry','c11_route_exit'},
     'hard-stop.sqlite': {'hard'},
 }
+# SQLite stores native index definitions without IF NOT EXISTS. These exact
+# definitions are required only for the constructor-initialized shape.
+_CONSTRUCTOR_INDEX = {
+    'intents.sqlite': ('c11_active_slot','c11_slot_claim',
+                       '23406768dd37f8627110f419a622585e73567ac4e4e5bb69cb214ddc7f8de5a2'),
+    'docker-observer.sqlite': ('usd_oi_asof_idx','usd_oi_observation',
+                       'e8e0deb4c170890795798f6147ec53437940d1483572cdab22f9e6d674e4f89d'),
+}
 _SQLITE_SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 
@@ -96,6 +104,21 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope, *, refused_public_bindi
         except sqlite3.Error as exc:
             raise Refused(failure) from exc
 
+    def check_constructor_schema(path,tables):
+        rows=query(path,"SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7)!='sqlite_'",
+                   (),PRIOR_STATE)
+        found=set()
+        indexes=[]
+        for typ,name,owner,definition in rows:
+            if typ=="table" and owner==name:
+                found.add(name)
+            elif typ=="index" and type(definition) is str:
+                indexes.append((name,owner,hashlib.sha256(definition.encode()).hexdigest()))
+            else:
+                raise Refused(PRIOR_STATE)
+        exact=_CONSTRUCTOR_INDEX.get(path.name)
+        need(found==set(tables) and indexes==([exact] if exact else []),PRIOR_STATE)
+
     def check_causal():
         path = root / CAUSAL
         if not os.path.lexists(path):
@@ -128,6 +151,7 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope, *, refused_public_bindi
         need(query(path,"SELECT source,binding FROM source_bucket",(),PRIOR_STATE)==[(SOURCE,binding)],PRIOR_STATE)
         allowed={"source_bucket"}
         if constructor_continuation:
+            check_constructor_schema(path,tables)
             from observer_store import digest,ms
             page=query(path,"SELECT binding,generation,source_ms,first_seen_ms,expiry_ms,digest,raw FROM openmarket",
                        (),PRIOR_STATE)
@@ -165,8 +189,7 @@ def verify_fresh_epoch_files(root, owned_lock_fd, scope, *, refused_public_bindi
         for name,tables in sorted(_CONSTRUCTOR_EMPTY.items()):
             path=root/name
             before=file_info(path,PRIOR_STATE)
-            schema=query(path,"SELECT type,name FROM sqlite_schema WHERE substr(name,1,7)!='sqlite_'",(),PRIOR_STATE)
-            need(set(schema)=={("table",table) for table in tables},PRIOR_STATE)
+            check_constructor_schema(path,tables)
             for table in sorted(tables):
                 need(query(path,f'SELECT 1 FROM "{table}" LIMIT 1',(),PRIOR_STATE)==[],PRIOR_STATE)
             after=file_info(path,PRIOR_STATE)

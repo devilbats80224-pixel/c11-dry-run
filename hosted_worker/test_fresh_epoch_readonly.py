@@ -146,7 +146,13 @@ class Validation(unittest.TestCase):
                 "c11_supplement","c11_nw5_proposal","c11_nw5_entry","c11_route_exit")
         for file,tables in (("hard-stop.sqlite",("hard",)),("intents.sqlite",intent)):
             with closing(sqlite3.connect(self.root/file)) as db,db:
-                for table in tables: db.execute(f'CREATE TABLE "{table}" (fixture)')
+                for table in tables:
+                    if table=="c11_slot_claim":
+                        db.execute("CREATE TABLE c11_slot_claim (slot INTEGER, close_ms INTEGER)")
+                    else:
+                        db.execute(f'CREATE TABLE "{table}" (fixture)')
+                if file=="intents.sqlite":
+                    db.execute("CREATE UNIQUE INDEX c11_active_slot\n            ON c11_slot_claim(slot) WHERE close_ms IS NULL")
         for path in self.root.iterdir():path.chmod(0o600)
         def check(**kw):return verify_fresh_epoch_files(self.root,self.fd,self.scope,
                        refused_public_binding=bound,**kw)
@@ -156,11 +162,13 @@ class Validation(unittest.TestCase):
         self.assertEqual(snapshot,{p.name:p.read_bytes() for p in self.root.iterdir()})
         for file,sql in (("intents.sqlite","INSERT INTO c11_paper_buy_receipt VALUES (1)"),
                          ("hard-stop.sqlite","INSERT INTO hard VALUES (1)"),
+                         ("intents.sqlite","CREATE INDEX unexpected ON c11_slot_claim(slot)"),
+                         ("intents.sqlite","DROP INDEX c11_active_slot; CREATE INDEX c11_active_slot ON c11_slot_claim(slot)"),
                          ("docker-observer.sqlite","UPDATE openmarket SET digest='fake'"),
                          ("docker-observer.sqlite","UPDATE openmarket_row SET generation=28 WHERE rank=10"),
                          ("causal-candles.sqlite","INSERT INTO segment VALUES ('FAKE',1,2)")):
             path=self.root/file
-            with closing(sqlite3.connect(path)) as db,db:db.execute(sql)
+            with closing(sqlite3.connect(path)) as db,db:db.executescript(sql)
             with self.assertRaises(Refused):check(constructor_continuation=True)
             path.write_bytes(snapshot[file])
 
