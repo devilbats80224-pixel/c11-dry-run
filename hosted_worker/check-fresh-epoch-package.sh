@@ -92,7 +92,7 @@ if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
 import sys,site,glob,unittest
 for p in glob.glob("/home/ftuser/.local/lib/python*/site-packages"):
     site.addsitedir(p)
-sys.path[:0]=["/opt/c11_owned_modules","/ci"]
+sys.path[:0]=["/opt/c11_owned_modules","/ci","/ci/a1-fresh-supervise.pyz"]
 assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry","successor_linux_fixture"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
 ' >"$out/a1-fresh-supervisor.log" 2>&1; then
     printf '%s\n' '### A1 fresh supervisor root fixture' '- Failed step: actual isolated root-owned supervisor and pinned launcher with distinct synthetic signer roles.' '- Expected: exact artifact and scope enter once; wrong input and replay refused; worker sees no protected capability.' '- Actual: see a1-fresh-supervisor.log for earliest error and expected vs actual values.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
