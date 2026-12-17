@@ -38,7 +38,7 @@ class Vendor(unittest.TestCase):
             key="c11-a1-paper-"+suffix
             self.request("POST","/v1/transit/keys/"+key,
                          dict(type="ed25519",exportable=False,allow_plaintext_backup=False,derived=False),
-                         status=204)
+                         status=200)
             data=json.loads(self.request("GET","/v1/transit/keys/"+key))["data"]
             self.assertFalse(data["exportable"])
             self.assertFalse(data["allow_plaintext_backup"])
