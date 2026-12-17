@@ -176,7 +176,8 @@ PAPER_FRESH_EPOCH_NEW = {
                     'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea')),
     'hosted_worker/source/c11_owned_modules/supervisor_epoch.py':
         frozenset(('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
-                   '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5')),
+                   '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5',
+                   '41f73131d260e9c5ef3a344f1997c7c199f8bd6d7d2e2761dfa27e217688ca17')),
     'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
         'be8b9550843f34add43d1fc6b0ebad50b053dce20f7582487cc368fd45aee269',
 }
@@ -502,11 +503,16 @@ def verify_scope(base,exact):
                  }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path=='hosted_worker/source/c11_owned_modules/supervisor_epoch.py' and run('git','ls-tree',base,'--',path):
-            # The archived replay still cannot reach successor activation.
-            need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())==
+            # Exact source transitions only; the import closure still rejects
+            # changes reachable by archived market replay.
+            need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest()) in {
                  ('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
                   '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5'),
-                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+                 ('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
+                  '41f73131d260e9c5ef3a344f1997c7c199f8bd6d7d2e2761dfa27e217688ca17'),
+                 ('8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5',
+                  '41f73131d260e9c5ef3a344f1997c7c199f8bd6d7d2e2761dfa27e217688ca17'),
+                 }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)
