@@ -53,6 +53,9 @@ def installed_build_inputs(worker,*,native_entry_deadline_ns,record,
         if w is not worker or get_ident()!=owner or handle[0] is not None:
             raise ValueError('C11_SINGLE_WORKER_PUBLIC_CLIENT_ONLY')
         session=KlineOnlySession()
+        from supervisor_relay import SCOPED,wire_session
+        if SCOPED.get():
+            wire_session(session,True)
         client=binance({'session':session,'enableRateLimit':False,'timeout':OPTIONAL_TIMEOUT_MS,
                         'verify':True,'maxRetriesOnFailure':0,'options':{'defaultType':'future','maxRetriesOnFailure':0}})
         if type(client.session) is not KlineOnlySession or client.session is not session:
