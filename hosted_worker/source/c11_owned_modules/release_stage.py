@@ -239,6 +239,9 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
        reviewed_history=quarantined if HISTORY_PREP_ENABLED is True else None
        from cold_archive_binding import plan as cold_archive_plan
        archive_prep=cold_archive_plan(verified_manifest,sources,now,HISTORY_PREP_ENABLED)
+       from supervisor_relay import SCOPED,wire_archive_prep
+       if SCOPED.get():
+           archive_prep=wire_archive_prep(archive_prep)
        native_worker.OWNED_SCHEDULER_FACTORY=installed_site_factory(RUNTIME_SHA,record,diagnostic_sink=sink,
            prior_seed_factory=seed.open,history_startup=history_channel,prepared_history_quarantine=reviewed_history,reviewed_revision=revision,archive_prep=archive_prep)
        native_worker.OWNED_SCHEDULER_EXPECTED_SEAL=RUNTIME_SHA
@@ -614,6 +617,7 @@ def activate_supervisor_paper():
     from binding import Hold
     import time
     from supervisor_epoch import read_current,check_objects
+    from supervisor_relay import available,supervisor_scope
     from one_shot import SupervisorPaperOneShot
     from c11_v4_pin import REVIEWED_SCOPE
     try:
@@ -623,9 +627,10 @@ def activate_supervisor_paper():
         image=check(verify_cold_content=False)
         scope=dict(REVIEWED_SCOPE,publication_binding=permit.publication_binding,
                    generation_floor=permit.floor,wallet_usdt=1000)
-        return _activate_verified(image,lambda:time.time_ns()//1_000_000,(),
-            lambda seed:SupervisorPaperOneShot(seed,permit),
-            destination=(scope,permit.publication),use_local_initial=True)
+        with supervisor_scope(available()):
+            return _activate_verified(image,lambda:time.time_ns()//1_000_000,(),
+                lambda seed:SupervisorPaperOneShot(seed,permit),
+                destination=(scope,permit.publication),use_local_initial=True)
     except (Hold,ImportError,OSError,ValueError,TypeError,KeyError):
         print('C11_SUPERVISOR_PAPER_REFUSED',file=sys.stderr,flush=True)
         return 2

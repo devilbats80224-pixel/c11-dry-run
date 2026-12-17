@@ -20,6 +20,8 @@ def serve(sock):
         os.dup2(chan,1,inheritable=False);os.close(chan)
     duplex=socket.socket(fileno=1)
     client=installed_unsigned()
+    from supervisor_relay import child_mode,sync
+    relay=stage_pin.AUTH_SHA is None and child_mode()
     abi,_=lock_system_reads(DEFAULT_CA_BUNDLE_PATH)
     duplex.settimeout(12.0)
     with duplex.makefile('rb') as f:
@@ -33,7 +35,7 @@ def serve(sock):
         # SIGALRM default terminates this disposable process even if DNS or
         # a blocked socket does not return within ordinary read timeout.
         signal.setitimer(signal.ITIMER_REAL,.95)
-        out=checked_public_one(client,page,lambda:True)
+        out=checked_public_one(client,page,lambda:True,transport=sync if relay else None)
         sent_at=time.time_ns()//1_000_000
         duplex.sendall(frame({'tag':req['tag'],'status':out.status,'used':out.used,'rows':out.rows,'received':sent_at}))
 

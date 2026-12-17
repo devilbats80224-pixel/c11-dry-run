@@ -75,7 +75,8 @@ class NativeCandleRelay(unittest.IsolatedAsyncioTestCase):
                             for origin,target in sync_seen))
 
     async def test_current_and_historical_oi_and_archive_preserve_clocks_and_bytes(self):
-        from auto_cold_archive import Hold, OfficialArchiveHTTP
+        from auto_cold_archive import Hold
+        from runtime_support.paper.relay_archive import RelayArchiveHTTP
         from binance_quantity import latest_quantity
         from public_oi_receipt import OiRange, fetch_receipt
         from bridge_protocol import Refused
@@ -123,15 +124,18 @@ class NativeCandleRelay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((receipt.body,receipt.requested,receipt.seen),(native,900000,900000))
             else:
                 self.assertIsNone(receipt)
-            archive_client=OfficialArchiveHTTP(clock,relay=team(
+            archive_client=RelayArchiveHTTP(clock,relay=team(
                 Reply(status,(("Retry-After","3"),),zip_raw)))
-            self.assertIsNone(archive_client.opener)
             if status==200:
                 self.assertEqual(archive_client.get(archive,1024,Cancel()).body,zip_raw)
             else:
                 with self.assertRaisesRegex(Hold,"AUTO_ARCHIVE_TRANSIENT"):
                     archive_client.get(archive,1024,Cancel())
                 self.assertEqual(archive_client.next_allowed_ms,903000)
+        self.assertEqual(len(actual),9)
+        with self.assertRaisesRegex(Hold,"AUTO_ARCHIVE_UNVERIFIED"):
+            RelayArchiveHTTP(clock,relay=team(Reply(200,(),zip_raw))).get(
+                archive.replace("data.binance.vision","different.invalid"),1024,Cancel())
         self.assertEqual(len(actual),9)
 
     async def test_async_order_request_never_uses_venue(self):
@@ -164,3 +168,43 @@ class NativeCandleRelay(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows,())
         finally:
             await candidate.close()
+
+    async def test_native_composition_keeps_original_bridge_and_meter_edges(self):
+        from aiohttp import ClientSession
+        from freqtrade.exceptions import OperationalException
+        from requests import Request, Session
+        import supervisor_relay as adapter
+        from native_site_callbacks import verify_tls
+        from inspect import signature
+
+        calls=[]
+        def local_sync(origin,target):
+            a,b,thread=self.wire(429,calls)
+            with closing(a),closing(b):
+                try:return exchange(b,origin,target)
+                finally:thread.join(2)
+        async def local_async(origin,target):
+            a,b,thread=self.wire(503,calls)
+            with closing(a),closing(b):
+                try:return await async_exchange(b,origin,target)
+                finally:thread.join(2)
+        url="https://fapi.binance.com/fapi/v1/time"
+        self.assertFalse(adapter.SCOPED.get())
+        with adapter.supervisor_scope(True):
+            self.assertTrue(adapter.SCOPED.get())
+            with Session() as sync_session, patch.object(adapter,"sync",side_effect=local_sync):
+                adapter.wire_session(sync_session,True)
+                result=sync_session.send(Request("GET",url).prepare(),verify=True)
+                self.assertEqual((result.status_code,result.content,result.headers["retry-after"]),
+                                 (429,b'{"msg":"synthetic retry"}',"3"))
+                with self.assertRaises(OperationalException):
+                    sync_session.send(Request("GET",url.replace("/time","/order")).prepare(),verify=True)
+            async with ClientSession(trust_env=False) as session:
+                with patch.object(adapter,"asynchronous",side_effect=local_async):
+                    adapter.wire_session(session,False)
+                    self.assertTrue(verify_tls(signature(session._request).parameters["ssl"].default))
+                    async with session.get(url) as result:
+                        self.assertEqual((result.status,await result.read(),result.headers["retry-after"]),
+                                         (503,b'{"msg":"synthetic retry"}',"3"))
+        self.assertFalse(adapter.SCOPED.get())
+        self.assertEqual(calls,[("futures","/fapi/v1/time")]*2)

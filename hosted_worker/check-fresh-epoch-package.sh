@@ -124,13 +124,13 @@ for name in ("public_history_ccxt","async_native_ccxt","public_oi_receipt","auto
     assert importlib.util.find_spec(name).origin.startswith("/opt/"),"C11_RELAY_NONPACKAGED_CLIENT: "+name
 suite=unittest.defaultTestLoader.loadTestsFromName("test_a1_native_candle_relay")
 r=unittest.TextTestRunner(verbosity=2).run(suite)
-assert r.wasSuccessful() and not r.skipped and r.testsRun==4,(
-    "C11_PACKAGED_PUBLIC_RELAY_FAILED expected=4 actual=%d skipped=%d failures=%d errors=%d" %
+assert r.wasSuccessful() and not r.skipped and r.testsRun==5,(
+    "C11_PACKAGED_PUBLIC_RELAY_FAILED expected=5 actual=%d skipped=%d failures=%d errors=%d" %
     (r.testsRun,len(r.skipped),len(r.failures),len(r.errors)))
 ' >"$out/a1-public-market-relay.log" 2>&1; then
     printf '%s\n' '### A1 packaged public relay' \
         '- Failed step: actual packaged sync/async CCXT, current/historical OI and archive at Unix-only relay.' \
-        '- Expected: four native regressions, exact payload/sequence/status, denied order and before-wire claim.' \
+        '- Expected: five native regressions, exact payload/sequence/status, denied order and before-wire claim.' \
         '- Actual / first confirmed phase:' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     grep -E '^(FAIL:|ERROR:|AssertionError:|ImportError:|ModuleNotFoundError:)' "$out/a1-public-market-relay.log" | head -6 >>"${GITHUB_STEP_SUMMARY:-/dev/null}" || true
     cat "$out/a1-public-market-relay.log"

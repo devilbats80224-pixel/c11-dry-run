@@ -56,6 +56,9 @@ def classify(body, received):
 
 
 def fetch():
+    from supervisor_relay import SCOPED, sync
+    if SCOPED.get():
+        return fetch_via_relay(sync)
     connection = http.client.HTTPSConnection(HOST, timeout=7, context=ssl.create_default_context())
     try:
         connection.request('GET', PATH, headers={'Accept': 'application/json'})
