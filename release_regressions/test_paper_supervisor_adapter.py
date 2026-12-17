@@ -176,6 +176,20 @@ class A1PublicObservation(TestCase):
             with self.assertRaisesRegex(ValueError,"PAPER_SUPERVISOR_SUCCESSOR_REFUSED"):
                 verify_constructor_marker_chain(*chain,status_wall_ms=250,now_ms=300)
 
+    def test_constructor_preissue_allows_vfs_copy_budget_only_for_exact_public_probe(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from runtime_support.paper.a1_supervisor_runtime import _call,classifier_probe_argv
+        image="sha256:"+"f"*64
+        vfs=classifier_probe_argv(image,"new-private-control",constructor=True)
+        previous=classifier_probe_argv(image,"new-private-control")
+        for argv,deadline in ((vfs,120),(previous,20),(("start","f"*64),20),
+                              (vfs[:-1]+("print('not a trusted probe')",),20)):
+            with patch("runtime_support.paper.a1_supervisor_runtime.subprocess.run",
+                       return_value=SimpleNamespace(returncode=0,stdout=b"expected")) as invoked:
+                self.assertEqual(_call(argv),b"expected")
+                self.assertEqual(invoked.call_args.kwargs["timeout"],deadline)
+
     def test_constructor_retry_preissue_reads_public_time_and_classifier_without_state(self):
         from runtime_support.paper.a1_supervisor_runtime import classifier_probe_argv
         argv=classifier_probe_argv("sha256:"+"f"*64,"new-private-control",constructor=True)
