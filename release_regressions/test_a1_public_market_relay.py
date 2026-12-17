@@ -52,6 +52,9 @@ class MarketRelayTests(unittest.TestCase):
                 decode_request(self.request("futures", route))
             install_exact_classifier_compatibility(paper_public_relay)
             self.assertEqual(decode_request(self.request("futures", route)).target, route)
+            self.assertEqual(decode_request(self.request("futures", "/fapi/v1/time")).target, "/fapi/v1/time")
+            with self.assertRaises(Refused):
+                decode_request(self.request("futures", "/fapi/v1/time?signature=x"))
             for origin, target in (("futures", route + "?"), ("futures", route + "?apiKey=x"),
                                     ("futures", route + "?signature=x"), ("futures", route + "/"),
                                     ("archive", route), ("futures", "/fapi/v1/order")):
