@@ -85,7 +85,7 @@ grep -Fx C11_PACKAGED_FRESH_EPOCH_PROOF_PASS "$out/fresh-epoch-package.log"
 
 # Root ownership is exercised only in a disposable, network-none ARM64 fixture.
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
-    --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE \
+    --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=0,gid=0,mode=0700 \
     --mount "type=bind,src=$d/successor_linux_fixture.py,dst=/ci/successor_linux_fixture.py,readonly" \
     -e HOME=/home/ftuser -e C11_TEST_A1_SUPERVISOR_ROOT=1 "$@" --entrypoint python "$image" -B -c '
