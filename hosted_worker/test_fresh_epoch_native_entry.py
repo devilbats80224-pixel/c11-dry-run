@@ -94,10 +94,40 @@ class FreshNativeEntry(TestCase):
         def intake(mount,floor,pub):
             self.assertEqual((floor,pub),(8,binding))
             yield SimpleNamespace(read=lambda:[SimpleNamespace(pair='TEST/USDT:USDT')]),object()
+        self_outer=self
         class ProbeWorker:
             def __init__(self,config,other,feed,obs):
                 strategy=StrategyResolver.load_strategy(config)
                 self.native=verify_native_exchange()
+                # Compose exact managed strategy + clean ledger admission with the
+                # actual exchange adapter. No network opened and no venue identity
+                # is needed, independently of the formal internal release roles.
+                from c11_paper_exchange import C11PaperExchange
+                from freqtrade.exchange.binance import Binance
+                from freqtrade.exceptions import OperationalException
+                from public_only import CCXT_KEYS
+                from unittest.mock import patch
+                self_test = self_outer
+                self_test.assertTrue(self.native['sync_and_async_no_order_credentials'])
+                for cfg in (config['exchange'], config['exchange'].get('ccxt_config', {}),
+                            config['exchange'].get('ccxt_async_config', {})):
+                    self_test.assertFalse(any(cfg.get(key) for key in CCXT_KEYS))
+                wire_requests=[]
+                client=SimpleNamespace(id='binance', fetch=lambda *a:wire_requests.append(a),
+                                       apiKey=None,secret=None)
+                with patch.object(Binance,'_init_ccxt',return_value=client), patch(
+                    'startup_public_meter.original_bootstrap_client',side_effect=lambda item,_:item):
+                    connected=object.__new__(C11PaperExchange)._init_ccxt(config['exchange'],True,{})
+                self_test.assertIs(connected,client)
+                connected.fetch('https://fapi.binance.com/fapi/v1/time')
+                for url,method,headers in (
+                    ('https://fapi.binance.com/fapi/v1/order','POST',None),
+                    ('https://fapi.binance.com/fapi/v2/account','GET',None),
+                    ('https://fapi.binance.com/fapi/v1/time','GET',{'X-MBX-APIKEY':'fixture-only'}),
+                ):
+                    with self_test.assertRaisesRegex(OperationalException,'PUBLIC_GET_ONLY'):
+                        connected.fetch(url,method,headers)
+                self_test.assertEqual(len(wire_requests),1)
                 events.append(('native_config',config['dry_run'],config['dry_run_wallet'],
                                type(strategy).__name__,self.native['orders_submitted']))
             def run(self):

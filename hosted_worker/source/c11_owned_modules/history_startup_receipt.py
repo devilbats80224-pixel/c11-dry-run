@@ -75,11 +75,11 @@ def unpublish(ctx,receipt):
     receipt.revoke();_AUTH.reset(ctx)
 
 def _native_proof_kind(one_shot):
-    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot,OneShot,StandingOneShot
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot,OneShot,StandingOneShot,SupervisorPaperOneShot
     proof_type=type(one_shot)
-    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot):
+    if proof_type not in (OneShot,StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot,SupervisorPaperOneShot):
         raise Hold('HISTORY_ORIGINAL_ONE_SHOT_REQUIRED')
-    return proof_type in (StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot)
+    return proof_type in (StandingOneShot,DockerPaperOneShot,FreshDockerPaperOneShot,SupervisorPaperOneShot)
 
 def trusted_site(state,one_shot):
     _native_proof_kind(one_shot)
@@ -106,8 +106,8 @@ def consume_then_publish(one_shot,state,cleanup,history_startup):
     mark=one_shot.consume(state)
     after=trusted_site(state,one_shot)
     if before!=after:raise Hold('HISTORY_CANONICAL_IDENTITY_CHANGED')
-    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot
-    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) in (DockerPaperOneShot,FreshDockerPaperOneShot))
+    from one_shot import DockerPaperOneShot,FreshDockerPaperOneShot,SupervisorPaperOneShot
+    receipt=Receipt(_TOKEN,after,state,mark,docker_paper=type(one_shot) in (DockerPaperOneShot,FreshDockerPaperOneShot,SupervisorPaperOneShot))
     t=_publish(receipt,after,state,os.environ)
     cleanup.callback(unpublish,t,receipt)
     # Object binds to verified state; no admission hash/permit passes to child.
@@ -202,6 +202,11 @@ def require_docker_paper_child_parent(peer):
         if (sha256(runtime).hexdigest()!=RUNTIME_SHA
                 or json.loads(runtime)['files'].get(str(_ENTRY))!=sha256(_ENTRY.read_bytes()).hexdigest()):
             raise Hold(denied)
+        from supervisor_epoch import MOUNT as SUPERVISOR_ROOT,require_child_permit
+        if os.path.lexists(SUPERVISOR_ROOT):
+            from release_stage import PAPER_HOST_MOUNT
+            if os.path.lexists(PAPER_HOST_MOUNT):raise Hold(denied)
+            return require_child_permit()
         e=_read_detached_paper_envelope()
         if e.get('schema')=='C11_DOCKER_FRESH_REVIEW_V1':
             return _require_fresh_docker_child_envelope(e)

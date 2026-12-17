@@ -59,7 +59,7 @@ def case_ids(group):
 descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
 assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=51
+expected=56
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -70,7 +70,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 51 cases including the descriptor regression exactly once, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 56 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
@@ -95,3 +95,38 @@ assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadT
     exit 2
 fi
 cat "$out/a1-fresh-supervisor.log"
+
+# Same sealed candidate, two independent disposable paper namespaces. Only
+# synthetic closed-data evidence enters this fixture; no publisher credentials.
+for epoch in one two; do
+    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --security-opt=no-new-privileges --user 1000:2000 \
+        --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
+        --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
+        --mount "type=bind,src=$d/test_direct_terminal_strategy_input.py,dst=/ci/direct_terminal_fixture.py,readonly" \
+        --mount "type=bind,src=$d/supervisor_fresh_namespace_fixture.py,dst=/ci/supervisor_fixture.py,readonly" \
+        --entrypoint python "$image" -B -c '
+import fcntl,json,runpy,socket,struct,sys
+from pathlib import Path
+sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
+from paper_runtime import PaperState,private_mount
+assert not list(Path("/c11-paper").iterdir()), "C11_FRESH_FIXTURE_STATE_NOT_EMPTY"
+private_mount()
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    up={name for _,name in socket.if_nameindex()
+        if struct.unpack_from("H",fcntl.ioctl(probe,0x8913,struct.pack("16s16x",name.encode())),16)[0]&1}
+assert up=={"lo"}, "C11_FRESH_FIXTURE_HAS_NETWORK"
+assert not Path("/proc/net/route").read_text().splitlines()[1:], "C11_FRESH_FIXTURE_HAS_IPV4_ROUTE"
+assert all(row.split()[-1]=="lo" for row in Path("/proc/net/ipv6_route").read_text().splitlines()), "C11_FRESH_FIXTURE_HAS_IPV6_ROUTE"
+runpy.run_path("/ci/supervisor_fixture.py")
+' "$epoch" >"$out/fresh-native-namespace-$epoch.log" 2>&1; then
+        tail -40 "$out/fresh-native-namespace-$epoch.log"
+        printf '%s\n' \
+          "### Independent paper namespace: $epoch" \
+          '- Expected: same candidate, empty /c11-paper, 1000 USDT, no network, one original native callback.' \
+          '- Actual: first failure is in mount/setup or callback; see above traceback.' \
+          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 2
+    fi
+    grep '^C11_FRESH_NAMESPACE_NATIVE_DECISION ' "$out/fresh-native-namespace-$epoch.log"
+done

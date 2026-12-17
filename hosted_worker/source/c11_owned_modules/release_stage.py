@@ -192,7 +192,8 @@ def _installed_optional_opg_review(pins, now_ms):
     return installed_review(getattr(pins,'OPG_REVISION_REVIEW_SHA',None),RUNTIME_SHA,now_ms)
 
 
-def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None):
+def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None,
+                       initial_publication=None,use_local_initial=False):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
@@ -215,8 +216,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
     import stage_pin
     revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
-    from one_shot import FreshDockerPaperOneShot
-    State=(lambda:PaperState(require_existing=True)) if type(proof) is FreshDockerPaperOneShot else PaperState
+    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot
+    State=(lambda:PaperState(require_existing=True)) if type(proof) in (FreshDockerPaperOneShot,SupervisorPaperOneShot) else PaperState
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)
@@ -249,7 +250,10 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
            if held_resume is not None:
                policy.reviewed_held_resume=held_resume
            return policy
-       run_locked(runtime_scope,mount_identity,State,verify_state_file,open_intake,startup_config,
+       def intake(mount,floor,binding):
+           return open_intake(mount,floor,binding,initial_publication=initial_publication,
+                              use_local_initial=use_local_initial)
+       run_locked(runtime_scope,mount_identity,State,verify_state_file,intake,startup_config,
                   build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
        return 0
@@ -525,7 +529,8 @@ def _review_detached_fresh(envelope):
     def prepare(seed):
         return FreshDockerPaperOneShot(seed,expected,ticket,signature,release_key,policy_key,
                                       canonical(backup),clock,wire)
-    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount))
+    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount),
+                              use_local_initial=True)
 
 
 def _run_docker_paper_envelope(envelope, *, detached=False):
@@ -604,7 +609,37 @@ def activate_detached_docker_paper():
         return 2
 
 
-def dispatch_entry(argv, legacy, standing, *, standing_required, docker_pin=None, detached_paper=False):
+def activate_supervisor_paper():
+    """Fixed original entry; available only with approved one-time host install."""
+    from binding import Hold
+    import time
+    from supervisor_epoch import read_current,check_objects
+    from one_shot import SupervisorPaperOneShot
+    from c11_v4_pin import REVIEWED_SCOPE
+    try:
+        permit=read_current()
+        check_objects(permit)
+        _check_paper_destination_feed(permit.publication,permit.floor)
+        image=check(verify_cold_content=False)
+        scope=dict(REVIEWED_SCOPE,publication_binding=permit.publication_binding,
+                   generation_floor=permit.floor,wallet_usdt=1000)
+        return _activate_verified(image,lambda:time.time_ns()//1_000_000,(),
+            lambda seed:SupervisorPaperOneShot(seed,permit),
+            destination=(scope,permit.publication),use_local_initial=True)
+    except (Hold,ImportError,OSError,ValueError,TypeError,KeyError):
+        print('C11_SUPERVISOR_PAPER_REFUSED',file=sys.stderr,flush=True)
+        return 2
+
+
+def dispatch_entry(argv, legacy, standing, *, standing_required, docker_pin=None, detached_paper=False,
+                   supervisor_paper=False):
+    if supervisor_paper is not False:
+        if (supervisor_paper is True and not argv and standing_required is False
+                and docker_pin is None and detached_paper is False):
+            return activate_supervisor_paper()
+        print('C11_SUPERVISOR_PAPER_REFUSED',file=sys.stderr,flush=True)
+        return 2
+
     if detached_paper is not False:
         if detached_paper is True and not argv and standing_required is False and docker_pin is None:
             return activate_detached_docker_paper()
@@ -635,7 +670,9 @@ if __name__=='__main__':
     if sys.argv[1:]==['--review-self-check']:check()
     else:
        import stage_pin
+       from supervisor_epoch import MOUNT as SUPERVISOR_ROOT
        raise SystemExit(dispatch_entry(sys.argv[1:],activate,activate_standing_transport,
                                      standing_required=getattr(stage_pin,'STANDING_ENTRY_REQUIRED',False),
                                      docker_pin=getattr(stage_pin,'DOCKER_PAPER_HANDOFF_SHA',None),
-                                     detached_paper=os.path.lexists(PAPER_HOST_MOUNT)))
+                                     detached_paper=os.path.lexists(PAPER_HOST_MOUNT),
+                                     supervisor_paper=os.path.lexists(SUPERVISOR_ROOT)))

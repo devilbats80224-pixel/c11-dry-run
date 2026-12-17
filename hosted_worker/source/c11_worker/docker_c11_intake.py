@@ -9,12 +9,18 @@ from entry_feed import EntryFeed
 from observer_rpc import ObserverClient
 
 @contextmanager
-def open_intake(mount_identity, generation_floor, publication_binding, *, wall=None, mono=None):
+def open_intake(mount_identity, generation_floor, publication_binding, *, wall=None, mono=None, initial_publication=None, use_local_initial=False):
     """All arguments are baked release pins, never environment or provider input."""
     need(binding_for(mount_identity)==publication_binding,'C11_DOCKER_RELEASE_PUBLICATION_BINDING')
     pub=Publication(Path('/oi20-docker-publication'),501,2000,generation_floor,wall,mono,
                     expected_mount=mount_identity,require_readonly=True)
     try:
+        need(type(use_local_initial) is bool and (not use_local_initial or initial_publication is None),
+             'C11_DOCKER_FIRST_DESCRIPTOR')
+        if use_local_initial:
+            pub.arm_local_initial_descriptor()
+        if initial_publication is not None:
+            pub.bind_first_descriptor(*initial_publication)
         obs=DockerObserver(Path('/c11-paper/docker-observer.sqlite'),publication_binding,
                            wall,mono,production=True)
         try:
