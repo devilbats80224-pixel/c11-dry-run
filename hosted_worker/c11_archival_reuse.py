@@ -501,6 +501,13 @@ def verify_scope(base,exact):
                       'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea'),
                  }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
+        if path=='hosted_worker/source/c11_owned_modules/supervisor_epoch.py' and run('git','ls-tree',base,'--',path):
+            # The archived replay still cannot reach successor activation.
+            need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())==
+                 ('8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
+                  '8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5'),
+                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)
                  and (sha256(show(exact,path)).hexdigest() in PAPER_FRESH_EPOCH_NEW[path]

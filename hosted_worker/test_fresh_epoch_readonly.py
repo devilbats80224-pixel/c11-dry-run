@@ -96,6 +96,35 @@ class Validation(unittest.TestCase):
             finally:
                 wrong.unlink()
 
+    def test_only_the_empty_same_public_observer_created_by_a_refused_worker_can_continue(self):
+        import json
+        from docker_publication import QUERY_SHA,SOURCE
+        from fresh_epoch_readonly import verify_fresh_epoch_files
+        observer=self.root/"docker-observer.sqlite"
+        observer.touch(mode=0o600)
+        bound="a"*64
+        packed=json.dumps({"publication":bound,"query_sha256":QUERY_SHA},sort_keys=True,separators=(",",":"))
+        with closing(sqlite3.connect(observer)) as db, db:
+            db.execute("CREATE TABLE source_bucket (source,binding)")
+            db.execute("INSERT INTO source_bucket VALUES (?,?)",(SOURCE,packed))
+            for name in ("openmarket","openmarket_row","binance_quantity","gaps",
+                         "native_position_sample","usd_oi_page","usd_oi_observation"):
+                db.execute(f'CREATE TABLE "{name}" (fixture)')
+        with self.assertRaisesRegex(Refused, 'C11_FRESH_EPOCH_PRIOR_STATE'):
+            self.check()
+        for other in (bound,"b"*64):
+            if other==bound:
+                snapshot=observer.read_bytes()
+                verify_fresh_epoch_files(self.root,self.fd,self.scope,refused_public_binding=other)
+                self.assertEqual(observer.read_bytes(),snapshot)
+            else:
+                with self.assertRaisesRegex(Refused,"C11_FRESH_EPOCH_PRIOR_STATE"):
+                    verify_fresh_epoch_files(self.root,self.fd,self.scope,refused_public_binding=other)
+        with closing(sqlite3.connect(observer)) as db,db:
+            db.execute("INSERT INTO openmarket VALUES (1)")
+        with self.assertRaisesRegex(Refused,"C11_FRESH_EPOCH_PRIOR_STATE"):
+            verify_fresh_epoch_files(self.root,self.fd,self.scope,refused_public_binding=bound)
+
     def test_native_history_identity_requires_empty_store_when_present(self):
         from causal_bars import CausalBars
         path = self.root / 'causal-candles.sqlite'
