@@ -42,6 +42,14 @@ def verify_fresh_epoch(root, owned_lock_fd, authenticated_scope, verified_old_re
     need(type(verified_old_receipt) is bytes and bool(verified_old_receipt)
          and hashlib.sha256(verified_old_receipt).hexdigest() == scope.get('old_snapshot_receipt_sha'),
          OLD_SNAPSHOT)
+    return verify_fresh_epoch_files(root,owned_lock_fd,scope)
+
+
+def verify_fresh_epoch_files(root, owned_lock_fd, scope):
+    """Common fresh-file checks after the caller has authenticated its scope."""
+    root=Path(root)
+    need(scope.get('mode')==MODE and scope.get('dry_run') is True
+         and type(scope.get('wallet_usdt')) is int and scope['wallet_usdt']==1000,SCOPE)
     ledger, archive, lock = (root / name for name in (LEDGER, ARCHIVE, LOCK))
 
     def match_files():

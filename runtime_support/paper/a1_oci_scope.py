@@ -19,7 +19,8 @@ ENTRY=["python","-B","/opt/c11_owned_modules/release_stage.py"]
 
 
 def verify_created_scope(inspect, *, installed_image, fresh_volume, public_network,
-                         installed_environment_sha256, directory_fd, writer_fd):
+                         installed_environment_sha256, directory_fd, writer_fd,
+                         authority_fd=None,authority_volume=None):
     """Reject any stopped profile that isn't the leased private state + public RO.
 
     Exact image and network are part of the protected one-time installation;
@@ -56,6 +57,24 @@ def verify_created_scope(inspect, *, installed_image, fresh_volume, public_netwo
                 or host["RestartPolicy"]["Name"]!="no"):
             raise ValueError(reason)
         mounts=inspect["Mounts"]
+        if authority_fd is not None:
+            controls=[item for item in mounts if item["Destination"]=="/run/c11-paper-supervisor"]
+            if (len(controls)!=1 or type(authority_volume) is not str
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,62}",authority_volume)
+                    or authority_volume in (fresh_volume,VOLUME)):
+                raise ValueError(reason)
+            control=controls[0]
+            host_control=Path(control["Source"])
+            held_control=os.fstat(authority_fd)
+            if (not host_control.is_absolute() or (control["Type"],control["Name"])!=("volume",authority_volume)
+                    or control["RW"] is not False or not stat.S_ISDIR(held_control.st_mode)
+                    or (held_control.st_uid,held_control.st_gid)!=(0,2000)
+                    or stat.S_IMODE(held_control.st_mode)!=0o750
+                    or not os.path.samestat(held_control,host_control.lstat())):
+                raise ValueError(reason)
+            mounts=[item for item in mounts if item is not control]
+        elif authority_volume is not None:
+            raise ValueError(reason)
         verify_mount_pair(mounts,fresh_epoch_volume=fresh_volume)
         source,= [Path(item["Source"]) for item in mounts if item["Name"]!=VOLUME]
         if not source.is_absolute():

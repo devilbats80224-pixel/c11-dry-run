@@ -225,3 +225,64 @@ class FreshDockerPaperOneShot:
             os.close(directory)
         self._committed_instant=stamp
         return sha256(receipt).hexdigest()
+
+
+class SupervisorPaperOneShot:
+    """Accept only the already enrolled host supervisor's protected epoch."""
+    def __init__(self,scope,permit):
+        from supervisor_epoch import Permit,HANDOFF_COOKIE
+        if type(permit) is not Permit or permit._provenance is not HANDOFF_COOKIE:
+            raise Hold('C11_SUPERVISOR_PAPER_REFUSED')
+        self.scope=scope
+        self.permit=permit
+        self.manifest,self.catalog=permit.manifest,permit.catalog
+        self.owner=get_ident()
+        self._committed=False
+
+    def _check_current(self):
+        from supervisor_epoch import read_current,DENIED
+        if get_ident()!=self.owner or read_current(require_current=not self._committed)!=self.permit:
+            raise Hold(DENIED)
+
+    def _check_binding(self):
+        from supervisor_epoch import check_objects
+        check_objects(self.permit)
+
+    def check_lineage(self,state):
+        from fresh_epoch_readonly import verify_fresh_epoch_files
+        outer=self.scope.outer
+        if (type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked
+                or outer.fd!=state.fd or self.manifest!=outer.manifest or self.catalog!=outer.pin):
+            raise Hold('C11_EXISTING_OUTER_WRITER_REQUIRED')
+        state.check_locked()
+        self._check_current()
+        self._check_binding()
+        verify_fresh_epoch_files(ROOT,state.fd,self.permit.scope())
+
+    def consume(self,state):
+        from supervisor_epoch import MARKER,marker_record,process_start_ticks,DENIED
+        from binding import canonical
+        from time import time_ns
+        if self._committed or os.path.lexists(ROOT/MARKER):
+            raise Hold('C11_FRESH_NATIVE_ALREADY_CONSUMED')
+        self.check_lineage(state)
+        stamp=time_ns()//1_000_000
+        if not self.permit.issued_ms<=stamp<self.permit.expires_ms:
+            raise Hold(DENIED)
+        raw=canonical(marker_record(self.permit,stamp,process_start_ticks()))
+        parent=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            state.check_locked()
+            fd=os.open(MARKER,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
+                       0o600,dir_fd=parent)
+            with os.fdopen(fd,'wb') as out:
+                out.write(raw)
+                out.flush()
+                os.fsync(out.fileno())
+            os.fsync(parent)
+            state.check_locked()
+            self._check_binding()
+        finally:
+            os.close(parent)
+        self._committed=True
+        return sha256(raw).hexdigest()

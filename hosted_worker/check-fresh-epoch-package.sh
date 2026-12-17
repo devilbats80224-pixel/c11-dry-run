@@ -59,7 +59,7 @@ def case_ids(group):
 descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
 assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=54
+expected=56
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -70,7 +70,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 54 cases including installed first-frame descriptor and native local bootstrap exactly once, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 56 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
@@ -104,38 +104,21 @@ for epoch in one two; do
         --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
         --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
         --mount "type=bind,src=$d/test_direct_terminal_strategy_input.py,dst=/ci/direct_terminal_fixture.py,readonly" \
+        --mount "type=bind,src=$d/supervisor_fresh_namespace_fixture.py,dst=/ci/supervisor_fixture.py,readonly" \
         --entrypoint python "$image" -B -c '
 import fcntl,json,runpy,socket,struct,sys
 from pathlib import Path
 sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
 from paper_runtime import PaperState,private_mount
-from freqtrade.persistence import Order,Trade,init_db
-from paper_standalone_entry import startup_config
-from startup_status import LEDGER
-root=Path("/c11-paper")
+assert not list(Path("/c11-paper").iterdir()), "C11_FRESH_FIXTURE_STATE_NOT_EMPTY"
 private_mount()
-assert not list(root.iterdir()), "C11_FRESH_FIXTURE_STATE_NOT_EMPTY"
-config=startup_config({"wallet_usdt":1000,"ledger":str(root/LEDGER)},["SYNTH/USDT:USDT"])
-assert config["dry_run"] is True and config["dry_run_wallet"] == 1000, "C11_FRESH_FIXTURE_WALLET"
-assert not any(config["exchange"].get(key) for key in ("apiKey","secret","password")), "C11_FRESH_FIXTURE_NOT_PUBLIC"
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
     up={name for _,name in socket.if_nameindex()
         if struct.unpack_from("H",fcntl.ioctl(probe,0x8913,struct.pack("16s16x",name.encode())),16)[0]&1}
 assert up=={"lo"}, "C11_FRESH_FIXTURE_HAS_NETWORK"
 assert not Path("/proc/net/route").read_text().splitlines()[1:], "C11_FRESH_FIXTURE_HAS_IPV4_ROUTE"
 assert all(row.split()[-1]=="lo" for row in Path("/proc/net/ipv6_route").read_text().splitlines()), "C11_FRESH_FIXTURE_HAS_IPV6_ROUTE"
-with PaperState() as state:
-    state.check_locked()
-    assert not (root/LEDGER).exists(), "C11_FRESH_FIXTURE_LEDGER_INHERITED"
-    init_db(config["db_url"])
-    assert not Trade.get_trades().all() and Order.session.query(Order).count()==0, "C11_FRESH_FIXTURE_LEDGER_NOT_EMPTY"
-    result=runpy.run_path("/ci/direct_terminal_fixture.py")
-    assert not Trade.get_trades().all() and Order.session.query(Order).count()==0, "C11_FRESH_FIXTURE_CALLBACK_OPENED_ORDER"
-    assert len(result["seen"])==1, "C11_FRESH_FIXTURE_NATIVE_CALLBACK_COUNT"
-    print("C11_FRESH_NAMESPACE_NATIVE_DECISION "+json.dumps(
-        {"epoch":sys.argv[1],"wallet_usdt":1000,"market":"SYNTHETIC_PUBLIC_FIXTURE",
-         "callbacks":len(result["seen"]),"state": result["seen"][0].state,
-         "reason":result["seen"][0].reason,"network":"none","inherited_ledger":False},sort_keys=True))
+runpy.run_path("/ci/supervisor_fixture.py")
 ' "$epoch" >"$out/fresh-native-namespace-$epoch.log" 2>&1; then
         tail -40 "$out/fresh-native-namespace-$epoch.log"
         printf '%s\n' \
