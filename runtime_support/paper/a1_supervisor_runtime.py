@@ -89,6 +89,37 @@ def classifier_probe_argv(image, authority_volume, *, constructor=False):
             'assert fetch_via_relay(sync).verified;'+time_probe+'print("C11_PREISSUE_CLASSIFIER_PASS")')
 
 
+def _open_current_publication(source, installed_mount, relative):
+    # Only consume a fresh descriptor within the already installed mount.
+    # Its inode may change atomically; the two directory identities may not.
+    with ExitStack() as scope:
+        def hold(fd):
+            scope.callback(os.close,fd)
+            return fd
+        root=hold(os.open(source,DIR_FLAGS))
+        published=hold(os.open("published",DIR_FLAGS,dir_fd=root))
+        a,b=os.fstat(root),os.fstat(published)
+        if [a.st_dev,a.st_ino,b.st_dev,b.st_ino]!=installed_mount or relative!=PUBLIC_PATH:
+            raise ValueError("PAPER_SUPERVISOR_PUBLICATION_MOUNT_REFUSED")
+        candidate=hold(os.open("latest.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,
+                               dir_fd=published))
+        if not os.path.samestat(os.fstat(candidate),os.stat("latest.json",dir_fd=published,follow_symlinks=False)):
+            raise ValueError("PAPER_SUPERVISOR_PUBLICATION_RACE")
+        return os.dup(candidate)
+
+
+def _archived_constructor_control(authority_fd, constructor_refusal):
+    if not constructor_refusal:
+        return False
+    entries=set(os.listdir(authority_fd))
+    base={"prior-installed-profile.json","public-market.sock"}
+    complete=base|{"prior-consumed-grant.json","prior-startup-status.json",
+        "original-installed-profile.json","original-consumed-grant.json","original-startup-status.json"}
+    if entries not in (base,complete):
+        raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+    return entries==complete
+
+
 def start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,
                                    state_dir_fd, writer_fd, authority_fd, publisher_fd,
                                    backend=_call, prior_container_id=None, constructor_refusal=False):
@@ -150,6 +181,7 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
     # Use only one exact container and its held state lease. If anything
     # fails after issuing its permit, there is no implicit restart or retry.
     current=inspect()
+    refreshed_fd=None
     try:
         successor=None
         if prior_container_id is not None:
@@ -170,15 +202,25 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
                     return check_retired_sandbox(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
                             state_fd=state_dir_fd,writer_fd=writer_fd,profile=profile,previous=live_previous,
                             candidate=current,logs=logs,archived=archived,constructor=constructor_refusal)
-                successor=confirm(False)
+                archived=_archived_constructor_control(authority_fd,constructor_refusal)
+                successor=confirm(archived)
                 result=backend(classifier_probe_argv(install.worker_image,authority_volume,constructor=constructor_refusal))
-                if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(False)!=successor:
+                if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(archived)!=successor:
                     raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
-                preserve_predecessor(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
-                                     state_fd=state_dir_fd,checked=successor)
+                if not archived:
+                    preserve_predecessor(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
+                                         state_fd=state_dir_fd,checked=successor)
                 if confirm(True)!=successor:
                     raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
             finally:os.close(oldfd)
+        if constructor_refusal:
+            source,=(slot for slot in current["Mounts"] if slot["Destination"]=="/oi20-docker-publication")
+            refreshed_fd=_open_current_publication(source["Source"],profile["public_mount"],
+                                                  install.publisher_relative_path)
+            publisher_fd=refreshed_fd
+            # Still compare exact stopped candidate, writer, and active public
+            # mount before minting. Never refresh after creating the permit.
+            inspect()
         floor=observation()
         receipt=create_epoch_permit(authority_fd=authority_fd,fresh_state_fd=state_dir_fd,
             installed_profile=profile,installed_pin=install.profile_sha256,generation_floor=floor,
@@ -190,6 +232,7 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
         # Native PaperState in this container is the sole actor who can
         # reacquire this canonical lease and consume the registration.
         fcntl.flock(writer_fd,fcntl.LOCK_UN)
+        if refreshed_fd is not None:os.close(refreshed_fd)
     returned=backend(("start",container_id)).decode("ascii").strip()
     if returned!=container_id:
         raise RuntimeError("PAPER_SUPERVISOR_START_READBACK_REFUSED")

@@ -176,6 +176,56 @@ class A1PublicObservation(TestCase):
             with self.assertRaisesRegex(ValueError,"PAPER_SUPERVISOR_SUCCESSOR_REFUSED"):
                 verify_constructor_marker_chain(*chain,status_wall_ms=250,now_ms=300)
 
+    def test_constructor_existing_archive_requires_complete_immutable_shape_before_readback(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from runtime_support.paper.a1_supervisor_runtime import _archived_constructor_control
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                for name in ("prior-installed-profile.json","public-market.sock"):
+                    (root/name).touch()
+                self.assertIs(_archived_constructor_control(fd,True),False)
+                (root/"original-consumed-grant.json").touch()
+                with self.assertRaisesRegex(ValueError,"SUCCESSOR_REFUSED"):
+                    _archived_constructor_control(fd,True)
+                for name in ("prior-consumed-grant.json","prior-startup-status.json",
+                             "original-installed-profile.json","original-startup-status.json"):
+                    (root/name).touch()
+                self.assertIs(_archived_constructor_control(fd,True),True)
+                self.assertIs(_archived_constructor_control(fd,False),False)
+                (root/"epoch.json").touch()
+                with self.assertRaisesRegex(ValueError,"SUCCESSOR_REFUSED"):
+                    _archived_constructor_control(fd,True)
+            finally:os.close(fd)
+
+    def test_constructor_renews_rotated_file_only_on_same_publisher_directory(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from runtime_support.paper.a1_supervisor_runtime import _open_current_publication, PUBLIC_PATH
+        with TemporaryDirectory() as temp:
+            source=Path(temp)/"public";source.mkdir()
+            pub=source/"published";pub.mkdir()
+            latest=pub/"latest.json";latest.write_bytes(b"generation one")
+            expected=[source.stat().st_dev,source.stat().st_ino,pub.stat().st_dev,pub.stat().st_ino]
+            before=os.open(latest,os.O_RDONLY)
+            try:
+                stage=pub/"next.json";stage.write_bytes(b"generation two");stage.replace(latest)
+                after=_open_current_publication(str(source),expected,PUBLIC_PATH)
+                try:
+                    self.assertFalse(os.path.samestat(os.fstat(before),os.fstat(after)))
+                    self.assertEqual(os.read(after,100),b"generation two")
+                finally:os.close(after)
+                latest.unlink();latest.symlink_to(pub/"missing.json")
+                with self.assertRaises(OSError):_open_current_publication(str(source),expected,PUBLIC_PATH)
+                pub.rename(source/"former");pub.mkdir();(pub/"latest.json").write_bytes(b"foreign mount")
+                with self.assertRaisesRegex(ValueError,"PUBLICATION_MOUNT_REFUSED"):
+                    _open_current_publication(str(source),expected,PUBLIC_PATH)
+            finally:os.close(before)
+
     def test_constructor_preissue_allows_vfs_copy_budget_only_for_exact_public_probe(self):
         from unittest.mock import patch
         from types import SimpleNamespace
