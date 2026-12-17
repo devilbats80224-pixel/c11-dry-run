@@ -34,13 +34,15 @@ def exact_package(root, digest):
 def install_exact_classifier_compatibility(relay):
     """Normalize only the trusted no-query public classifier route on old host Python."""
     from weight_catalog import Dose
-    exact = "https://fapi.binance.com/fapi/v1/exchangeInfo"
+    exact = frozenset(("https://fapi.binance.com/fapi/v1/exchangeInfo",
+                       "https://fapi.binance.com/fapi/v1/time"))
     original = relay.classify_official
-    if original(exact) == relay.UNKNOWN:
-        # The byte-identical native relay calls this callback after canonical
-        # envelope, GET and delimiter checks. No nearby route is normalized.
+    missing = frozenset(url for url in exact if original(url) == relay.UNKNOWN)
+    if missing:
+        # The byte-identical relay applies canonical envelope, method and
+        # delimiter checks before this callback. No URL is rewritten.
         def exact_classify(url):
-            return Dose(1) if url == exact else original(url)
+            return Dose(1) if url in missing else original(url)
         relay.classify_official = exact_classify
 
 
