@@ -3,6 +3,7 @@ from exact_symbol import ID_CHAR
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,8 @@ class Publication:
                  and uid==501 and gid==2000 and expected_mount is not None,'C11_DOCKER_ACTUAL_SCOPE')
         self.floor=floor
         self.last=None
+        self._first_descriptor=None
+        self._local_initial_armed=False
         self.wall=wall or (lambda:time.time_ns()//1_000_000)
         self.mono=mono or time.monotonic_ns
         self.clock=clock_identity
@@ -121,12 +124,73 @@ class Publication:
         self._pinned_dirs()
         return raw
 
+    def bind_first_descriptor(self, fd, digest_hex, generation):
+        """Bind the first normal read to the preflight frame on this mount.
+
+        Production calls here only after the reviewed runtime/launch guard.
+        No descriptor substitutes for the native pinned read-only mount.
+        """
+        code='C11_DOCKER_FIRST_DESCRIPTOR'
+        need(self.last is None and self._first_descriptor is None and type(fd) is int and fd>=3
+             and type(digest_hex) is str and BIND.fullmatch(digest_hex)
+             and type(generation) is int and self.floor<=generation<2**53,code)
+        try:
+            self._pinned_dirs()
+            held=os.fstat(fd)
+            current=os.stat('latest.json',dir_fd=self.pub,follow_symlinks=False)
+            need(stat.S_ISREG(held.st_mode) and stat.S_IMODE(held.st_mode)==0o440
+                 and (held.st_uid,held.st_gid)==(self.uid,self.gid)
+                 and held.st_nlink==1 and 1<=held.st_size<=MAX
+                 and fcntl.fcntl(fd,fcntl.F_GETFL)&os.O_ACCMODE==os.O_RDONLY
+                 and self._file_info(held)==self._file_info(current),code)
+            raw=os.pread(fd,MAX+1,0)
+            need(len(raw)==held.st_size and hashlib.sha256(raw).hexdigest()==digest_hex
+                 and self._file_info(held)==self._file_info(os.fstat(fd))
+                 and self._file_info(held)==self._file_info(os.stat(
+                     'latest.json',dir_fd=self.pub,follow_symlinks=False)),code)
+            self._pinned_dirs()
+            frame=json.loads(raw)
+            need(type(frame) is dict and type(frame.get('generation')) is int
+                 and frame['generation']==generation,code)
+        except (OSError,ValueError,TypeError,RecursionError) as exc:
+            raise Refused(code) from exc
+        self._first_descriptor=(generation,bytes.fromhex(digest_hex))
+
+    def arm_local_initial_descriptor(self):
+        """Use the already reviewed Docker volume inside the worker namespace."""
+        need(self.last is None and self._first_descriptor is None and not self._local_initial_armed,
+             'C11_DOCKER_FIRST_DESCRIPTOR')
+        self._local_initial_armed=True
+
+    def _capture_local_initial_descriptor(self):
+        # Delay capture until the original EntryFeed uses its first observation.
+        # Docker never needs to inherit arbitrary host descriptors.
+        fd=os.open('latest.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,
+                   dir_fd=self.pub)
+        try:
+            info=os.fstat(fd)
+            need(stat.S_ISREG(info.st_mode) and 1<=info.st_size<=MAX,'C11_DOCKER_FIRST_DESCRIPTOR')
+            raw=os.pread(fd,MAX+1,0)
+            frame=json.loads(raw)
+            self.bind_first_descriptor(fd,hashlib.sha256(raw).hexdigest(),frame['generation'])
+        finally:
+            os.close(fd)
+        self._local_initial_armed=False
+
     def response(self,nonce):
         need(type(nonce) is str and NONCE.fullmatch(nonce),'C11_DOCKER_NONCE')
         try:
+            if self._local_initial_armed:
+                self._capture_local_initial_descriptor()
             raw=self._read()
             frame=json.loads(raw)
-            return self._response(nonce,frame,hashlib.sha256(raw).digest())
+            digest=hashlib.sha256(raw).digest()
+            if self._first_descriptor is not None:
+                need((frame.get('generation'),digest)==self._first_descriptor,
+                     'C11_DOCKER_FIRST_DESCRIPTOR')
+            result=self._response(nonce,frame,digest)
+            self._first_descriptor=None
+            return result
         except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError,InvalidOperation) as err:
             raise Refused('C11_DOCKER_PUBLICATION_INVALID') from err
 

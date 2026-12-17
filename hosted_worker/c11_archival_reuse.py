@@ -59,6 +59,22 @@ DOCKER_PAPER_STARTUP_ONLY = {
         '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf'),
 }
 
+
+
+# Exact startup-only original-publication and supervised fresh-namespace bytes.
+# Archive dependency closure is still checked below for every old entrypoint.
+SUPERVISOR_STARTUP_ONLY = {
+    'hosted_worker/source/c11_worker/docker_publication.py': (
+        frozenset(('729f41bc39a5661386158450ba677747dc97c9db00dc402d64fcfe0da2fd3368',)),
+        '7bdfccfd27a0ed0a593f06c3db09dd035a9e5df9178669616dc3c13fd4d191e8'),
+    'hosted_worker/source/c11_worker/docker_c11_intake.py': (
+        frozenset(('71c322abdbc88b4fe579dfd1792912f271986894a7a6269ed0e95f0c771eef9c',)),
+        '74e4f16d496e0e76286935fcf3163f32fa9bb22e2beb9eede6319b7512e67586'),
+    'hosted_worker/source/c11_worker/v4_entry.py': (
+        frozenset(('219189f814809b176a51b3f3e08ceeb6a4b77e5beced621062c003922a909f13', 'fa428218b39b94c2f561f159b0914e16c07c4edcaa138527a1d1e591fa520189')),
+        '448a1bdeb85a65796ef750dcf944357008ea48b4b9aea336d59a7e61b92e31a6'),
+}
+
 # Exact reviewed paper-worker changes for first-late qualification. The
 # archived backtest entrypoints cannot reach these modules (checked below).
 # Do not reuse the receipts for an unreviewed edit or a newly reachable path.
@@ -155,7 +171,9 @@ PAPER_FRESH_EPOCH_NEW = {
     'hosted_worker/source/c11_worker/fresh_epoch_admission.py':
         '974ef4dc0cfc4bc25e5c32cb5b042093bc6d3556d4cb38b0d0427a46a7d9b286',
     'hosted_worker/source/c11_worker/fresh_epoch_readonly.py':
-        'c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+        frozenset(('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8','7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9')),
+    'hosted_worker/source/c11_owned_modules/supervisor_epoch.py':
+        '8b189e33c39c5fdc10c8709893532b0e908e9e06f71d323f66b439111aa00ee6',
     'hosted_worker/source/c11_owned_modules/fresh_epoch_receipt.py':
         'be8b9550843f34add43d1fc6b0ebad50b053dce20f7582487cc368fd45aee269',
 }
@@ -415,9 +433,19 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
+        if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
+            # Current protected main already contains the signed fresh
+            # reader. Only this exact extraction of common read-only
+            # checks is compatible; the archival closure check still runs.
+            need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())
+                 == ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+                     '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9'), 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)
-                 and sha256(show(exact,path)).hexdigest()==PAPER_FRESH_EPOCH_NEW[path],
+                 and (sha256(show(exact,path)).hexdigest() in PAPER_FRESH_EPOCH_NEW[path]
+                      if type(PAPER_FRESH_EPOCH_NEW[path]) is frozenset
+                      else sha256(show(exact,path)).hexdigest()==PAPER_FRESH_EPOCH_NEW[path]),
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_HOLDING_REPLAY_NEW:
@@ -425,6 +453,9 @@ def verify_scope(base,exact):
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         before,after=show(base,path),show(exact,path)
+        scoped=SUPERVISOR_STARTUP_ONLY.get(path)
+        if scoped and sha256(before).hexdigest() in scoped[0] and sha256(after).hexdigest()==scoped[1]:
+            continue
         need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
              or late_renewal_transition(path,before,after)
              or precallback_rebind_transition(path,before,after)

@@ -12,6 +12,13 @@ MODULES = {
         'binding', 'fresh_epoch_receipt', 'standing_release_receipt')},
     'exact_symbol.py': 'hosted_worker/source/c11_worker/exact_symbol.py',
 }
+SUPERVISOR_MODULES={name:name for name in (
+    'runtime_support/__init__.py', 'runtime_support/paper/__init__.py',
+    'runtime_support/paper/a1_supervisor_runtime.py',
+    'runtime_support/paper/a1_supervisor_permit.py',
+    'runtime_support/paper/a1_supervisor_overlay.py',
+    'runtime_support/paper/a1_oci_scope.py', 'runtime_support/paper/oi20_publication_gate.py',
+)}
 
 
 def build(destination, supervisor=False):
@@ -20,13 +27,16 @@ def build(destination, supervisor=False):
         wrapper = f'from {entry} import main\nraise SystemExit(main())\n'
         if supervisor:
             wrapper = ('import sys\n'
+                       'if sys.argv[1:2] == ["--native-supervisor-start"]:\n'
+                       '    from runtime_support.paper.a1_supervisor_runtime import main\n'
+                       '    raise SystemExit(main(sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--registry-tool"]:\n'
                        '    del sys.argv[1]\n'
                        '    from a1_fresh_registry import main\n'
                        '    raise SystemExit(main())\n') + wrapper
         artifact.writestr(ZipInfo('__main__.py'), wrapper)
 
-        for module, source in sorted(MODULES.items()):
+        for module, source in sorted((MODULES | (SUPERVISOR_MODULES if supervisor else {})).items()):
             artifact.writestr(ZipInfo(module), (ROOT/source).read_bytes())
 
 

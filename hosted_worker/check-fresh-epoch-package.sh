@@ -45,6 +45,8 @@ for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt
 supervisor="/ci/a1-fresh-supervise.pyz"
 sprobe=subprocess.run([sys.executable,"-E",supervisor,"--help"],capture_output=True,text=True)
 assert sprobe.returncode==0 and "--signing-fd" in sprobe.stdout, "C11_PACKAGED_A1_SUPERVISOR_ENTRY_MISSING"
+unsigned=subprocess.run([sys.executable,"-E",supervisor,"--native-supervisor-start","0"*64],capture_output=True,text=True)
+assert unsigned.returncode==2 and unsigned.stderr.strip()=="PAPER_SUPERVISOR_REFUSED", "C11_PACKAGED_SUPERVISOR_UNINSTALLED_DID_NOT_REFUSE"
 registry_help=subprocess.run([sys.executable,"-E",supervisor,"--registry-tool","--help"],capture_output=True,text=True)
 assert registry_help.returncode==0 and "{initialize,preflight}" in registry_help.stdout, "C11_PACKAGED_A1_REGISTRY_ENTRY_MISSING"
 sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
@@ -59,7 +61,7 @@ def case_ids(group):
 descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
 assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=51
+expected=56
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -70,7 +72,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 51 cases including the descriptor regression exactly once, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 56 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
@@ -95,3 +97,17 @@ assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadT
     exit 2
 fi
 cat "$out/a1-fresh-supervisor.log"
+
+# The two clean epochs share one mount-backed publisher and install profile.
+if ! sh "$d/check-supervisor-mounted-proof.sh" "$image" "$out"; then
+    for epoch in one two; do
+        if test -f "$out/fresh-native-namespace-$epoch.log"; then
+            tail -40 "$out/fresh-native-namespace-$epoch.log"
+        fi
+    done
+    printf '%s\n' '### Independent clean paper namespaces' \
+      '- Expected: one actual root-installed synthetic authority, two fresh original ledger volumes, 1000 USDT each, no network, no per-epoch signature and one original native callback each.' \
+      '- Actual: OCI mount setup or native worker witness failed; see first refusal above.' \
+      >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit 2
+fi

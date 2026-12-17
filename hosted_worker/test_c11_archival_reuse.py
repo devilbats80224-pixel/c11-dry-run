@@ -51,6 +51,8 @@ class ArchiveEvidence(unittest.TestCase):
         head = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
         mod.verify_scope(base, head)
         mod.verify_scope(mod.FRESH_ANCHOR, head)
+        current_protected = '9d1f85c9917a70f2fc2b54dadff6d56537d71952'
+        mod.verify_scope(current_protected, head)
         original = mod.run
         def tamper(*args):
             out = original(*args)
@@ -58,6 +60,8 @@ class ArchiveEvidence(unittest.TestCase):
                 return out+b'# drift'
             return out
         with patch.object(mod,'run',tamper):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
+                mod.verify_scope(current_protected, head)
             with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
                 mod.verify_scope(base,head)
         original_describe=mod.describe

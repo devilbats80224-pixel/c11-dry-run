@@ -51,6 +51,19 @@ class A1Registry(TestCase):
         saved=self.db.read_bytes()
         self.assertEqual(initialize(*self.args,**self.owner)['consumed_count'],1)
         self.assertEqual(self.db.read_bytes(),saved)
+        # A trusted registry is host infrastructure, not a physical account.
+        # A second appropriately reviewed epoch uses a distinct nonce/volume
+        # on the same persistent registry inode; attempting the old target
+        # again still fails even with a different nonce.
+        with sqlite3.connect(self.db) as db:
+            db.execute('INSERT INTO spent_fresh_epoch VALUES (?,?,?,?)',('5'*64,'6'*64,'7'*64,'8'*64))
+        with sqlite3.connect(self.db) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute('INSERT INTO spent_fresh_epoch VALUES (?,?,?,?)',('9'*64,'a'*64,'3'*64,'b'*64))
+        saved=self.db.read_bytes()
+        result=initialize(*self.args,**self.owner)
+        self.assertEqual((result['consumed_count'],result['registry_inode']),(2,before.st_ino))
+        self.assertEqual(self.db.read_bytes(),saved)
 
 
     def test_wrong_owner_mode_symlinks_and_hardlinks_never_write(self):
