@@ -13,16 +13,35 @@ class InstallBridgeTests(unittest.TestCase):
         net={"Name":"c11-fresh-internal","Internal":True,"Driver":"bridge","Scope":"local",
              "Ingress":False,"Containers":{}}
         profile=SimpleNamespace(public_network="c11-fresh-internal")
-        rows=[["9 5 0:50 / /run rw,nosuid,nodev","tmpfs tmpfs rw"],
+        rows=[["9 5 0:50 / /run rw,nosuid,nodev,noexec","tmpfs tmpfs rw"],
               [f"10 5 8:1 / {root} rw,nosuid,nodev,noexec","ext4 /dev/sda1 rw"]]
-        self.assertTrue(validate_engine(engine,net,profile,rows))
+        self.assertTrue(validate_engine(engine,net,profile,rows,effective_run_id=9))
         for e,n,m in ((dict(engine,DockerRootDir="/var/lib/docker"),net,rows),
                       (engine,dict(net,Internal=False),rows),
                       (engine,dict(net,Containers={"other":{}}),rows),
                       (engine,net,[rows[0],[rows[1][0]+" shared:15",rows[1][1]]])):
             with self.assertRaisesRegex(ValueError,DENIED):
-                validate_engine(e,n,profile,m)
+                validate_engine(e,n,profile,m,effective_run_id=9)
         self.assertEqual(main(["invalid"]),2)
+
+    def test_selects_actual_visible_private_run_over_hidden_inherited_mount(self):
+        root=Path("/data/trading/c11-supervisor-fresh")
+        engine={"DockerRootDir":str(root/"engine-data"),"OSType":"linux","Architecture":"aarch64"}
+        net={"Name":"c11-fresh-internal","Internal":True,"Driver":"bridge","Scope":"local",
+             "Ingress":False,"Containers":{}}
+        profile=SimpleNamespace(public_network="c11-fresh-internal")
+        rows=[["872 5 0:50 / /run rw,nosuid,nodev,noexec","tmpfs tmpfs rw"],
+              ["1063 872 0:61 / /run rw,nosuid,nodev,noexec","tmpfs tmpfs rw"],
+              [f"1061 5 8:1 / {root} rw,nosuid,nodev,noexec","ext4 /dev/sda1 rw"]]
+        self.assertTrue(validate_engine(engine,net,profile,rows,effective_run_id=1063))
+        for rejected in (872,1060,None):
+            with self.assertRaisesRegex(ValueError,DENIED):
+                validate_engine(engine,net,profile,rows,effective_run_id=rejected)
+        for replacement in ("1063 872 0:61 / /run rw,nosuid,nodev,noexec shared:100",
+                            "1063 872 0:61 / /run rw,nosuid,nodev,noexec master:100"):
+            with self.assertRaisesRegex(ValueError,DENIED):
+                validate_engine(engine,net,profile,[rows[0],[replacement,rows[1][1]],rows[2]],
+                                effective_run_id=1063)
 
     def test_seed_and_stopped_worker_have_disjoint_network_and_mount_rules(self):
         profile=SimpleNamespace(profile_sha256="1"*64)
