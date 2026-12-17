@@ -155,6 +155,70 @@ class A1PublicObservation(TestCase):
                     with self.assertRaisesRegex(ValueError,"OCI_PROFILE_REFUSED"):
                         verify(candidate)
 
+    def test_constructor_lineage_matches_both_immutable_markers(self):
+        from hashlib import sha256
+        from runtime_support.paper.a1_supervisor_successor import canonical, verify_constructor_marker_chain
+        def pair(epoch, interval, ticks, ancestor=None):
+            grant={"schema":"C11_SUPERVISOR_PURE_EPOCH_V1","epoch":epoch*64,
+                   "install_sha":"a"*64,"issued_ms":interval,"expires_ms":interval+60}
+            if ancestor: grant["successor"]=ancestor
+            raw=canonical(grant)
+            return raw,canonical({"schema":"C11_SUPERVISOR_FRESH_CONSUMED_V1","epoch":epoch*64,
+                                 "install":"a"*64,"permit":sha256(raw).hexdigest(),
+                                 "at_ms":interval+1,"process_start_ticks":ticks})
+        first=pair("b",100,20)
+        proof={"grant":sha256(first[0]).hexdigest(),"marker":sha256(first[1]).hexdigest(),
+               "container":"d"*64,"status":"e"*64}
+        second=pair("c",200,40,proof)
+        verify_constructor_marker_chain(*first,*second,status_wall_ms=250,now_ms=300)
+        for chain in ((*second,*first),(*first,second[0],first[1]),(*first,*pair("c",200,20,proof)),
+                      (*first,*pair("c",200,40,proof|{"marker":"f"*64}))):
+            with self.assertRaisesRegex(ValueError,"PAPER_SUPERVISOR_SUCCESSOR_REFUSED"):
+                verify_constructor_marker_chain(*chain,status_wall_ms=250,now_ms=300)
+
+    def test_constructor_retry_preissue_reads_public_time_and_classifier_without_state(self):
+        from runtime_support.paper.a1_supervisor_runtime import classifier_probe_argv
+        argv=classifier_probe_argv("sha256:"+"f"*64,"new-private-control",constructor=True)
+        self.assertEqual(argv[argv.index("--network")+1],"none")
+        self.assertEqual(argv.count("--mount"),1)
+        self.assertIn("readonly,volume-nocopy",argv[argv.index("--mount")+1])
+        self.assertNotIn("dst=/c11-paper",argv[argv.index("--mount")+1])
+        calls=[]
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        def sync(origin,target):
+            calls.append((origin,target))
+            return {"status":200},b'{"serverTime":1234}'
+        def classifier(transport):
+            self.assertIs(transport,sync)
+            calls.append(("classifier","verified"))
+            return SimpleNamespace(verified=True)
+        source=compile(argv[-1],"<preissue>","exec")
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with patch.dict("sys.modules",{"supervisor_relay":SimpleNamespace(sync=sync),
+                                       "public_market":SimpleNamespace(fetch_via_relay=classifier)}):
+            with redirect_stdout(StringIO()) as out:
+                exec(source,{})
+            self.assertEqual(out.getvalue(),"C11_PREISSUE_CLASSIFIER_PASS\n")
+        self.assertEqual(calls,[("classifier","verified"),("futures","/fapi/v1/time")])
+
+    def test_constructor_refusal_receipt_rejects_any_native_run_or_extra_status(self):
+        import json
+        from runtime_support.paper.a1_supervisor_successor import verify_constructor_refusal_receipt
+        def receipt(values):
+            return b"\n".join(json.dumps(
+                {"schema":"c11-reviewed-startup-info-v1","state":state},
+                separators=(",",":")).encode() for state in values)
+        states=["VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE",
+                "PAPER_STARTUP_REFUSED_NATIVE_WORKER_CONSTRUCTOR_OTHER_STARTUP_ERROR",
+                "PAPER_STARTUP_REFUSED_OR_STOPPED"]
+        verify_constructor_refusal_receipt(receipt(states))
+        for altered in (states[1:], states+[states[-1]], states[:1]+["NATIVE_RUN_ENTERED"]+states[1:],
+                        states[:1]+["PAPER_STARTUP_REFUSED_NATIVE_WORKER_RUN_OTHER_STARTUP_ERROR"]+states[2:]):
+            with self.assertRaisesRegex(ValueError,"PAPER_SUPERVISOR_SUCCESSOR_REFUSED"):
+                verify_constructor_refusal_receipt(receipt(altered))
+
     def test_first_refusal_recovery_binds_old_oci_and_exact_empty_classifier_probe(self):
         import json
         from copy import deepcopy

@@ -60,6 +60,14 @@ class SupervisorPermitTest(unittest.TestCase):
         validate_marker(fresh,canonical(marker_record(fresh,2400,101)),101,2500)
         with self.assertRaises(Hold):
             validate_marker(fresh,predecessor,100,2500)
+        bounded=new|{"successor":new["successor"]|{"constructor":True}}
+        continuation=verify(bounded,2500)
+        self.assertTrue(continuation.constructor_continuation)
+        self.assertFalse(fresh.constructor_continuation)
+        self.assertNotEqual(marker_name(continuation),marker_name(fresh))
+        for invalid in (1,False,"true",None):
+            with self.assertRaises(Hold):
+                verify(new|{"successor":new["successor"]|{"constructor":invalid}},2500)
         for evidence in (None, {}, new["successor"]|{"status":new["successor"]["grant"]}):
             with self.assertRaises(Hold):
                 verify(new|{"successor":evidence},2500)

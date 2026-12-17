@@ -48,10 +48,12 @@ class CheckedSuccessor:
     prior_marker: str
     prior_container: str
     prior_status: str
+    constructor: bool = False
+    original_receipts: tuple = ()
 
     def proof(self):
         return dict(grant=self.prior_grant,marker=self.prior_marker,
-                    container=self.prior_container,status=self.prior_status)
+                    container=self.prior_container,status=self.prior_status) | ({"constructor":True} if self.constructor else {})
 
 
 def canonical(doc):
@@ -93,7 +95,68 @@ def _host_settings(scope):
     return settings
 
 
-def validate_source_receipt(prior, candidate, logs):
+def _reviewed_startup_states(logs):
+    statuses=[]
+    for line in logs.splitlines():
+        if not line.startswith(b'{"schema":"c11-reviewed-startup-info-v1","state":'):
+            continue
+        doc=json.loads(line)
+        if set(doc)!={"schema","state"} or type(doc["state"]) is not str:
+            raise ValueError(DENIED)
+        statuses.append(doc["state"])
+    return statuses
+
+
+def verify_constructor_refusal_receipt(logs):
+    """Check phase evidence only; this is not authority to retry or to issue a grant."""
+    if _reviewed_startup_states(logs) != [
+            "VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE",
+            "PAPER_STARTUP_REFUSED_NATIVE_WORKER_CONSTRUCTOR_OTHER_STARTUP_ERROR",
+            "PAPER_STARTUP_REFUSED_OR_STOPPED"]:
+        raise ValueError(DENIED)
+
+
+def verify_constructor_marker_chain(original_grant, original_marker, exited_grant, exited_marker,
+                                    *, status_wall_ms, now_ms):
+    """Check both one-use records before building any continuation authority."""
+    def record(raw_grant, raw_marker):
+        if not all(type(raw) is bytes and 0<len(raw)<=4096 for raw in (raw_grant,raw_marker)):
+            raise ValueError(DENIED)
+        grant, marker=map(json.loads,(raw_grant,raw_marker))
+        if not all(type(doc) is dict for doc in (grant,marker)):
+            raise ValueError(DENIED)
+        issued,expires,at,ticks=(grant.get("issued_ms"),grant.get("expires_ms"),
+                                marker.get("at_ms"),marker.get("process_start_ticks"))
+        if not (all(type(v) is int and v>0 for v in (issued,expires,at,ticks))
+                and issued<=at<expires<=now_ms and expires-issued<=60_000
+                and grant.get("schema")=="C11_SUPERVISOR_PURE_EPOCH_V1"
+                and all(type(grant.get(key)) is str and HEX.fullmatch(grant[key])
+                        for key in ("install_sha","epoch"))
+                and canonical(grant)==raw_grant and canonical(marker)==raw_marker
+                and marker==dict(schema="C11_SUPERVISOR_FRESH_CONSUMED_V1",
+                                 install=grant["install_sha"],permit=sha256(raw_grant).hexdigest(),
+                                 epoch=grant["epoch"],at_ms=at,process_start_ticks=ticks)):
+            raise ValueError(DENIED)
+        return grant,marker
+
+    if not all(type(v) is int and v>0 for v in (status_wall_ms,now_ms)):
+        raise ValueError(DENIED)
+    first,old=record(original_grant,original_marker)
+    second,new=record(exited_grant,exited_marker)
+    lineage=second.get("successor")
+    if not ("successor" not in first and type(lineage) is dict
+            and set(lineage)=={"grant","marker","container","status"}
+            and all(type(value) is str and HEX.fullmatch(value) for value in lineage.values())
+            and len(set(lineage.values()))==4
+            and lineage["grant"]==old["permit"]
+            and lineage["marker"]==sha256(original_marker).hexdigest()
+            and first["epoch"]!=second["epoch"] and first["expires_ms"]<=second["issued_ms"]
+            and old["process_start_ticks"]!=new["process_start_ticks"]
+            and new["at_ms"]<=status_wall_ms<=now_ms):
+        raise ValueError(DENIED)
+
+
+def validate_source_receipt(prior, candidate, logs, *, constructor=False):
     """Exact old production path exited at authentic source before native actions."""
     state=prior.get("State",{})
     target=candidate.get("State",{})
@@ -108,14 +171,10 @@ def validate_source_receipt(prior, candidate, logs):
             or _host_settings(prior)!=_host_settings(candidate)):
         raise ValueError(DENIED)
     scope_mounts(prior,candidate)
-    statuses=[]
-    for line in logs.splitlines():
-        if not line.startswith(b'{"schema":"c11-reviewed-startup-info-v1","state":'):
-            continue
-        doc=json.loads(line)
-        if set(doc)!={"schema","state"} or type(doc["state"]) is not str:
-            raise ValueError(DENIED)
-        statuses.append(doc["state"])
+    if constructor:
+        verify_constructor_refusal_receipt(logs)
+        return prior["Id"]
+    statuses=_reviewed_startup_states(logs)
     if (statuses[:1]!=["VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE"]
             or statuses[-2:]!=[FAILURE,"PAPER_STARTUP_REFUSED_OR_STOPPED"]
             or not set(statuses)<={"VERIFIED_FRESH_REVIEW_ENTERING_EXCLUSIVE_STATE",FAILURE,
@@ -124,7 +183,7 @@ def validate_source_receipt(prior, candidate, logs):
     return prior["Id"]
 
 
-def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, writer_fd, profile, previous, candidate, logs, archived=True):
+def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, writer_fd, profile, previous, candidate, logs, archived=True, constructor=False):
     """Verify immutable root snapshots and the existing locked empty ledger; no writes."""
     if os.geteuid()!=0:
         raise PermissionError(DENIED)
@@ -147,9 +206,15 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
             or os.path.samestat(old_dir,new_dir)):
         raise ValueError(DENIED)
     persisted={"prior-consumed-grant.json","prior-startup-status.json"} if archived else set()
+    original_names={"original-installed-profile.json":"prior-installed-profile.json",
+                    "original-consumed-grant.json":"prior-consumed-grant.json",
+                    "original-startup-status.json":"prior-startup-status.json"} if constructor else {}
+    if archived:
+        persisted.update(original_names)
     if set(os.listdir(authority_fd))!={"prior-installed-profile.json","public-market.sock"}|persisted:
         raise ValueError(DENIED)
-    marker, marker_raw=_read(state_fd,MARKER,(1000,2000,0o600),2048)
+    marker_name=MARKER+"-"+sha256(grant_raw).hexdigest() if constructor else MARKER
+    marker, marker_raw=_read(state_fd,marker_name,(1000,2000,0o600),2048)
     live_status,_=_read(state_fd,"c11-native-owned-startup-status.json",(1000,2000,0o600),2048)
     if archived:
         status,status_raw=_read(authority_fd,"prior-startup-status.json",(0,2000,0o440),2048)
@@ -157,7 +222,29 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
         status,status_raw=live_status,canonical(live_status)
     if any(r!=canonical(o) for o,r in ((grant,grant_raw),(status,status_raw),(marker,marker_raw))):
         raise ValueError(DENIED)
-    container=validate_source_receipt(previous,candidate,logs)
+    now=time.time_ns()//1_000_000
+    originals={}
+    if constructor:
+        originals={dst:_read(predecessor_authority_fd,src,(0,2000,0o440),4096)
+                   for dst,src in original_names.items()}
+        if archived and any(_read(authority_fd,dst,(0,2000,0o440),4096)[1]!=raw
+                            for dst,(_,raw) in originals.items()):
+            raise ValueError(DENIED)
+        first,first_raw=originals["original-consumed-grant.json"]
+        old_profile,old_raw=originals["original-installed-profile.json"]
+        old_status,old_status_raw=originals["original-startup-status.json"]
+        _,original_marker=_read(state_fd,MARKER,(1000,2000,0o600),2048)
+        verify_constructor_marker_chain(first_raw,original_marker,grant_raw,marker_raw,
+                                        status_wall_ms=status["wall_ms"],now_ms=now)
+        if not (canonical(old_profile)==old_raw and canonical(old_status)==old_status_raw
+                and first["install_sha"]==sha256(old_raw).hexdigest()
+                and all(old_profile[k]==profile[k] for k in ("installation_id","catalog","public_mount","paper_only"))
+                and all(first[k]==grant[k] for k in
+                        ("state_volume","ledger","archive","writer","wallet_usdt","dry_run","mode"))
+                and sha256(old_status_raw).hexdigest()==grant["successor"]["status"]
+                and old_status["phase"]=="REFUSED" and old_status["code"]=="OTHER_STARTUP_ERROR"):
+            raise ValueError(DENIED)
+    container=validate_source_receipt(previous,candidate,logs,constructor=constructor)
     label="com.c11.paper-supervisor.install-sha256"
     if (previous["Config"].get("Labels",{}).get(label)!=grant.get("install_sha")
             or candidate["Config"].get("Labels",{}).get(label)!=sha256(canonical(profile)).hexdigest()):
@@ -170,11 +257,11 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
             or (st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode))!=(1000,2000,0o700)
             or (auth.st_uid,auth.st_gid,stat.S_IMODE(auth.st_mode))!=(0,2000,0o750)
             or (state,*files)!=tuple(tuple(grant[k]) for k in ("state_volume","ledger","archive","writer"))
-            or grant.get("schema")!="C11_SUPERVISOR_PURE_EPOCH_V1" or "successor" in grant
+            or grant.get("schema")!="C11_SUPERVISOR_PURE_EPOCH_V1" or ("successor" in grant)!=constructor
             or grant.get("mode")!="FRESH_PAPER_EPOCH_V1" or grant.get("dry_run") is not True
             or type(grant.get("wallet_usdt")) is not int or grant["wallet_usdt"]!=1000
             or grant.get("install_sha")!=sha256(actor[1]).hexdigest()
-            or grant["expires_ms"]>time.time_ns()//1_000_000
+            or grant["expires_ms"]>now
             or status!=live_status or status.get("phase")!="REFUSED"
             or status.get("code")!="OTHER_STARTUP_ERROR"
             or not grant["issued_ms"]<=marker["at_ms"]<grant["expires_ms"]
@@ -186,9 +273,13 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
         raise ValueError(DENIED)
     expected = {MARKER,"c11-native-owned-startup-status.json","causal-candles.sqlite",
                 "docker-observer.sqlite",*KINDS}
+    databases=(KINDS[0],KINDS[1],"causal-candles.sqlite","docker-observer.sqlite")
+    if constructor:
+        expected.update((marker_name,"intents.sqlite","hard-stop.sqlite"))
+        databases+=("intents.sqlite","hard-stop.sqlite")
     if set(os.listdir(state_fd))!=expected:
         raise ValueError(DENIED)
-    for name in (KINDS[0],KINDS[1],"causal-candles.sqlite","docker-observer.sqlite"):
+    for name in databases:
         statement=_stat(state_fd,name,1000,2000,0o600)
         anchor=Path(os.readlink(f"/proc/self/fd/{state_fd}"))/name
         fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=state_fd)
@@ -203,7 +294,9 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
             names=[r[0] for r in connection.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND substr(name,1,7)!='sqlite_'")]
             allow={"source_bucket":1} if name in (KINDS[1],"docker-observer.sqlite") else {}
-            if not names or any(not re.fullmatch("[a-z_]+",t) and t!="KeyValueStore" and t!="rpd_closed_sample_v2" for t in names):
+            if constructor and name=="docker-observer.sqlite":
+                allow.update(openmarket=1,openmarket_row=60)
+            if not names or not set(allow)<=set(names) or any(not re.fullmatch("[a-z_]+",t) and t!="KeyValueStore" and t!="rpd_closed_sample_v2" for t in names):
                 raise ValueError(DENIED)
             for table in names:
                 if connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()!=(allow.get(table,0),):
@@ -214,7 +307,8 @@ def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, w
             raise ValueError(DENIED)
     return CheckedSuccessor((auth.st_dev,auth.st_ino),state,files,
                             sha256(grant_raw).hexdigest(),sha256(marker_raw).hexdigest(),container,
-                            sha256(status_raw).hexdigest())
+                            sha256(status_raw).hexdigest(),constructor,
+                            tuple((dst,raw) for dst,(_,raw) in sorted(originals.items())))
 
 
 def preserve_predecessor(*, authority_fd, predecessor_authority_fd, state_fd, checked):
@@ -226,7 +320,7 @@ def preserve_predecessor(*, authority_fd, predecessor_authority_fd, state_fd, ch
             or sha256(canonical_status).hexdigest()!=checked.prior_status
             or sha256(grant).hexdigest()!=checked.prior_grant):
         raise ValueError(DENIED)
-    for fixed,raw in (("prior-startup-status.json",canonical_status),("prior-consumed-grant.json",grant)):
+    for fixed,raw in (("prior-startup-status.json",canonical_status),("prior-consumed-grant.json",grant))+checked.original_receipts:
         fd=os.open(fixed,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
                    0o440,dir_fd=authority_fd)
         with os.fdopen(fd,"wb") as f:
