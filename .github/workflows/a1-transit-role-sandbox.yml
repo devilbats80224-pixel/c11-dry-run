@@ -26,12 +26,16 @@ jobs:
           set -euo pipefail
           image=hashicorp/vault@sha256:268bb80aa9c6d13d65fcfa05c0c268caca068952240a8087291a6ce0b66e3a10
           docker pull "$image"
-          docker network create --internal c11-transit-fixture
-          trap 'docker rm -f c11-transit-fixture >/dev/null 2>&1 || true; docker network rm c11-transit-fixture >/dev/null 2>&1 || true' EXIT
-          docker run -d --name c11-transit-fixture --network c11-transit-fixture -p 127.0.0.1:18272:8200 \
-            --cap-drop ALL --security-opt no-new-privileges \
-            -e VAULT_DEV_ROOT_TOKEN_ID=c11-fixture-only -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 "$image" >/dev/null
-          C11_TRANSIT_DEV_LOOPBACK=1 PYTHONPATH=release_regressions python -m unittest -v release_regressions.test_a1_transit_vendor_loopback 2>&1 | tee "$RUNNER_TEMP/a1-vault.log"
+          trap 'docker rm -f c11-transit-fixture >/dev/null 2>&1 || true' EXIT
+          docker run -d --name c11-transit-fixture --network none --user 100:1000 \
+            --cap-drop ALL --security-opt no-new-privileges --entrypoint vault "$image" \
+            server -dev -dev-root-token-id=c11-fixture-only -dev-listen-address=127.0.0.1:18272 >/dev/null
+          target="$(docker inspect --format '{{.State.Pid}}' c11-transit-fixture)"
+          test "$target" -gt 0 || { echo "::error::Fixture Vault process did not start"; exit 1; }
+          # Runner joins only this disposable network namespace, then drops back to its own UID/GID.
+          sudo nsenter -t "$target" -n -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+            env C11_TRANSIT_DEV_LOOPBACK=1 PYTHONPATH=release_regressions "$(command -v python)" \
+            -m unittest -v release_regressions.test_a1_transit_vendor_loopback 2>&1 | tee "$RUNNER_TEMP/a1-vault.log"
       - name: Report first confirmed boundary without secrets
         if: failure()
         run: |
