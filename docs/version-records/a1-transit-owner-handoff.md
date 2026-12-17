@@ -4,7 +4,7 @@
 9765929a08e370f33d6b7731726b17bf5ffad748
 
 ## 改了什麼
-增加唯讀檢查：強制 loopback、核對唯一 TLS 主機、管理者核准的 CA 與獨立 leaf pin，只查 Vault 未開啟狀態。
+增加唯讀檢查：強制 loopback、核對唯一 TLS 主機、管理者核准的 CA 與獨立 leaf pin，只查 Vault 未開啟狀態。另提供確切 ARM64 digest 的非執行安裝計畫：建立停止容器、獨立 TLS/Raft 狀態、只停本候選的回退。
 
 ## 解決了什麼
 讓保管人能在未初始化之前驗證連到正確專用服務。查詢不帶 token、不回傳 cluster 或其他內容。
