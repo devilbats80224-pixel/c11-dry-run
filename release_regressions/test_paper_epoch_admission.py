@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 from unittest import TestCase
 
-from paper_epoch_admission import Binding, allocate_new
+from runtime_support.paper.paper_epoch_admission import Binding, allocate_new
 
 
 class PaperEpochAdmission(TestCase):
