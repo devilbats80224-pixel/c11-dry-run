@@ -37,7 +37,8 @@ def decode_page(p):
 
 async def serve(sock,abi,session,*,transport=None):
     loop=asyncio.get_running_loop()
-    e=SharedNativeAsync(session,transport=transport)
+    # Legacy callers and reviewed fixtures keep their original constructor ABI.
+    e=SharedNativeAsync(session) if transport is None else SharedNativeAsync(session,transport=transport)
     buf=b''; parked={}; running={}; revoked=set(); write=asyncio.Lock()
     async def send(value,cap=None):
         data=frame(value) if cap is None else frame(value,cap)

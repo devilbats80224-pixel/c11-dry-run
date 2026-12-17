@@ -422,7 +422,7 @@ PAPER_PUBLIC_RELAY_ONLY = {
         'b990667e1df213fb0a034c83a1cb7734561eb906569667ab9208b31c4fdb1508'),
     'hosted_worker/source/c11_owned_modules/shared_history_child.py': (
         frozenset(('205dcc25747405de5e2eabe699514eca0837af1133603e6872feaa3e07b1df1a', 'b6452cc400187e5117b4e7bdd94f86c13583b0621616bd4cfaa2119c7fc0694e')),
-        '736f27b4bca10f9c3af31161e65c1964e507f0a0552e408a1723eea9721a3dec'),
+        '2f0b21b28427a020405abb4b25749126838291eee3181205052a3c5700371bfb'),
     'hosted_worker/source/c11_worker/binance_quantity.py': (
         frozenset(('19a3210b16597382c7c97fe79d12d7465335d2bbeec8521360c12848614e26eb',)),
         '4018fbf385db09abc7bba7f37c66ef05149365469f177eb4c3db6925232d03cc'),
