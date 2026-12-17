@@ -1,0 +1,137 @@
+name: Isolated ARM64 persistent native mount proof
+on:
+  push:
+    branches: [test/a1-persistent-native-mount-proof]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  synthetic-host-and-docker:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - name: Check attested disabled image in isolated persistent scratch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = aarch64
+          test "$GITHUB_REF" = refs/heads/test/a1-persistent-native-mount-proof
+          dir=$(mktemp -d "${RUNNER_TEMP:?}/c11-persistent.XXXXXXXX")
+          suffix=${dir##*.}
+          repo=devilbats80224-pixel/c11-dry-run
+          st="c11-proof-state-$suffix"
+          ct="c11-proof-control-$suffix"
+          pub="c11-proof-public-$suffix"
+          cleanup() {
+            result=$?
+            trap - EXIT
+            for v in "$st" "$ct" "$pub"; do
+              if docker volume inspect "$v" >/dev/null 2>&1; then
+                docker volume rm "$v" >/dev/null || result=2
+              fi
+            done
+            for point in "$dir/public" "$dir/control" "$dir/state"; do
+              if mountpoint -q "$point"; then sudo -n umount "$point" || result=2; fi
+            done
+            if [ "$result" = 0 ]; then echo C11_SYNTHETIC_ROLLBACK_MOUNTS_AND_VOLUMES_CLEAR; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          echo STAGE_1_EXACT_OFFICIAL_ARTIFACT
+          gh api "repos/$repo/actions/artifacts/17106187561/zip" > "$dir/package.zip"
+          test "$(wc -c < "$dir/package.zip" | tr -d ' ')" = 400276909
+          test "$(sha256sum "$dir/package.zip" | cut -d' ' -f1)" = 19a7e04e07bcf801445ea0a3162bf90f16db624cd1b3e31b85ec991a2dfe9583
+          gh attestation verify "$dir/package.zip" -R "$repo" --signer-workflow "$repo/.github/workflows/c11-release-provenance.yml"
+          unzip -p "$dir/package.zip" image.tar.gz > "$dir/image.tar.gz"
+          image_archive=$(unzip -p "$dir/package.zip" SHA256SUMS | awk '$2=="image.tar.gz"{print $1}')
+          test "$(sha256sum "$dir/image.tar.gz" | cut -d' ' -f1)" = "$image_archive"
+          test "$(tar -xzOf "$dir/image.tar.gz" manifest.json | jq -r '.[0].RepoTags')" = null
+          iid=$(unzip -p "$dir/package.zip" image.iid)
+          manifest=$(tar -xzOf "$dir/image.tar.gz" index.json | jq -er '.manifests|if length==1 then .[0].digest else error("multiple OCI manifests") end')
+          docker load < "$dir/image.tar.gz"
+          if ! docker image inspect "$iid" >/dev/null 2>&1; then iid=$manifest; fi
+          test "$(docker image inspect --format '{{.Architecture}}' "$iid")" = arm64
+          echo STAGE_2_FRESH_PERSISTENT_HOST_MOUNT_FLAGS
+          test "$(findmnt -n -T "$dir" -o FSTYPE)" = ext4
+          sudo -n install -d -m 0700 -o 1000 -g 2000 "$dir/state"
+          sudo -n install -d -m 0750 -o root -g 2000 "$dir/control" "$dir/public"
+          sudo -n chmod 0755 "$dir"
+          for point in "$dir/state" "$dir/control" "$dir/public"; do
+            sudo -n mount --bind "$point" "$point"
+            sudo -n mount -o remount,bind,rw,nosuid,nodev,noexec "$point"
+            test "$(findmnt -n -M "$point" -o FSTYPE)" = ext4
+            flags=",$(findmnt -n -M "$point" -o OPTIONS),"
+            for f in rw nosuid nodev noexec; do
+              case "$flags" in *,"$f",*) ;; *) echo "HOST_MISSING_REQUIRED_FLAG=$f"; exit 2;; esac
+            done
+          done
+          sudo -n install -m 0440 -o root -g 2000 /dev/null "$dir/control/synthetic-only"
+          sudo -n install -m 0440 -o root -g 2000 /dev/null "$dir/public/synthetic-only"
+          docker volume create --driver local --opt type=none --opt o=bind --opt device="$dir/state" "$st" >/dev/null
+          docker volume create --driver local --opt type=none --opt o=bind --opt device="$dir/control" "$ct" >/dev/null
+          docker volume create --driver local --opt type=none --opt o=bind --opt device="$dir/public" "$pub" >/dev/null
+          echo STAGE_3_ACTUAL_DOCKER_FLAGS_INODES_AND_NATIVE_LOCK
+          stid=$(sudo -n stat -c '%d:%i' "$dir/state")
+          ctid=$(sudo -n stat -c '%d:%i' "$dir/control")
+          pubid=$(sudo -n stat -c '%d:%i' "$dir/public")
+          for phase in initial reopen; do
+            docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt=no-new-privileges --user 1000:2000               --mount "type=volume,src=$st,dst=/c11-paper,volume-nocopy"               --mount "type=volume,src=$ct,dst=/run/c11-paper-supervisor,readonly,volume-nocopy"               --mount "type=volume,src=$pub,dst=/oi20-docker-publication,readonly,volume-nocopy"               --entrypoint python "$iid" -B -c '
+          import errno,fcntl,socket,struct,sys
+          from pathlib import Path
+          sys.path.insert(0,"/opt/c11_owned_modules")
+          from paper_runtime import PaperState
+          from outer_seed_lock import mode
+          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+              active={n for _,n in socket.if_nameindex() if struct.unpack_from("H",fcntl.ioctl(probe,0x8913,struct.pack("16s16x",n.encode())),16)[0]&1}
+          assert active=={"lo"},"C11_PERSISTENT_GUEST_NOT_NETWORK_ISOLATED"
+          a,b,c,phase=sys.argv[1:]
+          rows=[line.split(" - ",1) for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+          for dst,wanted,ident in (("/c11-paper","rw",a),("/run/c11-paper-supervisor","ro",b),("/oi20-docker-publication","ro",c)):
+              choices=[(pre.split(),post.split()) for pre,post in rows if pre.split()[4]==dst]
+              assert len(choices)==1,("C11_MOUNT_NOT_EXACT",dst)
+              pre,post=choices[0]
+              missing={wanted,"nodev","nosuid","noexec"}-set(pre[5].split(","))
+              assert not missing,("C11_GUEST_MOUNT_FLAGS_MISSING",dst,sorted(missing))
+              assert post[0]=="ext4",("C11_GUEST_NOT_PERSISTENT",dst,post[0])
+              info=Path(dst).stat()
+              assert ident==f"{info.st_dev}:{info.st_ino}",("C11_GUEST_MOUNT_IDENTITY",dst)
+              if wanted=="ro":
+                  try:
+                      with (Path(dst)/"must-not-write").open("xb"):
+                          pass
+                  except OSError as error:
+                      assert error.errno==errno.EROFS,(dst,error.errno)
+                  else:
+                      raise AssertionError(("C11_GUEST_WRITABLE_CONTROL",dst))
+          assert mode()=="ext4","C11_NATIVE_STATE_NOT_PERSISTENT"
+          marker=Path("/c11-paper/persistent-proof-only")
+          with PaperState(require_existing=phase=="reopen") as state:
+              state.check_locked()
+              try:
+                  with PaperState():
+                      raise AssertionError("C11_NATIVE_LOCK_NOT_EXCLUSIVE")
+              except BlockingIOError:
+                  pass
+              if phase=="initial":
+                  with marker.open("xb") as output:
+                      output.write(b"synthetic-mount-proof-only")
+              else:
+                  assert marker.read_bytes()==b"synthetic-mount-proof-only"
+          print("C11_PERSISTENT_HOST_DOCKER_MOUNT_CONTRACT_PASS",phase)
+          ' "$stid" "$ctid" "$pubid" "$phase"
+          done
+          sudo -n test ! -e "$dir/control/must-not-write"
+          sudo -n test ! -e "$dir/public/must-not-write"
+          sudo -n test -f "$dir/state/persistent-proof-only"
+      - name: Write bounded failure evidence
+        if: failure()
+        run: |
+          {
+            echo '### Persistent OCI mount preflight'
+            echo '- Expected: exact attested ARM64 image, same ext4 mount identities and restricted flags, persistent proof with exclusive native writer/guest RO source.'
+            echo '- First failing stage and known missing flag are in the previous step. No production machine or credentials were used.'
+          } >> "$GITHUB_STEP_SUMMARY"
