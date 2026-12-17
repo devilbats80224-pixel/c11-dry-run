@@ -35,6 +35,8 @@ class Epoch:
     ledger: Path
     wallet_usdt: int
     binding: Binding
+    directory_fd: int
+    writer_fd: int
 
 
 def _private_directory(fd):
@@ -77,7 +79,7 @@ def allocate_new(root, identifier, *, installed, observed):
                 os.fsync(root_fd)
                 directory = root / identifier
                 yield Epoch(identifier, directory, directory / "trades.paper.sqlite",
-                            WALLET_USDT, installed)
+                            WALLET_USDT, installed, epoch_fd, lock)
             finally:
                 os.close(lock)
         finally:
