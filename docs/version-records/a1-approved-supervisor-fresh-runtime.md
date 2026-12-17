@@ -14,3 +14,9 @@ A1 正式獨立 supervised runtime 安裝未執行。CI 會跑兩個隔離 nativ
 
 ## 保留項目與驗證
 不下單、不讀寫實盤帳、不建立真實金鑰。候選固定映像、交易關閉、單一 writer、空帳 lineage 與 root-owned RO 允許名單保留，沒有改歷史策略。
+
+## 封裝與回歸細目
+- 合併先前候選的同安裝重複空帳配置、原生交易所 transport 公開 GET 拒絕私帳／送單、原生 OI20 首框綁定及後續 rolling。
+- pyz 綁定已核准安裝 profile 後，從唯一符合該 profile 的停妥 OCI 工作選出 exact CID，驗證映像、原生入口、兩個專用 volume 與既有唯讀 OI20，才寫入一次性許可並啟動。未安裝仍拒絕。
+- ARM64 候選要驗兩個全新實際 root-owned 隔離掛載、真實 native admission、原生策略回呼與清空帳本；行情資料為合成測試，正式 A1 不算完成。
+- 發行只新增這一份版本紀錄。歷史證據重綁涵蓋歷史 anchor 與現行 protected main 已有唯讀驗證模組的精確轉換，不重用修改歷史交易（或可達 graph）的證據。

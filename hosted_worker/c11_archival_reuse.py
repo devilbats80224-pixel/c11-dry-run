@@ -433,6 +433,14 @@ def verify_scope(base,exact):
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
     for path in set(changed)-ALLOWED:
+        if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
+            # Current protected main already contains the signed fresh
+            # reader. Only this exact extraction of common read-only
+            # checks is compatible; the archival closure check still runs.
+            need((sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())
+                 == ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+                     '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9'), 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)
                  and (sha256(show(exact,path)).hexdigest() in PAPER_FRESH_EPOCH_NEW[path]
