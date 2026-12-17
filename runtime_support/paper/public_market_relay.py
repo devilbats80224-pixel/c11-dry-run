@@ -17,6 +17,10 @@ from weight_catalog import UNKNOWN, classify_official
 _ORIGINS = {"futures": "fapi.binance.com", "archive": "data.binance.vision"}
 _LIMITS = {"futures": 4 << 20, "archive": 2 << 20}
 _MAX_FRAME = 4096
+
+
+def _body_limit(origin, target):
+    return 8 << 20 if (origin, target) == ("futures", "/fapi/v1/exchangeInfo") else _LIMITS[origin]
 _HEADERS = frozenset(("content-type", "date", "retry-after",
                      "x-mbx-used-weight", "x-mbx-used-weight-1m"))
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -111,7 +115,7 @@ def https_pull(request):
         response_headers = tuple(response.getheaders())
         if response.getheader("Content-Encoding", "identity").lower() != "identity":
             raise Refused("encoded body refused")
-        return Reply(response.status, response_headers, response.read(_LIMITS[request.origin] + 1))
+        return Reply(response.status, response_headers, response.read(_body_limit(request.origin, request.target) + 1))
     finally:
         with_connection.close()
 
@@ -120,7 +124,7 @@ def transfer(request, upstream=https_pull):
     request = decode_request(encode_request(request.origin, request.target, request.nonce))
     wire = upstream(request)
     if (type(wire.status) is not int or not 200 <= wire.status <= 599 or 300 <= wire.status < 400
-            or type(wire.body) is not bytes or len(wire.body) > _LIMITS[request.origin]):
+            or type(wire.body) is not bytes or len(wire.body) > _body_limit(request.origin, request.target)):
         raise Refused("upstream envelope")
     output = {}
     for name, value in wire.headers:
@@ -188,9 +192,22 @@ def receive_reply(sock, request):
             or type(receipt["headers"]) is not dict or not receipt["headers"].keys() <= _HEADERS
             or type(receipt["received_ms"]) is not int or receipt["received_ms"] <= 0
             or type(status) is not int or not 200 <= status <= 599 or 300 <= status < 400
-            or type(size) is not int or not 0 <= size <= _LIMITS[origin]):
+            or type(size) is not int or not 0 <= size <= _body_limit(origin, request.target)):
         raise Refused("response boundary")
     body = _read(sock, size)
     if hashlib.sha256(body).hexdigest() != receipt.get("body_sha256"):
         raise Refused("response digest")
     return receipt, body
+
+
+def exchange(sock, origin, target):
+    """Use an already connected local stream supplied by the trusted caller."""
+    from secrets import token_hex
+
+    if sock.family != socket.AF_UNIX or sock.type != socket.SOCK_STREAM:
+        raise Refused("local stream required")
+    raw = encode_request(origin, target, token_hex(16))
+    request = decode_request(raw)
+    sock.settimeout(10)
+    sock.sendall(len(raw).to_bytes(4, "big") + raw)
+    return receive_reply(sock, request)
