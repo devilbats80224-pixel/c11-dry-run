@@ -18,6 +18,13 @@ IMAGE=re.compile(r"sha256:[0-9a-f]{64}",re.ASCII)
 ENTRY=["python","-B","/opt/c11_owned_modules/release_stage.py"]
 
 
+def _state_owners_match(held, lock, native_supervisor):
+    # The launcher runs as root; its precisely scoped paper worker owns state.
+    owner=(1000,2000) if native_supervisor else (os.geteuid(),os.getegid())
+    return (held.st_uid,held.st_gid)==owner and (
+        not native_supervisor or (lock.st_uid,lock.st_gid)==owner)
+
+
 def verify_created_scope(inspect, *, installed_image, fresh_volume, public_network,
                          installed_environment_sha256, directory_fd, writer_fd,
                          authority_fd=None,authority_volume=None):
@@ -84,7 +91,7 @@ def verify_created_scope(inspect, *, installed_image, fresh_volume, public_netwo
         lock_path=os.stat("c11-paper.writer.lock" if authority_fd is not None else "writer.lock",
                           dir_fd=directory_fd,follow_symlinks=False)
         if (not stat.S_ISDIR(held.st_mode) or stat.S_IMODE(held.st_mode)!=0o700
-                or (held.st_uid,held.st_gid)!=(os.geteuid(),os.getegid())
+                or not _state_owners_match(held,lock,authority_fd is not None)
                 or not os.path.samestat(held,source.lstat())
                 or not stat.S_ISREG(lock.st_mode) or stat.S_IMODE(lock.st_mode)!=0o600
                 or lock.st_nlink!=1 or not os.path.samestat(lock,lock_path)):

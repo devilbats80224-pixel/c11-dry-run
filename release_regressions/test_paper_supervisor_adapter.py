@@ -154,3 +154,17 @@ class A1PublicObservation(TestCase):
                         candidate[area][key]=foreign
                     with self.assertRaisesRegex(ValueError,"OCI_PROFILE_REFUSED"):
                         verify(candidate)
+
+    def test_root_supervisor_accepts_only_worker_owned_native_state_and_lock(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from runtime_support.paper.a1_oci_scope import _state_owners_match
+        worker=SimpleNamespace(st_uid=1000,st_gid=2000)
+        root=SimpleNamespace(st_uid=0,st_gid=0)
+        with patch("runtime_support.paper.a1_oci_scope.os.geteuid",return_value=0), patch(
+                "runtime_support.paper.a1_oci_scope.os.getegid",return_value=0):
+            self.assertTrue(_state_owners_match(worker,worker,True))
+            self.assertFalse(_state_owners_match(root,worker,True))
+            self.assertFalse(_state_owners_match(worker,root,True))
+            self.assertTrue(_state_owners_match(root,root,False))
+            self.assertFalse(_state_owners_match(worker,worker,False))
