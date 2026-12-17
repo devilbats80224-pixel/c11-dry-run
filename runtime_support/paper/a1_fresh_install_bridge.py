@@ -26,7 +26,7 @@ NONE=("--network","none","--read-only","--cap-drop","ALL","--security-opt","no-n
       "--user","1000:2000","--ipc","private")
 
 
-def validate_engine(engine, network, profile, mount_rows, *, root=ROOT):
+def validate_engine(engine, network, profile, mount_rows, *, effective_run_id, root=ROOT):
     if (engine.get("DockerRootDir")!=str(root/"engine-data") or engine.get("Architecture") not in ("aarch64","arm64")
             or engine.get("OSType")!="linux" or profile.public_network!=NETWORK
             or network.get("Name")!=NETWORK or network.get("Internal") is not True
@@ -35,13 +35,30 @@ def validate_engine(engine, network, profile, mount_rows, *, root=ROOT):
         raise ValueError(DENIED)
     # Unix path matches the launcher but must resolve to a private tmpfs
     # instance created inside the dedicated daemon mount namespace.
-    selected=[(header.split(),rest.split()) for header,rest in mount_rows if header.split()[4]=="/run"]
+    candidates=[(header.split(),rest.split()) for header,rest in mount_rows if header.split()[4]=="/run"]
+    selected=[(a,b) for a,b in candidates if type(effective_run_id) is int and a[0]==str(effective_run_id)]
     target=[(header.split(),rest.split()) for header,rest in mount_rows if header.split()[4]==str(root)]
-    if (len(selected)!=1 or selected[0][1][0]!="tmpfs" or len(target)!=1
-            or target[0][1][0]!="ext4" or any(s.startswith(("shared:","master:")) for s in
+    if (len(selected)!=1 or len({a[0] for a,_ in candidates})!=len(candidates)
+            or any(a[1]==str(effective_run_id) for a,_ in candidates)
+            or selected[0][1][0]!="tmpfs" or len(target)!=1
+            or not {"rw","nosuid","nodev","noexec"}<=set(selected[0][0][5].split(","))
+            or target[0][1][0]!="ext4" or any(s.startswith(("shared:","master:","propagate_from:")) for s in
                                              selected[0][0][6:]+target[0][0][6:])):
         raise ValueError(DENIED)
     return True
+
+
+
+def effective_run_mount_id():
+    """Read the visible kernel mount ID, not the first covered path row."""
+    fd=os.open("/run",os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        lines=Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+        ids=[line.split(":",1)[1].strip() for line in lines if line.startswith("mnt_id:")]
+        if len(ids)!=1 or re.fullmatch("[1-9][0-9]*",ids[0]) is None:
+            raise ValueError(DENIED)
+        return int(ids[0])
+    finally:os.close(fd)
 
 
 def require_transaction_paths(root, epochs, state, control):
@@ -135,7 +152,7 @@ def main(argv):
         engine=reply(("info","--format","{{json .}}"))
         net=_listing(_call(("network","inspect",NETWORK)),DENIED)
         rows=[row.split(" - ",1) for row in Path("/proc/self/mountinfo").read_text().splitlines()]
-        validate_engine(engine,net,profile,rows)
+        validate_engine(engine,net,profile,rows,effective_run_id=effective_run_mount_id())
         outbound_disabled_network()
         root=EPOCHS/epoch
         state,control=root/"state",root/"control"
