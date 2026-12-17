@@ -497,6 +497,8 @@ def verify_scope(base,exact):
                       '7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9'),
                      ('7b33fa87d2956c550da66f342638611855326502b5879ee0bb7cd661b2b291c9',
                       'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea'),
+                     ('c5e55aac5cc119d296408e9c5135a658cc755415ea56435eb98063aab73fd2f8',
+                      'bcc5a1bf26a5a656003afc618eb737d84f8fc98d9b537e80e6a6ed7626edb7ea'),
                  }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_FRESH_EPOCH_NEW:
