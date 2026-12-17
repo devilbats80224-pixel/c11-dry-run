@@ -439,7 +439,8 @@ PAPER_PUBLIC_RELAY_ONLY = {
 
 PAPER_PUBLIC_RELAY_NEW = {
     'hosted_worker/source/c11_owned_modules/supervisor_relay.py': '8e285a4371a7e935849bfdea05b6b46716adf2fc628924031aac411e4c271317',
-    'hosted_worker/source/c11_owned_modules/paper_public_relay.py': 'b18a91282968d3d8b8dd2987d586c85613da99ead8c940edd7031a708493c574',
+    'hosted_worker/source/c11_owned_modules/paper_public_relay.py': frozenset(('b18a91282968d3d8b8dd2987d586c85613da99ead8c940edd7031a708493c574', 'f71734cae6f737b15cbacc83c93c21b3ae0c71e963aef8ec5bc10ed4b4390c58')),
+    'hosted_worker/source/c11_owned_modules/fresh_supervisor_seed.py': 'c7f7b2f8d01dd3d13d30f707d4c65ee09a8e6714f0361341947c4c64540d8601',
     'hosted_worker/source/c11_owned_modules/paper_relay_archive.py': '5162fddd01871ec57ef98e9310bac31d81b6a7bafd9f9442fb09e89fb7e3f520',
 }
 
@@ -503,9 +504,16 @@ def verify_scope(base,exact):
                  'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_PUBLIC_RELAY_NEW:
-            need(not run('git','ls-tree',base,'--',path)
-                 and sha256(show(exact,path)).hexdigest()==PAPER_PUBLIC_RELAY_NEW[path],
-                 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            allowed=PAPER_PUBLIC_RELAY_NEW[path]
+            result=sha256(show(exact,path)).hexdigest()
+            present=run('git','ls-tree',base,'--',path)
+            if present:
+                need(path=='hosted_worker/source/c11_owned_modules/paper_public_relay.py'
+                     and (sha256(show(base,path)).hexdigest(),result)==('b18a91282968d3d8b8dd2987d586c85613da99ead8c940edd7031a708493c574','f71734cae6f737b15cbacc83c93c21b3ae0c71e963aef8ec5bc10ed4b4390c58'),
+                     'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            else:
+                need(result in allowed if type(allowed) is frozenset else result==allowed,
+                     'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         before,after=show(base,path),show(exact,path)
         scoped=SUPERVISOR_STARTUP_ONLY.get(path)

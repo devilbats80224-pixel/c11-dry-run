@@ -257,8 +257,6 @@ def listener_main():
     """Socket-activated broker: no filesystem setup or inbound IP endpoint."""
     import os
     import stat
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import BoundedSemaphore
 
     if (os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1"
             or os.geteuid() == 0):
@@ -273,23 +271,34 @@ def listener_main():
         if (not stat.S_ISSOCK(node.st_mode) or (node.st_uid, node.st_gid) != (0, 2000)
                 or stat.S_IMODE(node.st_mode) != 0o660):
             raise Refused("unexpected socket permission")
-        slots = BoundedSemaphore(8)
-        def one(connection):
-            try:
-                with connection:
-                    serve_one(connection, 1000, 2000)
-            finally:
-                slots.release()
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            while True:
-                slots.acquire()
-                try:
-                    connection, _ = listener.accept()
-                    pool.submit(one, connection)
-                except BaseException:
-                    slots.release()
-                    raise
+        serve_listener(listener)
 
+
+def serve_listener(listener):
+    """Accept on the checked pre-bound Unix FD after irrevocable privilege drop."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore
+
+    if (os.geteuid()==0 or listener.family!=socket.AF_UNIX or listener.type!=socket.SOCK_STREAM
+            or not listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)):
+        raise Refused("restricted Unix listener required")
+    slots = BoundedSemaphore(8)
+    def one(connection):
+        try:
+            with connection:
+                serve_one(connection, 1000, 2000)
+        finally:
+            slots.release()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        while True:
+            slots.acquire()
+            try:
+                connection, _ = listener.accept()
+                pool.submit(one, connection)
+            except BaseException:
+                slots.release()
+                raise
 
 if __name__ == "__main__":
     listener_main()
