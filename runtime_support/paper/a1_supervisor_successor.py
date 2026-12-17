@@ -80,6 +80,19 @@ def _read(directory, name, owner, limit):
     return doc,raw
 
 
+def _host_settings(scope):
+    """Docker may serialize OOM-kill enabled as unset/null or explicit false."""
+    raw=scope.get("HostConfig")
+    if type(raw) is not dict:
+        raise ValueError(DENIED)
+    settings={k:v for k,v in raw.items() if k!="Mounts"}
+    mode=settings.get("OomKillDisable")
+    if mode is not None and mode is not False:
+        raise ValueError(DENIED)
+    settings["OomKillDisable"]=False
+    return settings
+
+
 def validate_source_receipt(prior, candidate, logs):
     """Exact old production path exited at authentic source before native actions."""
     state=prior.get("State",{})
@@ -92,8 +105,7 @@ def validate_source_receipt(prior, candidate, logs):
             or prior.get("Config",{}).get("Entrypoint")!=ENTRY
             or prior.get("Config",{}).get("User")!="1000:2000"
             or prior.get("Config",{}).get("Env")!=candidate.get("Config",{}).get("Env")
-            or {k:v for k,v in prior.get("HostConfig",{}).items() if k!="Mounts"}!=
-               {k:v for k,v in candidate.get("HostConfig",{}).items() if k!="Mounts"}):
+            or _host_settings(prior)!=_host_settings(candidate)):
         raise ValueError(DENIED)
     scope_mounts(prior,candidate)
     statuses=[]
