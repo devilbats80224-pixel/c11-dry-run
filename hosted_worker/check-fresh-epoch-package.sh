@@ -117,6 +117,7 @@ fi
 # Candidate packaged native clients, using synthetic public bodies on a real Unix socket.
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt=no-new-privileges --user 1000:2000 \
+    -e C11_TEST_PACKAGED_CLASSIFIER_RELAY=1 \
     --mount "type=bind,src=$d/../release_regressions/test_a1_native_classifier_relay.py,dst=/ci/test_a1_native_classifier_relay.py,readonly" \
     --mount "type=bind,src=$d/../release_regressions/test_a1_native_candle_relay.py,dst=/ci/test_a1_native_candle_relay.py,readonly" \
     --mount "type=bind,src=$d/../runtime_support,dst=/ci/runtime_support,readonly" \

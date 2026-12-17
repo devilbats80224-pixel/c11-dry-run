@@ -1,5 +1,5 @@
 """Native classifier parity through an actual credential-checked local stream."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 import os
@@ -65,7 +65,9 @@ class NativeClassifierRelayTests(unittest.TestCase):
         self.assertEqual(seen, [("futures", public_market.PATH)] * 3)
 
     def test_mounted_native_default_classifier_with_strict_host_broker(self):
-        from supervisor_relay import supervisor_scope
+        packaged = os.environ.get("C11_TEST_PACKAGED_CLASSIFIER_RELAY") == "1"
+        if packaged:
+            from supervisor_relay import supervisor_scope
         seen = []
         def strict_host(raw, **opts):
             if raw == "" and opts.get("strict_parsing"):
@@ -85,11 +87,11 @@ class NativeClassifierRelayTests(unittest.TestCase):
                     thread.join(2)
                     self.assertFalse(thread.is_alive())
         with (patch("weight_catalog.parse_qsl", side_effect=strict_host),
-              patch("supervisor_relay.sync", side_effect=transport),
+              patch("supervisor_relay.sync", side_effect=transport) if packaged else nullcontext(),
               patch.object(public_market.http.client, "HTTPSConnection",
                            side_effect=AssertionError("direct HTTPS forbidden")),
-              supervisor_scope(True)):
-            result = EntryFeed(None, 0).refresh_classification()
+              supervisor_scope(True) if packaged else nullcontext()):
+            result = EntryFeed(None, 0, classifier_transport=None if packaged else transport).refresh_classification()
         self.assertEqual(result.verified, {"BTCUSDT": "BTC/USDT:USDT"})
         self.assertEqual(seen, [("futures", public_market.PATH)])
 
