@@ -149,10 +149,13 @@ class SuccessorLinux(unittest.TestCase):
             status_file=state/"c11-native-owned-startup-status.json"
             status_file.write_bytes(canonical(
                 dict(phase="REFUSED",code="OTHER_STARTUP_ERROR",wall_ms=now-60_500)))
-            for name,table in (("intents.sqlite","intents"),("hard-stop.sqlite","hard")):
+            for name,tables in (("intents.sqlite",("intents","c11_paper_buy_receipt","c11_paper_buy_precommit",
+                    "c11_slot_claim","c11_supplement","c11_nw5_proposal","c11_nw5_entry","c11_route_exit")),
+                                ("hard-stop.sqlite",("hard",))):
                 path=state/name
                 with closing(sqlite3.connect(path)) as db,db:
-                    db.execute(f"CREATE TABLE {table} (fixture)")
+                    for table in tables:
+                        db.execute(f"CREATE TABLE {table} (fixture)")
                 os.chown(path,1000,2000);path.chmod(0o600)
             with closing(sqlite3.connect(state/"docker-observer.sqlite")) as db,db:
                 db.execute("INSERT INTO openmarket VALUES (1)")
@@ -174,6 +177,12 @@ class SuccessorLinux(unittest.TestCase):
                 check_retired_sandbox(**step,archived=False)
             with closing(sqlite3.connect(state/"intents.sqlite")) as db,db:
                 db.execute("DELETE FROM intents")
+            with closing(sqlite3.connect(state/"intents.sqlite")) as db,db:
+                db.execute("CREATE TABLE c11_unknown (fixture)")
+            with self.assertRaises(ValueError):
+                check_retired_sandbox(**step,archived=False)
+            with closing(sqlite3.connect(state/"intents.sqlite")) as db,db:
+                db.execute("DROP TABLE c11_unknown")
             continuation=check_retired_sandbox(**step,archived=False)
             preserve_predecessor(authority_fd=laterfd,predecessor_authority_fd=newfd,state_fd=statefd,
                                  checked=continuation)
