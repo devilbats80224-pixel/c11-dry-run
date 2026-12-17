@@ -125,6 +125,45 @@ class Validation(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"C11_FRESH_EPOCH_PRIOR_STATE"):
             verify_fresh_epoch_files(self.root,self.fd,self.scope,refused_public_binding=bound)
 
+    def test_constructor_handoff_accepts_public_only_native_observation_and_zero_runtime_tables(self):
+        from atr_er_checkpoint import AtrErCheckpoint
+        from causal_bars import CausalBars
+        from docker_publication import QUERY_SHA,SOURCE
+        from fresh_epoch_readonly import verify_fresh_epoch_files
+        from observer_store import ObserverStore
+        bound="a"*64
+        store=ObserverStore(self.root/"docker-observer.sqlite")
+        frame=dict(source=SOURCE,query_sha256=QUERY_SHA,status="FRESH",generation=27,offset=0,page_size=60,
+                   received_at="2026-12-17T12:00:00.000Z",lease_until="2026-12-17T12:01:00.000Z",
+                   rows=[dict(symbol=f"TEST{i:02d}USDT",native_oi_change_24h_raw=str(60-i)) for i in range(60)])
+        from observer_store import ms
+        store.openmarket(bound,frame,ms(frame["received_at"])+1000,50000)
+        store.db.close()
+        causal=CausalBars(self.root/"causal-candles.sqlite")
+        AtrErCheckpoint(causal)
+        causal.db.close()
+        intent=("intents","c11_paper_buy_receipt","c11_paper_buy_precommit","c11_slot_claim",
+                "c11_supplement","c11_nw5_proposal","c11_nw5_entry","c11_route_exit")
+        for file,tables in (("hard-stop.sqlite",("hard",)),("intents.sqlite",intent)):
+            with closing(sqlite3.connect(self.root/file)) as db,db:
+                for table in tables: db.execute(f'CREATE TABLE "{table}" (fixture)')
+        for path in self.root.iterdir():path.chmod(0o600)
+        def check(**kw):return verify_fresh_epoch_files(self.root,self.fd,self.scope,
+                       refused_public_binding=bound,**kw)
+        with self.assertRaises(Refused):check()
+        snapshot={p.name:p.read_bytes() for p in self.root.iterdir()}
+        check(constructor_continuation=True)
+        self.assertEqual(snapshot,{p.name:p.read_bytes() for p in self.root.iterdir()})
+        for file,sql in (("intents.sqlite","INSERT INTO c11_paper_buy_receipt VALUES (1)"),
+                         ("hard-stop.sqlite","INSERT INTO hard VALUES (1)"),
+                         ("docker-observer.sqlite","UPDATE openmarket SET digest='fake'"),
+                         ("docker-observer.sqlite","UPDATE openmarket_row SET generation=28 WHERE rank=10"),
+                         ("causal-candles.sqlite","INSERT INTO segment VALUES ('FAKE',1,2)")):
+            path=self.root/file
+            with closing(sqlite3.connect(path)) as db,db:db.execute(sql)
+            with self.assertRaises(Refused):check(constructor_continuation=True)
+            path.write_bytes(snapshot[file])
+
     def test_native_history_identity_requires_empty_store_when_present(self):
         from causal_bars import CausalBars
         path = self.root / 'causal-candles.sqlite'

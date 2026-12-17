@@ -258,7 +258,8 @@ class SupervisorPaperOneShot:
         self._check_current()
         self._check_binding()
         verify_fresh_epoch_files(ROOT,state.fd,self.permit.scope(),
-                                 refused_public_binding=self.permit.publication_binding if self.permit.successor else None)
+                                 refused_public_binding=self.permit.publication_binding if self.permit.successor else None,
+                                 constructor_continuation=self.permit.constructor_continuation)
 
     def consume(self,state):
         from supervisor_epoch import marker_name,marker_record,process_start_ticks,DENIED
