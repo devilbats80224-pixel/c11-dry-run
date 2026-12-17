@@ -1,7 +1,6 @@
 """Non-activating admission for a first refused fresh paper epoch successor."""
 from dataclasses import dataclass
 from hashlib import sha256
-import ctypes
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,26 @@ FAILURE = 'PAPER_STARTUP_REFUSED_OPEN_AUTHENTIC_SOURCE_OTHER_STARTUP_ERROR'
 ENTRY = ["python","-B","/opt/c11_owned_modules/release_stage.py"]
 MARKER = "c11-supervisor-fresh.consumed"
 KINDS = ("trades.c11.paper.sqlite","observer-native-owned-v1.sqlite","c11-paper.writer.lock")
+CONTROL = "/run/c11-paper-supervisor"
+
+
+def scope_mounts(prior, candidate):
+    """Only the dedicated root-owned, read-only broker/control volume can differ."""
+    one={m["Destination"]:m for m in prior["Mounts"]}
+    two={m["Destination"]:m for m in candidate["Mounts"]}
+    expected={"/c11-paper","/oi20-docker-publication",CONTROL}
+    if len(prior["Mounts"])!=3 or len(candidate["Mounts"])!=3 or set(one)!=expected or set(two)!=expected:
+        raise ValueError(DENIED)
+    old,new=(records.pop(CONTROL) for records in (one,two))
+    if (one!=two or old["Name"]==new["Name"] or old["Source"]==new["Source"]
+            or any(m["RW"] is not False or m["Type"]!="volume"
+                   or not Path(m["Source"]).is_absolute() or not HEX_NAME.fullmatch(m["Name"])
+                   for m in (old,new))):
+        raise ValueError(DENIED)
+    return old,new
+
+
+HEX_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}",re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -73,9 +92,10 @@ def validate_source_receipt(prior, candidate, logs):
             or prior.get("Config",{}).get("Entrypoint")!=ENTRY
             or prior.get("Config",{}).get("User")!="1000:2000"
             or prior.get("Config",{}).get("Env")!=candidate.get("Config",{}).get("Env")
-            or prior.get("HostConfig")!=candidate.get("HostConfig")
-            or prior.get("Mounts")!=candidate.get("Mounts")):
+            or {k:v for k,v in prior.get("HostConfig",{}).items() if k!="Mounts"}!=
+               {k:v for k,v in candidate.get("HostConfig",{}).items() if k!="Mounts"}):
         raise ValueError(DENIED)
+    scope_mounts(prior,candidate)
     statuses=[]
     for line in logs.splitlines():
         if not line.startswith(b'{"schema":"c11-reviewed-startup-info-v1","state":'):
@@ -92,7 +112,7 @@ def validate_source_receipt(prior, candidate, logs):
     return prior["Id"]
 
 
-def check_retired_sandbox(*, authority_fd, state_fd, writer_fd, profile, previous, candidate, logs, archived=True):
+def check_retired_sandbox(*, authority_fd, predecessor_authority_fd, state_fd, writer_fd, profile, previous, candidate, logs, archived=True):
     """Verify immutable root snapshots and the existing locked empty ledger; no writes."""
     if os.geteuid()!=0:
         raise PermissionError(DENIED)
@@ -100,8 +120,23 @@ def check_retired_sandbox(*, authority_fd, state_fd, writer_fd, profile, previou
     if actor[1]!=canonical(actor[0]) or not all(actor[0][key]==profile[key] for key in
             ("installation_id","catalog","public_mount","paper_only")) or profile["paper_only"] is not True:
         raise ValueError(DENIED)
-    grant, grant_raw=_read(authority_fd,"prior-consumed-grant.json" if archived else "epoch.json",
-                           (0,2000,0o440),4096)
+    grant, grant_raw=_read(predecessor_authority_fd,"epoch.json",(0,2000,0o440),4096)
+    if archived:
+        _,archived_grant=_read(authority_fd,"prior-consumed-grant.json",(0,2000,0o440),4096)
+        if archived_grant!=grant_raw:
+            raise ValueError(DENIED)
+    old_control,new_control=scope_mounts(previous,candidate)
+    old_dir=os.fstat(predecessor_authority_fd)
+    new_dir=os.fstat(authority_fd)
+    if (not all(stat.S_ISDIR(o.st_mode) and (o.st_uid,o.st_gid,stat.S_IMODE(o.st_mode))==(0,2000,0o750)
+                for o in (old_dir,new_dir))
+            or not os.path.samestat(old_dir,Path(old_control["Source"]).lstat())
+            or not os.path.samestat(new_dir,Path(new_control["Source"]).lstat())
+            or os.path.samestat(old_dir,new_dir)):
+        raise ValueError(DENIED)
+    persisted={"prior-consumed-grant.json","prior-startup-status.json"} if archived else set()
+    if set(os.listdir(authority_fd))!={"prior-installed-profile.json","public-market.sock"}|persisted:
+        raise ValueError(DENIED)
     marker, marker_raw=_read(state_fd,MARKER,(1000,2000,0o600),2048)
     live_status,_=_read(state_fd,"c11-native-owned-startup-status.json",(1000,2000,0o600),2048)
     if archived:
@@ -170,30 +205,22 @@ def check_retired_sandbox(*, authority_fd, state_fd, writer_fd, profile, previou
                             sha256(status_raw).hexdigest())
 
 
-def preserve_predecessor(*, authority_fd, state_fd, checked):
-    """Retire only the already-consumed grant, keeping its inode and startup proof."""
+def preserve_predecessor(*, authority_fd, predecessor_authority_fd, state_fd, checked):
+    """Copy verified scope evidence into new control; never touch the original."""
     status,_=_read(state_fd,"c11-native-owned-startup-status.json",(1000,2000,0o600),2048)
     canonical_status=canonical(status)
-    _,grant=_read(authority_fd,"epoch.json",(0,2000,0o440),4096)
-    before=_stat(authority_fd,"epoch.json",0,2000,0o440)
+    _,grant=_read(predecessor_authority_fd,"epoch.json",(0,2000,0o440),4096)
     if (os.geteuid()!=0 or type(checked) is not CheckedSuccessor
             or sha256(canonical_status).hexdigest()!=checked.prior_status
             or sha256(grant).hexdigest()!=checked.prior_grant):
         raise ValueError(DENIED)
-    # There is no rename/delete operation on the native marker or any
-    # ledger. The separately owned grant moves without replacing an audit.
-    libc=ctypes.CDLL("libc.so.6",use_errno=True)
-    fd=os.open("prior-startup-status.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|
-               os.O_NOFOLLOW|os.O_CLOEXEC,0o440,dir_fd=authority_fd)
-    with os.fdopen(fd,"wb") as f:
-        os.fchown(f.fileno(),0,2000)
-        os.fchmod(f.fileno(),0o440)
-        f.write(canonical_status)
-        f.flush()
-        os.fsync(f.fileno())
-    if libc.renameat2(authority_fd,b"epoch.json",authority_fd,b"prior-consumed-grant.json",1):
-        raise OSError(ctypes.get_errno(),DENIED)
-    after=_stat(authority_fd,"prior-consumed-grant.json",0,2000,0o440)
-    if not os.path.samestat(before,after):
-        raise ValueError(DENIED)
+    for fixed,raw in (("prior-startup-status.json",canonical_status),("prior-consumed-grant.json",grant)):
+        fd=os.open(fixed,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
+                   0o440,dir_fd=authority_fd)
+        with os.fdopen(fd,"wb") as f:
+            os.fchown(f.fileno(),0,2000)
+            os.fchmod(f.fileno(),0o440)
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
     os.fsync(authority_fd)

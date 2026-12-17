@@ -135,24 +135,31 @@ def start_verified_fresh_container(*, install, container_id, state_volume, autho
         if prior_container_id is not None:
             if not CID.fullmatch(prior_container_id) or prior_container_id==container_id:
                 raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
-            from .a1_supervisor_successor import check_retired_sandbox,preserve_predecessor
+            from .a1_supervisor_successor import check_retired_sandbox,preserve_predecessor,scope_mounts
             prior=_listing(backend(("inspect","--type","container",prior_container_id)),
                            "PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
             if prior.get("Id")!=prior_container_id:
                 raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
-            def confirm(archived):
-                logs=backend(("logs","--tail","40",prior_container_id), merge_stderr=True)
-                return check_retired_sandbox(authority_fd=authority_fd,state_fd=state_dir_fd,
-                        writer_fd=writer_fd,profile=profile,previous=prior,candidate=current,logs=logs,archived=archived)
-            successor=confirm(False)
-            result=backend(classifier_probe_argv(install.worker_image,authority_volume))
-            if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(False)!=successor:
-                raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
+            old_control,_=scope_mounts(prior,current)
+            oldfd=os.open(old_control["Source"],DIR_FLAGS)
+            try:
+                def confirm(archived):
+                    live_previous=_listing(backend(("inspect","--type","container",prior_container_id)),
+                                           "PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+                    logs=backend(("logs","--tail","40",prior_container_id), merge_stderr=True)
+                    return check_retired_sandbox(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
+                            state_fd=state_dir_fd,writer_fd=writer_fd,profile=profile,previous=live_previous,
+                            candidate=current,logs=logs,archived=archived)
+                successor=confirm(False)
+                result=backend(classifier_probe_argv(install.worker_image,authority_volume))
+                if b"C11_PREISSUE_CLASSIFIER_PASS" not in result.splitlines() or confirm(False)!=successor:
+                    raise ValueError("PAPER_SUPERVISOR_CLASSIFIER_PROBE_REFUSED")
+                preserve_predecessor(authority_fd=authority_fd,predecessor_authority_fd=oldfd,
+                                     state_fd=state_dir_fd,checked=successor)
+                if confirm(True)!=successor:
+                    raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
+            finally:os.close(oldfd)
         floor=observation()
-        if successor is not None:
-            preserve_predecessor(authority_fd=authority_fd,state_fd=state_dir_fd,checked=successor)
-            if confirm(True)!=successor or observation()!=floor:
-                raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
         receipt=create_epoch_permit(authority_fd=authority_fd,fresh_state_fd=state_dir_fd,
             installed_profile=profile,installed_pin=install.profile_sha256,generation_floor=floor,
             authenticated_successor=successor)

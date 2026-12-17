@@ -87,12 +87,13 @@ grep -Fx C11_PACKAGED_FRESH_EPOCH_PROOF_PASS "$out/fresh-epoch-package.log"
 if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt=no-new-privileges --user 0:0 --cap-add DAC_OVERRIDE \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=0,gid=0,mode=0700 \
+    --mount "type=bind,src=$d/successor_linux_fixture.py,dst=/ci/successor_linux_fixture.py,readonly" \
     -e HOME=/home/ftuser -e C11_TEST_A1_SUPERVISOR_ROOT=1 "$@" --entrypoint python "$image" -B -c '
 import sys,site,glob,unittest
 for p in glob.glob("/home/ftuser/.local/lib/python*/site-packages"):
     site.addsitedir(p)
 sys.path[:0]=["/opt/c11_owned_modules","/ci"]
-assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
+assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_fresh_epoch_a1_host","test_fresh_epoch_a1_registry","successor_linux_fixture"])).wasSuccessful(), "C11_PACKAGED_A1_SUPERVISOR_ROOT_FAILED"
 ' >"$out/a1-fresh-supervisor.log" 2>&1; then
     printf '%s\n' '### A1 fresh supervisor root fixture' '- Failed step: actual isolated root-owned supervisor and pinned launcher with distinct synthetic signer roles.' '- Expected: exact artifact and scope enter once; wrong input and replay refused; worker sees no protected capability.' '- Actual: see a1-fresh-supervisor.log for earliest error and expected vs actual values.' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/a1-fresh-supervisor.log"

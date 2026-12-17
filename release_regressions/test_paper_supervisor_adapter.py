@@ -164,8 +164,12 @@ class A1PublicObservation(TestCase):
                                          "Pid":0,"FinishedAt":"2026-01-01T00:00:01Z"},
                   "Config":{"Entrypoint":["python","-B","/opt/c11_owned_modules/release_stage.py"],
                            "User":"1000:2000","Env":["HOME=/home/ftuser"]},
-                  "HostConfig":{"ReadonlyRootfs":True},"Mounts":[{"Destination":"/c11-paper","RW":True}]}
+                  "HostConfig":{"ReadonlyRootfs":True},"Mounts":[
+                    {"Destination":"/c11-paper","RW":True,"Name":"same-ledger","Type":"volume","Source":"/fixtures/state"},
+                    {"Destination":"/oi20-docker-publication","RW":False,"Name":"same-pub","Type":"volume","Source":"/fixtures/oi20"},
+                    {"Destination":"/run/c11-paper-supervisor","RW":False,"Name":"first-control","Type":"volume","Source":"/fixtures/control"}]}
         new=deepcopy(original);new.update(Id="b"*64,State={"Status":"created","Running":False})
+        new["Mounts"][2].update(Name="new-control",Source="/fixtures/newcontrol")
         def lines(values):
             return "\n".join(json.dumps(dict(schema="c11-reviewed-startup-info-v1",state=v),
                                        separators=(",",":")) for v in values).encode()
@@ -175,6 +179,8 @@ class A1PublicObservation(TestCase):
               (original|{"State":original["State"]|{"Running":True}},new,lines(labels)),
               (original|{"State":original["State"]|{"Pid":7}},new,lines(labels)),
               (original,new|{"Id":"a"*64},lines(labels)),
+              (original,new|{"Mounts":original["Mounts"]},lines(labels)),
+              (original,new|{"Mounts":new["Mounts"][:2]+[new["Mounts"][2]|{"RW":True}]},lines(labels)),
               (original,new|{"Mounts":[{"Destination":"/different","RW":True}]},lines(labels)),
               (original,new,lines(labels[:1]+["NATIVE_RUN_ENTERED"]+labels[1:])),
               (original,new,lines(labels[:1]+["PAPER_STARTUP_REFUSED_NAT_WORKER_OTHER_STARTUP_ERROR"]+labels[2:]))):
