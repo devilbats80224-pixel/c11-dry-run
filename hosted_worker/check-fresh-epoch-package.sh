@@ -109,7 +109,7 @@ import json,os,runpy,sys
 from pathlib import Path
 sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
 from paper_runtime import PaperState,private_mount
-from freqtrade.persistence import Trade,init_db
+from freqtrade.persistence import Order,Trade,init_db
 from paper_standalone_entry import startup_config
 from startup_status import LEDGER
 root=Path("/c11-paper")
@@ -123,9 +123,9 @@ with PaperState() as state:
     state.check_locked()
     assert not (root/LEDGER).exists(), "C11_FRESH_FIXTURE_LEDGER_INHERITED"
     init_db(config["db_url"])
-    assert Trade.get_trades().count()==0, "C11_FRESH_FIXTURE_LEDGER_NOT_EMPTY"
+    assert not Trade.get_trades().all() and Order.session.query(Order).count()==0, "C11_FRESH_FIXTURE_LEDGER_NOT_EMPTY"
     result=runpy.run_path("/ci/direct_terminal_fixture.py")
-    assert Trade.get_trades().count()==0, "C11_FRESH_FIXTURE_CALLBACK_OPENED_ORDER"
+    assert not Trade.get_trades().all() and Order.session.query(Order).count()==0, "C11_FRESH_FIXTURE_CALLBACK_OPENED_ORDER"
     assert len(result["seen"])==1, "C11_FRESH_FIXTURE_NATIVE_CALLBACK_COUNT"
     print("C11_FRESH_NAMESPACE_NATIVE_DECISION "+json.dumps(
         {"epoch":sys.argv[1],"wallet_usdt":1000,"market":"SYNTHETIC_PUBLIC_FIXTURE",
