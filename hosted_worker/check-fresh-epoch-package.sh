@@ -98,18 +98,16 @@ assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadT
 fi
 cat "$out/a1-fresh-supervisor.log"
 
-# Same sealed candidate, two distinct synthetic installs admitted through
-# actual private, root-owned read-only fixture mounts. The protected native
-# file/permit checks are not patched. See the helper for its isolation.
-for epoch in one two; do
-    if ! sh "$d/check-supervisor-mounted-proof.sh" "$image" "$out" "$epoch"; then
+# The two clean epochs share one mount-backed publisher and install profile.
+if ! sh "$d/check-supervisor-mounted-proof.sh" "$image" "$out"; then
+    for epoch in one two; do
         if test -f "$out/fresh-native-namespace-$epoch.log"; then
             tail -40 "$out/fresh-native-namespace-$epoch.log"
         fi
-        printf '%s\n' "### Independent paper namespace: $epoch" \
-          '- Expected: actual root-installed fixture authority, fresh original ledger, 1000 USDT, no network, no per-epoch signature, one original native callback.' \
-          '- Actual: containing case refused before reaching proof; see mount setup or native witness above.' \
-          >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
-        exit 2
-    fi
-done
+    done
+    printf '%s\n' '### Independent clean paper namespaces' \
+      '- Expected: one actual root-installed synthetic authority, two fresh original ledger volumes, 1000 USDT each, no network, no per-epoch signature and one original native callback each.' \
+      '- Actual: OCI mount setup or native worker witness failed; see first refusal above.' \
+      >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit 2
+fi

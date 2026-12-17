@@ -1,10 +1,11 @@
 """Actual packaged native run_locked and strategy callback under a synthetic approved install."""
-from contextlib import contextmanager,nullcontext
+from contextlib import closing,contextmanager,nullcontext
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import json
 import runpy
+import sqlite3
 import sys
 import time
 from types import SimpleNamespace
@@ -37,12 +38,14 @@ if not mount_mode:
         init_db("sqlite:///"+str(ledger))
         Trade.session.remove()
         Trade.session.get_bind().dispose()
+        # Match the real fresh-state recipe: a quiescent rollback-format DB
+        # before the ownership proof needs immutable read-only inspection.
+        with closing(sqlite3.connect(ledger)) as db:
+            assert db.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",)
         CausalBars(root/"causal-candles.sqlite").db.close()
         NativePositionObserver(root,ledger).store.db.close()
 if prepare_only:
     raise SystemExit(0)
-if mount_mode:
-    init_db("sqlite:///"+str(ledger))
 
 
 
@@ -81,7 +84,9 @@ def intake(mount,floor,binding):
                                 expected_mount=mount,require_readonly=True)
         try:
             with_public.arm_local_initial_descriptor()
-            assert with_public.response("a"*32)["generation"]>=floor
+            observed=with_public.response("a"*32)
+            assert (observed["generation"]>=floor and observed["rows"][0]["symbol"]=="SYNTHUSDT"), (
+                "C11_SUPERVISOR_EXPECTED_PUBLIC_FIXTURE")
         finally:
             with_public.close()
     yield SimpleNamespace(read=lambda:[SimpleNamespace(pair="SYNTH/USDT:USDT")]),object()
@@ -92,6 +97,10 @@ class OfflineNative:
         assert type(StrategyResolver.load_strategy(config)).__name__=="C11ManagedPaper"
         assert config["dry_run"] is True and config["dry_run_wallet"]==1000
         assert not any(config["exchange"].get(k) for k in ("apiKey","secret","password"))
+        # The native worker opens its own database only after the existing
+        # immutable SQLite lineage checks and permit consumption.
+        if mount_mode:
+            init_db(config["db_url"])
 
     def run(self):
         result=runpy.run_path("/ci/direct_terminal_fixture.py")
@@ -120,9 +129,13 @@ with host_authority, patch(
 assert len(events)==1 and not Trade.get_trades().all() and Order.session.query(Order).count()==0
 raw=(root/MARKER).read_bytes()
 validate_marker(permit,raw,process_start_ticks(),time.time_ns()//1_000_000)
+if mount_mode:
+    from supervisor_epoch import require_child_permit
+    require_child_permit()
 assert len(events)==1
 print("C11_FRESH_NAMESPACE_NATIVE_DECISION "+json.dumps({
     "epoch":sys.argv[1],"wallet_usdt":1000,"callbacks":1,"state":events[0].state,"reason":events[0].reason,
     "market":"SYNTHETIC_PUBLIC_FIXTURE","inherited_ledger":False,"network":"none","signed_epoch":False,
-    "unpatched_root_install_verification":mount_mode},
+    "unpatched_root_install_verification":mount_mode,
+    "installation_sha256":permit.install_sha,"grant_sha256":permit.grant_sha},
     sort_keys=True))

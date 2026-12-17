@@ -20,3 +20,4 @@ A1 正式獨立 supervised runtime 安裝未執行。CI 會跑兩個隔離 nativ
 - pyz 綁定已核准安裝 profile 後，從唯一符合該 profile 的停妥 OCI 工作選出 exact CID，驗證映像、原生入口、兩個專用 volume 與既有唯讀 OI20，才寫入一次性許可並啟動。未安裝仍拒絕。
 - ARM64 候選要驗兩個全新實際 root-owned 隔離掛載、真實 native admission、原生策略回呼與清空帳本；行情資料為合成測試，正式 A1 不算完成。
 - 發行只新增這一份版本紀錄。歷史證據重綁涵蓋歷史 anchor 與現行 protected main 已有唯讀驗證模組的精確轉換，不重用修改歷史交易（或可達 graph）的證據。
+- 掛載驗收使用顯式設定 `nosuid,nodev,noexec` 的隔離 Docker tmpfs 與逐路徑 `ro/rw`，不放寬原生檢查。兩個測試新帳沿用同一合成出版卷及一次安裝 pin，且各持不同 permit。普通 bind 未保留旗標的正式 persistent volume 不可視為等效；正式主機須先驗實際持久掛載旗標。
