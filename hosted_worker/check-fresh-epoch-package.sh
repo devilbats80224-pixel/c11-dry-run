@@ -38,7 +38,7 @@ probe=subprocess.run([sys.executable,"-E",launcher,"--help"],capture_output=True
 assert probe.returncode==0 and "--signing-fd" in probe.stdout, "C11_PACKAGED_A1_BOOT_ENTRY_MISSING"
 blocked=subprocess.run([sys.executable,"-E",launcher,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
 assert blocked.returncode==1 and blocked.stderr.strip()=="C11_A1_FRESH_DESCRIPTOR_REFUSED", "C11_PACKAGED_A1_UNENROLLED_DID_NOT_REFUSE"
-sys.path[:0]=["/opt/c11_owned_modules","/ci"]
+sys.path[:0]=["/opt/c11_owned_modules","/ci","/ci/a1-fresh-supervise.pyz"]
 for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt"):
     module=importlib.util.find_spec(name)
     assert module is not None and module.origin.startswith("/opt/"), "C11_PACKAGED_FRESH_MODULE_MISSING: "+name
@@ -51,6 +51,8 @@ registry_help=subprocess.run([sys.executable,"-E",supervisor,"--registry-tool","
 assert registry_help.returncode==0 and "{initialize,preflight}" in registry_help.stdout, "C11_PACKAGED_A1_REGISTRY_ENTRY_MISSING"
 sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
 assert sblocked.returncode==1 and sblocked.stderr.strip()=="C11_A1_FRESH_SUPERVISOR_REFUSED", "C11_PACKAGED_A1_SUPERVISOR_UNENROLLED_DID_NOT_REFUSE"
+prepared=subprocess.run([sys.executable,"-E",supervisor,"--prepare-native-epoch","invalid"],capture_output=True,text=True)
+assert prepared.returncode==2 and prepared.stderr.strip()=="C11_A1_INSTALL_BRIDGE_REFUSED", "C11_PACKAGED_PREPARE_EPOCH_ENTRANCE_MISSING"
 suite=unittest.defaultTestLoader.discover("/ci",pattern="test_fresh_epoch_*.py")
 def case_ids(group):
     for case in group:
@@ -61,7 +63,7 @@ def case_ids(group):
 descriptor_case="test_fresh_epoch_a1_host.A1FreshProtected.test_descriptor_directions_and_pipe_identity_before_review"
 assert list(case_ids(suite)).count(descriptor_case)==1, "C11_PACKAGED_FRESH_DESCRIPTOR_CASE_MISSING_OR_DUPLICATE"
 result=unittest.TextTestRunner(verbosity=2).run(suite)
-expected=56
+expected=58
 assert result.wasSuccessful() and not result.skipped and result.testsRun==expected, (
     "C11_PACKAGED_FRESH_CASES_FAILED: expected=%d actual=%d skipped=%d failures=%d errors=%d" %
     (expected,result.testsRun,len(result.skipped),len(result.failures),len(result.errors))
@@ -72,7 +74,7 @@ print("C11_PACKAGED_FRESH_EPOCH_PROOF_PASS")
     counts=$(grep -Eo 'expected=[0-9]+ actual=[0-9]+ skipped=[0-9]+ failures=[0-9]+ errors=[0-9]+' "$out/fresh-epoch-package.log" | tail -1 || true)
     printf '%s\n' '### Fresh paper epoch packaged verification' \
         '- Failed step: run the fresh-account tests against the verified, sealed package.' \
-        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 56 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
+        '- Expected: native empty ledger, live-order scope rejected, old scope refused, 58 cases including installed first-frame descriptor, native local bootstrap and supervisor authority exactly once, no skipped tests.' \
         "- Actual / first confirmed phase: ${reason:-image startup or test setup; see fresh-epoch-package.log}. ${counts:-No test count recorded.}" \
         >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     cat "$out/fresh-epoch-package.log"
