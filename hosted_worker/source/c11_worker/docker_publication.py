@@ -68,6 +68,7 @@ class Publication:
         self.floor=floor
         self.last=None
         self._first_descriptor=None
+        self._local_initial_armed=False
         self.wall=wall or (lambda:time.time_ns()//1_000_000)
         self.mono=mono or time.monotonic_ns
         self.clock=clock_identity
@@ -155,9 +156,32 @@ class Publication:
             raise Refused(code) from exc
         self._first_descriptor=(generation,bytes.fromhex(digest_hex))
 
+    def arm_local_initial_descriptor(self):
+        """Use the already reviewed Docker volume inside the worker namespace."""
+        need(self.last is None and self._first_descriptor is None and not self._local_initial_armed,
+             'C11_DOCKER_FIRST_DESCRIPTOR')
+        self._local_initial_armed=True
+
+    def _capture_local_initial_descriptor(self):
+        # Delay capture until the original EntryFeed uses its first observation.
+        # Docker never needs to inherit arbitrary host descriptors.
+        fd=os.open('latest.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,
+                   dir_fd=self.pub)
+        try:
+            info=os.fstat(fd)
+            need(stat.S_ISREG(info.st_mode) and 1<=info.st_size<=MAX,'C11_DOCKER_FIRST_DESCRIPTOR')
+            raw=os.pread(fd,MAX+1,0)
+            frame=json.loads(raw)
+            self.bind_first_descriptor(fd,hashlib.sha256(raw).hexdigest(),frame['generation'])
+        finally:
+            os.close(fd)
+        self._local_initial_armed=False
+
     def response(self,nonce):
         need(type(nonce) is str and NONCE.fullmatch(nonce),'C11_DOCKER_NONCE')
         try:
+            if self._local_initial_armed:
+                self._capture_local_initial_descriptor()
             raw=self._read()
             frame=json.loads(raw)
             digest=hashlib.sha256(raw).digest()

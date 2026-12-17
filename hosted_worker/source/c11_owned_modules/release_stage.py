@@ -193,7 +193,7 @@ def _installed_optional_opg_review(pins, now_ms):
 
 
 def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, destination=None, held_resume=None,
-                       initial_publication=None):
+                       initial_publication=None,use_local_initial=False):
     from retained_diagnostic import redacted_fd2_only
     from stage_pin import HISTORY_PREP_ENABLED
     from cold_archive_release import installed_sources
@@ -251,7 +251,8 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
                policy.reviewed_held_resume=held_resume
            return policy
        def intake(mount,floor,binding):
-           return open_intake(mount,floor,binding,initial_publication=initial_publication)
+           return open_intake(mount,floor,binding,initial_publication=initial_publication,
+                              use_local_initial=use_local_initial)
        run_locked(runtime_scope,mount_identity,State,verify_state_file,intake,startup_config,
                   build_policy if held_resume is None else policy_factory,native_worker.PaperWorker,seed_scope=seed,one_shot=proof,diagnostic=phase,history_startup=history_channel)
        status('NATIVE_PAPER_RUN_RETURNED')
@@ -528,7 +529,8 @@ def _review_detached_fresh(envelope):
     def prepare(seed):
         return FreshDockerPaperOneShot(seed,expected,ticket,signature,release_key,policy_key,
                                       canonical(backup),clock,wire)
-    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount))
+    return _activate_verified(image,clock,quarantine,prepare,destination=(runtime_scope,mount),
+                              use_local_initial=True)
 
 
 def _run_docker_paper_envelope(envelope, *, detached=False):

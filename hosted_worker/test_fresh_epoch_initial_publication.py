@@ -77,3 +77,15 @@ class FirstPublicFrame(TestCase):
         self.publish(11,3)
         with self.assertRaisesRegex(Refused,"FIRST_DESCRIPTOR"):
             self.pub.response(PROBE)
+
+    def test_docker_local_capture_uses_twice_checked_current_file_without_inherited_fd(self):
+        self.publish(10,0)
+        self.pub.arm_local_initial_descriptor()
+        # No file is pinned before the actual first native read, so normal
+        # publication rotation during earlier admission isn't a false failure.
+        self.publish(11,2)
+        self.now[:]=[CLOCK+3000,TICK+3_000_000_000]
+        self.assertEqual(self.pub.response(PROBE)["generation"],11)
+        self.publish(12,4)
+        self.now[:]=[CLOCK+5000,TICK+5_000_000_000]
+        self.assertEqual(self.pub.response(PROBE)["generation"],12)

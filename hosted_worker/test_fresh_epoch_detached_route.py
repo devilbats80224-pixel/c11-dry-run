@@ -89,4 +89,5 @@ class FreshDetachedRoute(TestCase):
         args,kw=activated.call_args
         self.assertEqual(args[2],('PREDECESSOR',))
         self.assertEqual(kw,{'destination':(dict(REVIEWED_SCOPE,publication_binding='9'*64,
-                                                generation_floor=281,wallet_usdt=1000.0),(1,2,3,4))})
+                                                generation_floor=281,wallet_usdt=1000.0),(1,2,3,4)),
+                             'use_local_initial':True})
