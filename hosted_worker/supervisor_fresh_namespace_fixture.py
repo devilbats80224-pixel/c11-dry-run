@@ -1,5 +1,5 @@
 """Actual packaged native run_locked and strategy callback under a synthetic approved install."""
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -28,14 +28,22 @@ import stage_pin
 root=Path("/c11-paper")
 ledger=root/LEDGER
 events=[]
-with PaperState() as state:
-    state.check_locked()
-    if ledger.exists():raise AssertionError("C11_SUPERVISOR_FIXTURE_NOT_EMPTY")
+mount_mode=Path("/run/c11-paper-supervisor").is_mount()
+prepare_only="--prepare-only" in sys.argv
+if not mount_mode:
+    with PaperState() as state:
+        state.check_locked()
+        if ledger.exists():raise AssertionError("C11_SUPERVISOR_FIXTURE_NOT_EMPTY")
+        init_db("sqlite:///"+str(ledger))
+        Trade.session.remove()
+        Trade.session.get_bind().dispose()
+        CausalBars(root/"causal-candles.sqlite").db.close()
+        NativePositionObserver(root,ledger).store.db.close()
+if prepare_only:
+    raise SystemExit(0)
+if mount_mode:
     init_db("sqlite:///"+str(ledger))
-    Trade.session.remove()
-    Trade.session.get_bind().dispose()
-    CausalBars(root/"causal-candles.sqlite").db.close()
-    NativePositionObserver(root,ledger).store.db.close()
+
 
 
 def inode(path):
@@ -56,12 +64,26 @@ checked=verify_permit(profile,canonical(profile),install,grant,canonical(grant),
                      manifest=stage_pin.RUNTIME_SHA,catalog=stage_pin.CATALOG_SHA,now=now)
 # Only test seam: replace the enrolled root read-only mount with a validated
 # disposable public fixture. No actual A1 profile, authorization, or signer.
-permit=replace(checked,_provenance=HANDOFF_COOKIE)
+if mount_mode:
+    from supervisor_epoch import read_current
+    permit=read_current()
+else:
+    permit=replace(checked,_provenance=HANDOFF_COOKIE)
+
 
 
 @contextmanager
 def intake(mount,floor,binding):
     assert (mount,floor,binding)==(permit.publication,permit.floor,permit.publication_binding)
+    if mount_mode:
+        from docker_publication import Publication
+        with_public=Publication(Path("/oi20-docker-publication"),501,2000,floor,
+                                expected_mount=mount,require_readonly=True)
+        try:
+            with_public.arm_local_initial_descriptor()
+            assert with_public.response("a"*32)["generation"]>=floor
+        finally:
+            with_public.close()
     yield SimpleNamespace(read=lambda:[SimpleNamespace(pair="SYNTH/USDT:USDT")]),object()
 
 
@@ -91,7 +113,8 @@ def run():
         history_startup=FactoryAdmission(stage_pin.RUNTIME_SHA))
 
 
-with patch("supervisor_epoch.read_current",return_value=permit), patch(
+host_authority=nullcontext() if mount_mode else patch("supervisor_epoch.read_current",return_value=permit)
+with host_authority, patch(
          "fresh_epoch_receipt.inspect_signed_fresh_ticket",side_effect=AssertionError("C11_UNEXPECTED_SIGNATURE")):
     run()
 assert len(events)==1 and not Trade.get_trades().all() and Order.session.query(Order).count()==0
@@ -100,5 +123,6 @@ validate_marker(permit,raw,process_start_ticks(),time.time_ns()//1_000_000)
 assert len(events)==1
 print("C11_FRESH_NAMESPACE_NATIVE_DECISION "+json.dumps({
     "epoch":sys.argv[1],"wallet_usdt":1000,"callbacks":1,"state":events[0].state,"reason":events[0].reason,
-    "market":"SYNTHETIC_PUBLIC_FIXTURE","inherited_ledger":False,"network":"none","signed_epoch":False},
+    "market":"SYNTHETIC_PUBLIC_FIXTURE","inherited_ledger":False,"network":"none","signed_epoch":False,
+    "unpatched_root_install_verification":mount_mode},
     sort_keys=True))

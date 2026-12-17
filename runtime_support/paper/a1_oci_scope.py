@@ -81,7 +81,8 @@ def verify_created_scope(inspect, *, installed_image, fresh_volume, public_netwo
             raise ValueError(reason)
         held=os.fstat(directory_fd)
         lock=os.fstat(writer_fd)
-        lock_path=os.stat("writer.lock",dir_fd=directory_fd,follow_symlinks=False)
+        lock_path=os.stat("c11-paper.writer.lock" if authority_fd is not None else "writer.lock",
+                          dir_fd=directory_fd,follow_symlinks=False)
         if (not stat.S_ISDIR(held.st_mode) or stat.S_IMODE(held.st_mode)!=0o700
                 or (held.st_uid,held.st_gid)!=(os.geteuid(),os.getegid())
                 or not os.path.samestat(held,source.lstat())

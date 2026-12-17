@@ -45,6 +45,8 @@ for name in ("fresh_epoch_admission","fresh_epoch_readonly","fresh_epoch_receipt
 supervisor="/ci/a1-fresh-supervise.pyz"
 sprobe=subprocess.run([sys.executable,"-E",supervisor,"--help"],capture_output=True,text=True)
 assert sprobe.returncode==0 and "--signing-fd" in sprobe.stdout, "C11_PACKAGED_A1_SUPERVISOR_ENTRY_MISSING"
+unsigned=subprocess.run([sys.executable,"-E",supervisor,"--native-supervisor-start","0"*64],capture_output=True,text=True)
+assert unsigned.returncode==2 and unsigned.stderr.strip()=="PAPER_SUPERVISOR_REFUSED", "C11_PACKAGED_SUPERVISOR_UNINSTALLED_DID_NOT_REFUSE"
 registry_help=subprocess.run([sys.executable,"-E",supervisor,"--registry-tool","--help"],capture_output=True,text=True)
 assert registry_help.returncode==0 and "{initialize,preflight}" in registry_help.stdout, "C11_PACKAGED_A1_REGISTRY_ENTRY_MISSING"
 sblocked=subprocess.run([sys.executable,"-E",supervisor,"--directory-fd","3","--signing-fd","4","--request-fd","5","--reply-fd","6","--diagnostic-fd","7"],capture_output=True,text=True)
@@ -96,37 +98,18 @@ assert unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadT
 fi
 cat "$out/a1-fresh-supervisor.log"
 
-# Same sealed candidate, two independent disposable paper namespaces. Only
-# synthetic closed-data evidence enters this fixture; no publisher credentials.
+# Same sealed candidate, two distinct synthetic installs admitted through
+# actual private, root-owned read-only fixture mounts. The protected native
+# file/permit checks are not patched. See the helper for its isolation.
 for epoch in one two; do
-    if ! docker run --rm --pull never --network none --read-only --cap-drop ALL \
-        --security-opt=no-new-privileges --user 1000:2000 \
-        --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
-        --tmpfs /tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700 \
-        --mount "type=bind,src=$d/test_direct_terminal_strategy_input.py,dst=/ci/direct_terminal_fixture.py,readonly" \
-        --mount "type=bind,src=$d/supervisor_fresh_namespace_fixture.py,dst=/ci/supervisor_fixture.py,readonly" \
-        --entrypoint python "$image" -B -c '
-import fcntl,json,runpy,socket,struct,sys
-from pathlib import Path
-sys.path[:0]=["/opt/c11_owned_modules","/opt/c11_worker","/opt/c11_worker/ports","/opt/c11_worker/strategy"]
-from paper_runtime import PaperState,private_mount
-assert not list(Path("/c11-paper").iterdir()), "C11_FRESH_FIXTURE_STATE_NOT_EMPTY"
-private_mount()
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-    up={name for _,name in socket.if_nameindex()
-        if struct.unpack_from("H",fcntl.ioctl(probe,0x8913,struct.pack("16s16x",name.encode())),16)[0]&1}
-assert up=={"lo"}, "C11_FRESH_FIXTURE_HAS_NETWORK"
-assert not Path("/proc/net/route").read_text().splitlines()[1:], "C11_FRESH_FIXTURE_HAS_IPV4_ROUTE"
-assert all(row.split()[-1]=="lo" for row in Path("/proc/net/ipv6_route").read_text().splitlines()), "C11_FRESH_FIXTURE_HAS_IPV6_ROUTE"
-runpy.run_path("/ci/supervisor_fixture.py")
-' "$epoch" >"$out/fresh-native-namespace-$epoch.log" 2>&1; then
-        tail -40 "$out/fresh-native-namespace-$epoch.log"
-        printf '%s\n' \
-          "### Independent paper namespace: $epoch" \
-          '- Expected: same candidate, empty /c11-paper, 1000 USDT, no network, one original native callback.' \
-          '- Actual: first failure is in mount/setup or callback; see above traceback.' \
+    if ! sh "$d/check-supervisor-mounted-proof.sh" "$image" "$out" "$epoch"; then
+        if test -f "$out/fresh-native-namespace-$epoch.log"; then
+            tail -40 "$out/fresh-native-namespace-$epoch.log"
+        fi
+        printf '%s\n' "### Independent paper namespace: $epoch" \
+          '- Expected: actual root-installed fixture authority, fresh original ledger, 1000 USDT, no network, no per-epoch signature, one original native callback.' \
+          '- Actual: containing case refused before reaching proof; see mount setup or native witness above.' \
           >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
         exit 2
     fi
-    grep '^C11_FRESH_NAMESPACE_NATIVE_DECISION ' "$out/fresh-native-namespace-$epoch.log"
 done
