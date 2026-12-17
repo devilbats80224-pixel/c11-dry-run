@@ -82,6 +82,14 @@ def require_transaction_paths(root, epochs, state, control):
         raise ValueError(DENIED)
 
 
+def exact_activation_asset_probe(image):
+    # Same native verifier and final image; no state, socket, publisher or network.
+    return ("run","--rm","--pull","never",*NONE,"--entrypoint","python",image,
+            "-B","-c",'import sys;sys.path.insert(0,"/opt/c11_owned_modules");'
+            'from release_stage import verify_activation_assets;verify_activation_assets();'
+            'print("C11_FINAL_ACTIVATION_ASSETS_PRESENT")')
+
+
 def seed_and_create_argv(profile,image,state,authority):
     def m(name,dst,readonly=False):
         return "type=volume,src="+name+",dst="+dst+(",readonly" if readonly else "")+",volume-nocopy"
@@ -179,6 +187,12 @@ def main(argv):
                 or config["Entrypoint"]!=NATIVE or config.get("Cmd") not in (None,[]) or config["User"]!="1000:2000"
                 or sha256(json.dumps(config["Env"],separators=(",",":")).encode()).hexdigest()!=profile.environment_sha256):
             raise ValueError(DENIED)
+        try:
+            receipt=_call(exact_activation_asset_probe(profile.worker_image))
+        except RuntimeError as exc:
+            raise ValueError("C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED") from exc
+        if b"C11_FINAL_ACTIVATION_ASSETS_PRESENT" not in receipt.splitlines():
+            raise ValueError("C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED")
         suffix=secrets.token_hex(8)
         namespace="c11-fresh-"+epoch[:16]+"-"+suffix
         labels=("state","control")
@@ -200,8 +214,9 @@ def main(argv):
                           "state_volume":namespace+"-state","control_volume":namespace+"-control",
                           "worker_started":False}))
         return 0
-    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError):
-        print(DENIED,file=sys.stderr)
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as exc:
+        print("C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED" if str(exc)=="C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED"
+              else DENIED,file=sys.stderr)
         return 2
 
 

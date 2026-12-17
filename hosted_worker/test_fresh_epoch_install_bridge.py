@@ -56,3 +56,13 @@ class InstallBridgeTests(unittest.TestCase):
         self.assertIn("type=volume,src=paper-control,dst=/run/c11-paper-supervisor,readonly,volume-nocopy",create)
         self.assertIn("type=volume,src=oi20-provider-publication-a1-v1,dst=/oi20-docker-publication,readonly,volume-nocopy",create)
         self.assertTrue(all(not any(word in arg.lower() for word in ("apikey","secret","docker.sock")) for arg in seed+create))
+
+    def test_final_activation_probe_uses_exact_worker_verifier_without_mounts_or_network(self):
+        from runtime_support.paper.a1_fresh_install_bridge import exact_activation_asset_probe
+        image="sha256:"+"c"*64
+        args=exact_activation_asset_probe(image)
+        self.assertEqual(args[args.index("--network")+1],"none")
+        self.assertNotIn("--mount",args)
+        self.assertIn("--read-only",args)
+        self.assertIn(image,args)
+        self.assertIn("verify_activation_assets()",args[-1])
