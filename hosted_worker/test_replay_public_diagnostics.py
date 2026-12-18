@@ -43,6 +43,22 @@ class PublicDiagnosticsTest(unittest.TestCase):
         entry = (worker.parent / "c11_owned_modules" / "release_stage.py").read_text(encoding="utf-8")
         self.assertIn("runtime_fault(exc)", entry)
 
+    def test_worker_subclass_and_allowlisted_method_do_not_emit_private_values(self):
+        worker = Path(__file__).resolve().parent / "source" / "c11_worker"
+        sys.path.insert(0, str(worker))
+        self.addCleanup(sys.path.pop, 0)
+        import startup_status
+        space = {'CustomPrivateError': type('CustomPrivateError', (TimeoutError,), {})}
+        exec(compile("def observe_native_positions(): raise CustomPrivateError('sensitive')",
+                     "/private/native_worker.py", "exec"), space)
+        try:
+            space['observe_native_positions']()
+        except TimeoutError as err:
+            self.assertEqual(startup_status.runtime_fault(err),
+                             'TIMEOUT_NATIVE_WORKER_POSITION_OBSERVATION')
+        else:
+            self.fail('expected the synthetic Worker timeout')
+
     def test_failed_persistence_counts_and_reports_first_safe_reason(self):
         sensitive = "PRIVATE_FIXTURE_VALUE_DO_NOT_PRINT"
         with tempfile.TemporaryDirectory() as temp:

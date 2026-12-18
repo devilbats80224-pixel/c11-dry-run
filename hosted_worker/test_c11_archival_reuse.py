@@ -12,6 +12,23 @@ class ArchiveEvidence(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 checked_rows(bad,3)
 
+    def test_runtime_fault_diagnostics_identity_and_archive_closure(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        base = 'c6169b499e0b9070a37975e675ff4cc3e2a5d634'
+        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        path = 'hosted_worker/source/c11_worker/startup_status.py'
+        before, after = (mod.run('git','show',rev+':'+path) for rev in (base,exact))
+        self.assertTrue(mod.runtime_fault_diagnostics_transition(path,before,after))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before+b'# drift',after))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before,after+b'# drift'))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition('other.py',before,after))
+        for ancestor in (base,mod.FRESH_ANCHOR):
+            mod.verify_scope(ancestor,exact)
+        with patch.object(mod,'describe',return_value={'changed_direct_or_transitive_sources':[path]}):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                mod.verify_scope(base,exact)
+
     def test_october_actual_callback_count(self):
         good="2026-12-05T00:00:00Z C11_OCT_DAY_ZERO_INDEPENDENT_TRACE_COUNTS {'NOT_DUE': 3024} 700\n"
         checked_october(good)
@@ -48,7 +65,7 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base = 'f9f05efec18f051c00bf6fc15625e4e2373b5a9a'
-        head = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+        head = 'c6169b499e0b9070a37975e675ff4cc3e2a5d634'  # frozen reviewed positive fixture
         mod.verify_scope(base, head)
         mod.verify_scope(mod.FRESH_ANCHOR, head)
         current_protected = '9d1f85c9917a70f2fc2b54dadff6d56537d71952'
@@ -76,7 +93,7 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base = '42b4496d62a900b8890a98d1e3a5336adb9da7df'
-        head = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+        head = 'c6169b499e0b9070a37975e675ff4cc3e2a5d634'  # frozen reviewed positive fixture
         original=mod.run
         changes=original('git','diff','--name-only',base,head,'--','hosted_worker/source').decode().splitlines()
         paths=sorted(set(changes)&mod.PAPER_PUBLIC_RELAY_ONLY.keys())

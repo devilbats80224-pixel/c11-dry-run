@@ -48,14 +48,29 @@ RUNTIME_FAULT_STAGES = {
     'native_worker.py': 'NATIVE_WORKER', 'campaign_journal.py': 'PAPER_JOURNAL',
 }
 
+NATIVE_RUNTIME_SITES = {
+    'process': 'LOOP', 'observe_native_positions': 'POSITION_OBSERVATION',
+    'handle_trade': 'POSITION_MANAGEMENT', 'execute_trade_exit': 'EXIT',
+    'enter_positions': 'ENTRY', 'entry_inputs': 'ENTRY_FACTS',
+    '_refresh_active_whitelist': 'WHITELIST_REFRESH',
+}
+
+
 def runtime_fault(exc):
     """Two allowlisted classifications, no exception text or trace paths."""
-    kind = RUNTIME_FAULT_CLASSES.get(type(exc), 'UNCLASSIFIED_ERROR')
+    kind = next((RUNTIME_FAULT_CLASSES[parent] for parent in type(exc).__mro__
+                 if parent in RUNTIME_FAULT_CLASSES), 'UNCLASSIFIED_ERROR')
     stage = 'NO_OWNED_FRAME'
     trace = exc.__traceback__
     while trace is not None:
         name = Path(trace.tb_frame.f_code.co_filename).name
-        stage = RUNTIME_FAULT_STAGES.get(name, stage)
+        label = RUNTIME_FAULT_STAGES.get(name)
+        if label is not None:
+            stage = label
+            if name == 'native_worker.py':
+                method = NATIVE_RUNTIME_SITES.get(trace.tb_frame.f_code.co_name)
+                if method is not None:
+                    stage += '_' + method
         trace = trace.tb_next
     return f'{kind}_{stage}'
 
