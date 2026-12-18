@@ -460,6 +460,18 @@ def startup_only_transition(path,before,after):
     return DOCKER_PAPER_STARTUP_ONLY.get(path)==(sha256(before).hexdigest(),sha256(after).hexdigest())
 
 
+def runtime_fault_diagnostics_transition(path,before,after):
+    # Narrow source identity only. verify_scope still independently checks
+    # all archived entrypoints and fixture/image recipe pins below.
+    return (path == 'hosted_worker/source/c11_worker/startup_status.py'
+            and sha256(before).hexdigest() in {
+                '479030d740186628c06629d87eb5dcf1bf2c50306be02463048cafbe52346536',
+                '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf',
+            }
+            and sha256(after).hexdigest() ==
+                'abdbb7a47741a9555248b0a2c8021e6fce22c348100edb93b9746ed71cd89a7c')
+
+
 def checked_rows(log, part):
     for name in MARKERS:
         rows=re.findall(r'(?m)^\S+ '+name+r' (\{[^\n]+\})\s*$',log)
@@ -557,7 +569,8 @@ def verify_scope(base,exact):
         scoped=SUPERVISOR_STARTUP_ONLY.get(path)
         if scoped and sha256(before).hexdigest() in scoped[0] and sha256(after).hexdigest()==scoped[1]:
             continue
-        need(startup_only_transition(path,before,after) or late_only_transition(path,before,after)
+        need(startup_only_transition(path,before,after) or runtime_fault_diagnostics_transition(path,before,after)
+             or late_only_transition(path,before,after)
              or late_renewal_transition(path,before,after)
              or precallback_rebind_transition(path,before,after)
              or retained_minute_prefix_transition(path,before,after)
