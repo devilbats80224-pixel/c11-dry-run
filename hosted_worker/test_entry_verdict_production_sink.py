@@ -101,7 +101,7 @@ actual = [(x["symbol"], x["phase"], x["reason"]) for x in events if x["schema"] 
 expected = [("TSTONEUSDT", "primary", "NO_PRIMARY_SIGNAL"), ("牛来USDT", "primary", "NO_PRIMARY_SIGNAL")]
 assert actual[:2] == expected, f"C11_PRODUCTION_VERDICT_LOG_MISSING expected={expected!r} actual={actual!r}"
 order_expected = [("TAGLIKEUSDT", "order", stage) for stage in
-                  ("ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE", "ENTRY_FACTS_ATR_UNAVAILABLE",
+                  ("ENTRY_FACTS_PRIMARY_INPUT_MISSING", "ENTRY_FACTS_ATR_UNAVAILABLE",
                    "ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE")]
 assert actual[2:] == order_expected, f"C11_ORDER_FACT_FIRST_DENIAL_MISSING expected={order_expected!r} actual={actual[2:]!r}"
 assert len(events) == 6, "C11_UNAPPROVED_DIAGNOSTIC_EVENT_REACHED_DOCKER"
