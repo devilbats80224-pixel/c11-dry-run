@@ -280,7 +280,17 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                 else:
                     self.entry_journal.acknowledge('entry', pair, plan.decision_ms, opened.orders[0].order_id)
                 self.slots.enter(facts.decision_ms, facts.symbol)
-            publish(pair, order_end, 'order', 'NATIVE_ORDER_SENT' if ok else 'NATIVE_ORDER_NOT_ACCEPTED', enter_tag)
+            if ok:
+                outcome = 'NATIVE_ORDER_SENT'
+            elif guard is None:
+                outcome = 'NATIVE_ORDER_NOT_ACCEPTED'
+            elif not guard['started']:
+                outcome = 'NATIVE_ORDER_DECLINED_BEFORE_EXECUTION'
+            elif not guard['completed']:
+                outcome = 'NATIVE_ORDER_EXECUTION_UNCONFIRMED'
+            else:
+                outcome = 'NATIVE_ORDER_EXECUTION_UNACKNOWLEDGED'
+            publish(pair, order_end, 'order', outcome, enter_tag)
             return ok
         finally:
             self.strategy.entry_plan = None
