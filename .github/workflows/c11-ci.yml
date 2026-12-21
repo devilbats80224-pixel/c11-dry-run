@@ -90,7 +90,7 @@ jobs:
   macos-native-signature:
     if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 8
     outputs:
       merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
@@ -99,6 +99,23 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Require native ARM64 runner and exact candidate
+        run: |
+          gate=release_regressions/macos/check-verifier-runner.sh
+          log="$RUNNER_TEMP/c11-mac-runner-gate.log"
+          if ! { sh release_regressions/macos/test-verifier-runner.sh "$gate" &&
+                 sh "$gate" "$(uname -s)" "$(uname -m)" "$(git rev-parse HEAD)" "$GITHUB_SHA"; } >"$log" 2>&1; then
+            {
+              echo '### macOS native runner preflight failed'
+              echo 'Step: verify runner, exact candidate, and negative guard fixtures.'
+              echo 'Expected: Darwin ARM64 and exact GitHub commit; other platform or commit rejected.'
+              printf 'Actual runner: %s / %s. First confirmed refusal follows.\n' "$(uname -s)" "$(uname -m)"
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Verify pinned Ed25519 and P-256 without installing a service
         run: |
           out="$RUNNER_TEMP/c11-mac-policy-staging"
