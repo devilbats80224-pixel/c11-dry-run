@@ -378,3 +378,39 @@ class AssetProbeVfs(TestCase):
             b.verify_activation_asset_probe('sha256:'+'a'*64,call=lambda _:b'not attested')
         b.verify_activation_asset_probe('sha256:'+'a'*64,
             call=lambda _:b'C11_FINAL_ACTIVATION_ASSETS_PRESENT\n')
+
+class NativeSeedVfs(TestCase):
+    def test_exact_empty_seed_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from runtime_support.paper import a1_fresh_install_bridge as b
+        from runtime_support.paper.a1_supervisor_runtime import _call
+        image='sha256:'+'a'*64
+        volume='c11-fresh-'+'b'*16+'-'+'c'*16+'-state'
+        argv,_=b.seed_and_create_argv(SimpleNamespace(profile_sha256='d'*64),image,volume,'unused')
+        mount=argv.index('--mount')+1
+        for candidate,deadline in (
+            (argv,120),
+            (argv[:mount]+(argv[mount].replace('-state','-control'),)+argv[mount+1:],20),
+            (argv[:mount]+(argv[mount].replace('/c11-paper','/not-paper'),)+argv[mount+1:],20),
+            (argv[:mount]+(argv[mount]+',readonly',)+argv[mount+1:],20),
+            (argv[:mount-1]+('--mount','type=volume,src=extra,dst=/extra')+argv[mount-1:],20),
+            (tuple('bridge' if s=='none' else s for s in argv),20),
+            (tuple('latest' if s==image else s for s in argv),20),
+            (argv[:-1]+('--not-fresh',),20),
+            (('create',image),20), (('start','d'*64),20)):
+            with self.subTest(candidate=candidate), patch(
+                 'runtime_support.paper.a1_supervisor_runtime.subprocess.run',
+                 return_value=SimpleNamespace(returncode=0,stdout=b'exact')) as p:
+                self.assertEqual(_call(candidate),b'exact')
+                self.assertEqual(p.call_args.kwargs['timeout'],deadline)
+
+    def test_seed_timeout_and_missing_token(self):
+        from subprocess import TimeoutExpired
+        from runtime_support.paper import a1_fresh_install_bridge as b
+        def timeout(argv): raise TimeoutExpired(argv,120)
+        with self.assertRaisesRegex(ValueError,'C11_FRESH_NATIVE_SEED_TIMEOUT'):
+            b.verify_seed_receipt(('fixture',),call=timeout)
+        with self.assertRaisesRegex(ValueError,'C11_FRESH_NATIVE_SEED_FAILED'):
+            b.verify_seed_receipt(('fixture',),call=lambda _:b'prefix C11_FRESH_EMPTY_NATIVE_SCHEMA_CREATED')
+        b.verify_seed_receipt(('fixture',),call=lambda _:b'C11_FRESH_EMPTY_NATIVE_SCHEMA_CREATED\n')
