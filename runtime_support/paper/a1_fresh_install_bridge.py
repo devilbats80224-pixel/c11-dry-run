@@ -101,16 +101,34 @@ def verify_activation_asset_probe(image, *, call=_call):
         raise ValueError("C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED")
 
 
+def exact_empty_native_seed(image,state):
+    mount="type=volume,src="+state+",dst=/c11-paper,volume-nocopy"
+    return ("run","--rm","--pull","never",*NONE,"--mount",mount,
+            "--tmpfs","/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700",
+            "--entrypoint","python",image,"-B","/opt/c11_owned_modules/fresh_supervisor_seed.py",
+            "--fresh-empty-native-state")
+
+
+def verify_seed_receipt(argv, *, call=None):
+    if call is None:
+        call=_call
+    try:
+        receipt=call(argv)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("C11_FRESH_NATIVE_SEED_TIMEOUT") from exc
+    except RuntimeError as exc:
+        raise ValueError("C11_FRESH_NATIVE_SEED_FAILED") from exc
+    if b"C11_FRESH_EMPTY_NATIVE_SCHEMA_CREATED" not in receipt.splitlines():
+        raise ValueError("C11_FRESH_NATIVE_SEED_FAILED")
+
+
 def seed_and_create_argv(profile,image,state,authority):
     def m(name,dst,readonly=False):
         return "type=volume,src="+name+",dst="+dst+(",readonly" if readonly else "")+",volume-nocopy"
     rw=("--mount",m(state,"/c11-paper"))
     ro=("--mount",m(VOLUME,"/oi20-docker-publication",True),
         "--mount",m(authority,"/run/c11-paper-supervisor",True))
-    seed=("run","--rm","--pull","never",*NONE,*rw,
-          "--tmpfs","/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700",
-          "--entrypoint","python",image,"-B","/opt/c11_owned_modules/fresh_supervisor_seed.py",
-          "--fresh-empty-native-state")
+    seed=exact_empty_native_seed(image,state)
     create=("create","--pull","never","--network",NETWORK,*NONE[2:],"--restart","no",
             "--label","com.c11.paper-supervisor.install-sha256="+profile.profile_sha256,
             *rw,*ro,image)
@@ -211,8 +229,7 @@ def main(argv):
                       "--opt","device="+str(path),name)).decode().strip()!=name:
                 raise ValueError(DENIED)
         seed,create=seed_and_create_argv(profile,profile.worker_image,namespace+"-state",namespace+"-control")
-        if b"C11_FRESH_EMPTY_NATIVE_SCHEMA_CREATED" not in _call(seed).splitlines():
-            raise ValueError(DENIED)
+        verify_seed_receipt(seed)
         cid=_call(create).decode().strip()
         if not re.fullmatch("[a-f0-9]{64}",cid):
             raise ValueError(DENIED)
@@ -222,7 +239,8 @@ def main(argv):
         return 0
     except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as exc:
         print(str(exc) if str(exc) in {"C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED",
-                                       "C11_FINAL_ACTIVATION_ASSET_CHECK_TIMEOUT"}
+                                       "C11_FINAL_ACTIVATION_ASSET_CHECK_TIMEOUT",
+                                       "C11_FRESH_NATIVE_SEED_TIMEOUT","C11_FRESH_NATIVE_SEED_FAILED"}
               else DENIED,file=sys.stderr)
         return 2
 

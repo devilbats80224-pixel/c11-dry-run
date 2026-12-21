@@ -62,11 +62,27 @@ def _exact_startup_asset_probe(argv):
     return tuple(argv)==exact_activation_asset_probe(argv[-4])
 
 
+def _exact_empty_seed(argv):
+    # The VFS copy budget narrowly applies to the native seed's one new
+    # isolated state volume. Do not widen Docker create/start deadlines.
+    try:
+        image=argv[-4]
+        mount=argv[argv.index("--mount")+1]
+        matched=re.fullmatch(r"type=volume,src=(c11-fresh-[a-f0-9]{16}-[a-f0-9]{16}-state),"
+                             r"dst=/c11-paper,volume-nocopy",mount)
+        if not matched or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
+            return False
+        from .a1_fresh_install_bridge import exact_empty_native_seed
+        return tuple(argv)==exact_empty_native_seed(image,matched.group(1))
+    except (ValueError,IndexError,TypeError):
+        return False
+
+
 def _call(argv, *, merge_stderr=False):
     # A fixed executable and fixed local engine are part of enrollment.
     runner=subprocess.run((DOCKER,"--host","unix:///var/run/docker.sock",*argv),
         stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
-        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=120 if _exact_constructor_preissue(argv) or _exact_startup_asset_probe(argv) else 20)
+        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=120 if _exact_constructor_preissue(argv) or _exact_startup_asset_probe(argv) or _exact_empty_seed(argv) else 20)
     if runner.returncode:
         raise RuntimeError("PAPER_SUPERVISOR_DOCKER_CALL_REFUSED")
     return runner.stdout
