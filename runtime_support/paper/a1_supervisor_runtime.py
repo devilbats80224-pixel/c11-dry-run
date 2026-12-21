@@ -55,11 +55,18 @@ def _exact_constructor_preissue(argv):
         return False
 
 
+def _exact_startup_asset_probe(argv):
+    if len(argv)<4 or type(argv[-4]) is not str or not re.fullmatch(r'sha256:[a-f0-9]{64}', argv[-4]):
+        return False
+    from .a1_fresh_install_bridge import exact_activation_asset_probe
+    return tuple(argv)==exact_activation_asset_probe(argv[-4])
+
+
 def _call(argv, *, merge_stderr=False):
     # A fixed executable and fixed local engine are part of enrollment.
     runner=subprocess.run((DOCKER,"--host","unix:///var/run/docker.sock",*argv),
         stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
-        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=120 if _exact_constructor_preissue(argv) else 20)
+        env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False,timeout=120 if _exact_constructor_preissue(argv) or _exact_startup_asset_probe(argv) else 20)
     if runner.returncode:
         raise RuntimeError("PAPER_SUPERVISOR_DOCKER_CALL_REFUSED")
     return runner.stdout

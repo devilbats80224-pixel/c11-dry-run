@@ -347,3 +347,34 @@ class A1PublicObservation(TestCase):
             self.assertFalse(_state_owners_match(worker,root,True))
             self.assertTrue(_state_owners_match(root,root,False))
             self.assertFalse(_state_owners_match(worker,worker,False))
+
+class AssetProbeVfs(TestCase):
+    def test_exact_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from runtime_support.paper import a1_fresh_install_bridge as b
+        from runtime_support.paper.a1_supervisor_runtime import _call
+        argv=b.exact_activation_asset_probe('sha256:'+'a'*64)
+        for candidate,deadline in (
+            (argv,120),
+            (argv[:-1]+("print('not the verifier')",),20),
+            (argv[:4]+('--mount','type=volume,src=x,dst=/c11-paper')+argv[4:],20),
+            (tuple('bridge' if x=='none' else x for x in argv),20),
+            (argv[:-4]+('latest',)+argv[-3:],20),
+            (('create','sha256:'+'a'*64),20)):
+            with self.subTest(candidate=candidate), patch(
+                'runtime_support.paper.a1_supervisor_runtime.subprocess.run',
+                return_value=SimpleNamespace(returncode=0,stdout=b'expected')) as p:
+                self.assertEqual(_call(candidate),b'expected')
+                self.assertEqual(p.call_args.kwargs['timeout'],deadline)
+
+    def test_timeout_token_and_required_exact_native_success(self):
+        from subprocess import TimeoutExpired
+        from runtime_support.paper import a1_fresh_install_bridge as b
+        def timeout(argv): raise TimeoutExpired(argv,20)
+        with self.assertRaisesRegex(ValueError,'C11_FINAL_ACTIVATION_ASSET_CHECK_TIMEOUT'):
+            b.verify_activation_asset_probe('sha256:'+'a'*64,call=timeout)
+        with self.assertRaisesRegex(ValueError,'C11_FINAL_ACTIVATION_ASSET_CHECK_FAILED'):
+            b.verify_activation_asset_probe('sha256:'+'a'*64,call=lambda _:b'not attested')
+        b.verify_activation_asset_probe('sha256:'+'a'*64,
+            call=lambda _:b'C11_FINAL_ACTIVATION_ASSETS_PRESENT\n')
