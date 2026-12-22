@@ -510,6 +510,34 @@ VOLUME_MODELED_DEPENDENCIES = frozenset(
     path for path in VOLUME_REPLAY_SCOPE if "/sizing/" in path or path.endswith("/c11_native_rules.py")
 )
 
+# Native predecessor operations are not an archived route. Pin this entire
+# leaf delta, then still verify every archive input and transitive closure.
+OPERATIONAL_PREDECESSOR_BASE = 'd6ad6ca653ea25acb6cb3275e655f247ce0a6b05'
+OPERATIONAL_PREDECESSOR_SCOPE = {
+    'hosted_worker/source/c11/paper_runtime.py': (
+        '70d60fd0f297978ab4c94ed203082df8be63329a87797b4ecd94f449ede18143',
+        'f602f08054895c03df40cf9c0e2ceca0468a86cc320ab41899cf3854b9b12004'),
+    'hosted_worker/source/c11_owned_modules/operational_predecessor.py': (
+        None, '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
+    'hosted_worker/source/c11_owned_modules/operational_writer_transfer.py': (
+        None, '485fb56c0dc25e16b45cfae898c283f7299d82c22b4fd7058ff56b7357d4758e'),
+}
+
+
+def operational_predecessor_transition(base, exact, changed, show):
+    if base != OPERATIONAL_PREDECESSOR_BASE or set(changed) != set(OPERATIONAL_PREDECESSOR_SCOPE):
+        return False
+    for path, (before, after) in OPERATIONAL_PREDECESSOR_SCOPE.items():
+        if before is None:
+            if run('git', 'ls-tree', base, '--', path):
+                return False
+        elif sha256(show(base, path)).hexdigest() != before:
+            return False
+        if sha256(show(exact, path)).hexdigest() != after:
+            return False
+    return True
+
+
 def archive_replay_mode(base, exact):
     try:
         verify_scope(base, exact)
@@ -545,8 +573,9 @@ def verify_scope(base,exact,*,fresh_modeled=False):
              and all(VOLUME_REPLAY_SCOPE[path]==(sha256(show(base,path)).hexdigest(),
                                                  sha256(show(exact,path)).hexdigest())
                      for path in changed), 'ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH')
+    startup_exact = not fresh_modeled and operational_predecessor_transition(base,exact,changed,show)
     for path in sorted(set(changed)-ALLOWED):
-        if fresh_modeled:
+        if fresh_modeled or startup_exact:
             continue
         if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
             # Current protected main already contains the signed fresh

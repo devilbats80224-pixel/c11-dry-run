@@ -89,9 +89,16 @@ def _exclusive_fdinfo(descriptor):
     if fcntl.fcntl(descriptor,fcntl.F_GETFL)&os.O_ACCMODE!=os.O_RDWR:
         raise ValueError('C11_INHERITED_WRITER_ACCESS_REFUSED')
     lines=Path(f'/proc/self/fdinfo/{descriptor}').read_text().splitlines()
-    rows=[re.fullmatch(r'lock:\s+\d+: FLOCK ADVISORY WRITE \d+ ([a-fA-F0-9]+):([a-fA-F0-9]+):(\d+) 0 EOF',k)
-          for k in lines if k.startswith('lock:')]
-    if len(rows)!=1 or rows[0] is None or (int(rows[0][1],16),int(rows[0][2],16),int(rows[0][3]))!=(
+    rows=[line.split() for line in lines if line.startswith('lock:')]
+    if len(rows)!=1:
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+    row=rows[0]
+    if (len(row)!=9 or row[0]!='lock:' or not re.fullmatch(r'[0-9]+:',row[1])
+            or row[2:5]!=['FLOCK','ADVISORY','WRITE']
+            or not re.fullmatch(r'[1-9][0-9]*',row[5]) or row[7:]!=['0','EOF']):
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+    identity=re.fullmatch(r'([a-fA-F0-9]+):([a-fA-F0-9]+):([0-9]+)',row[6])
+    if identity is None or (int(identity[1],16),int(identity[2],16),int(identity[3]))!=(
             os.major(t.st_dev),os.minor(t.st_dev),t.st_ino):
         raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
 

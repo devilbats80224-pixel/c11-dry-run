@@ -1,14 +1,32 @@
 import fcntl
 import os
 import sys
+from types import SimpleNamespace
 from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
 import unittest
-from paper_runtime import PaperState
+from paper_runtime import PaperState, _exclusive_fdinfo
 
 class NativeInheritedWriter(unittest.TestCase):
+    def test_native_fdinfo_kernel_whitespace_and_exact_identity(self):
+        valid='lock:\t1: FLOCK  ADVISORY  WRITE 5 00:01:7349 0 EOF'
+        with patch('paper_runtime.os.fstat',return_value=SimpleNamespace(
+                st_dev=os.makedev(0,1),st_ino=7349)), \
+             patch('paper_runtime.fcntl.fcntl',return_value=os.O_RDWR), \
+             patch('paper_runtime.Path.read_text',return_value=valid) as read:
+            _exclusive_fdinfo(5)
+            for invalid in (
+                valid.replace('WRITE','READ'), valid.replace('WRITE 5','WRITE 0'),
+                valid.replace('00:01:7349','00:01:7350'), valid.replace('0 EOF','1 EOF'),
+                valid+'\n'+valid, '', valid.replace('FLOCK','POSIX'),
+            ):
+                with self.subTest(invalid=invalid):
+                    read.return_value=invalid
+                    with self.assertRaisesRegex(ValueError,'C11_INHERITED_WRITER_NOT_EXCLUSIVE'):
+                        _exclusive_fdinfo(5)
+
     def test_native_worker_uses_existing_open_file_description(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'writer'
