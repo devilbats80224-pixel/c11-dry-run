@@ -1398,7 +1398,7 @@ if [ -n "$nov_partition" ] && [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
             exit 1
         fi
         cat "$log"
-        python3 -I -B "$d/c11_fresh_modeled_receipt.py" write "$effective_merge" "$log" "$C11_FRESH_MODELED_RECEIPTS" "$nov_partition"
+        python3 -I -B "$d/c11_fresh_modeled_receipt.py" write "$effective_merge" "$log" "$C11_FRESH_MODELED_RECEIPTS" "$nov_partition" "$image" "${GITHUB_RUN_ATTEMPT:?expected exact attempt}"
         echo "C11_ARCHIVED_NOVEMBER_PRIMARY_ONLY_REBOUND $nov_partition"
     else
         echo "C11_ARCHIVED_NOVEMBER_EVIDENCE_REBOUND $nov_partition"

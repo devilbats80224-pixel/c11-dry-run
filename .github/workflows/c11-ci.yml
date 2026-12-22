@@ -621,7 +621,7 @@ jobs:
               reuse) ;;
               fresh-modeled)
                 test -z "$REUSE_SHA" && test "$CASE_RESULT" = success &&
-                python3 -I -B hosted_worker/c11_fresh_modeled_receipt.py verify "$GITHUB_SHA" "$RUNNER_TEMP/c11-fresh-modeled"
+                python3 -I -B hosted_worker/c11_fresh_modeled_receipt.py verify "$GITHUB_SHA" "$RUNNER_TEMP/c11-fresh-modeled" "$GITHUB_RUN_ATTEMPT"
                 ;;
               *) return 1 ;;
             esac

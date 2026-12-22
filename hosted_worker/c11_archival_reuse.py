@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 import re
+import subprocess
 import sys
 
 from c11_doc_fast_proof import (
@@ -11,6 +12,7 @@ from c11_doc_fast_proof import (
     review_remote_base, run,
 )
 from c11_hist_replay_change_audit import checkout, describe
+from c11_fresh_modeled_receipt import from_job_log
 
 PARTS=('cached-blank','pinned-remote-stale','auto-stale','prepared-return',
        'early-roster-return','mixed-blank','mixed-unusable','warm-terminal-gap')
@@ -668,6 +670,56 @@ def prior_jobs(proof):
     checked_october(logs('cached-stale'))
 
 
+def review_protected_volume_modeled_anchor(base):
+    """Re-use only the authentic fresh modeled run of the protected PR."""
+    pr=gh('pulls/296')
+    anchor=pr.get('merge_commit_sha')
+    need(pr.get('merged') is True and type(anchor) is str and SHA.fullmatch(anchor)
+         and pr.get('base',{}).get('ref')=='main'
+         and pr.get('base',{}).get('repo',{}).get('full_name')==REPO
+         and pr.get('head',{}).get('repo',{}).get('full_name')==REPO,
+         'ARCHIVE_VOLUME_PROMOTION_MERGE_NOT_PROVED')
+    # The reviewed first parent, six exact pairs, and closed input/import
+    # checks are the same as the original fresh-modeled candidate admission.
+    need(run('git','rev-parse',anchor+'^1').decode().strip()==VOLUME_REPLAY_BASE,
+         'ARCHIVE_VOLUME_PROMOTION_FIRST_PARENT')
+    verify_scope(VOLUME_REPLAY_BASE,anchor,fresh_modeled=True)
+    verify_scope(anchor,base)
+    proof=review_remote_base(anchor,protected_tip=base)
+    exact=proof['tested_source']
+    attempt=proof['baseline_attempt']
+    job_result=gh(f"actions/runs/{proof['baseline_run']}/attempts/{attempt}/jobs?per_page=100")
+    jobs=job_result['jobs']
+    need(len(jobs)==job_result['total_count']<=100,'ARCHIVE_VOLUME_PROMOTION_JOB_INVENTORY')
+
+    def one_job(name):
+        found=[j for j in jobs if j.get('name')==name]
+        need(len(found)==1 and (found[0].get('status'),found[0].get('conclusion'))==
+             ('completed','success') and type(found[0].get('id')) is int,
+             'ARCHIVE_VOLUME_PROMOTION_REQUIRED_JOB')
+        job=found[0]
+        output=run('gh','api','--allow-escape-sequences',API+'/actions/jobs/'+str(job['id'])+'/logs').decode()
+        need(parse_checkout_sha(output)==exact,'ARCHIVE_VOLUME_PROMOTION_WRONG_CHECKOUT')
+        return job['id'], output
+
+    builder_id,built=one_job(BUILD)
+    images=re.findall(r'(?m)^\S+ C11_EXACT_REPLAY_IMAGE (sha256:[0-9a-f]{64}) [0-9a-f]{64}\s*$',built)
+    need(len(images)==1,'ARCHIVE_VOLUME_PROMOTION_IMAGE_MISSING')
+    image=images[0]
+
+    def partition(item):
+        part,name=item
+        job_id,log=one_job(f'C11 replay ({name})')
+        row=from_job_log(log,exact,part,image,attempt)
+        return dict(job_id=job_id,**row)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows=list(pool.map(partition,enumerate(PARTS)))
+    need(len({r['job_id'] for r in rows})==8,'ARCHIVE_VOLUME_PROMOTION_DUPLICATE_JOB')
+    return dict(protected_merge=anchor,tested_source=exact,run=proof['baseline_run'],
+                attempt=attempt,image=image,build_job_id=builder_id,modeled=rows)
+
+
 def anchor_through_protected_lineage(base, current_receipt):
     """Reuse fresh history only when the exact archived inputs still match."""
     if base==FRESH_ANCHOR:
@@ -681,7 +733,18 @@ def anchor_through_protected_lineage(base, current_receipt):
     lineage=run('git','rev-list','--first-parent',base).decode('ascii').splitlines()
     need(lineage and lineage[0]==base and lineage.count(FRESH_ANCHOR)==1,
          'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
-    verify_scope(FRESH_ANCHOR,base)
+    try:
+        verify_scope(FRESH_ANCHOR,base)
+    except ValueError as error:
+        if str(error) not in ('C11_DOC_FAST_ARCHIVE_RUNTIME_SCOPE_CHANGED',
+                              'C11_DOC_FAST_ARCHIVE_REACHABLE_MODULE_CHANGED'):
+            raise
+        promote=review_protected_volume_modeled_anchor(base)
+        # Preserve the earlier authenticated evidence for unaffected October
+        # and continuous-primary. Never treat its old modeled rows as current.
+        archived=review_fresh_history_anchor()
+        print('C11_PROTECTED_FRESH_MODELED_BINDING_V1',json.dumps(promote,sort_keys=True))
+        return dict(archived,modeled_anchor=promote['protected_merge'])
     return review_fresh_history_anchor()
 
 
@@ -737,7 +800,7 @@ def main():
             with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as f:
                 f.write(f'archived_sha={exact}\narchive_mode={mode}\n')
         print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'],mode)
-    except (ValueError,OSError,KeyError,IndexError,TypeError) as error:
+    except (ValueError,OSError,KeyError,IndexError,TypeError,subprocess.SubprocessError) as error:
         print('C11_NO_VALID_ARCHIVE_RECEIPTS',error,file=sys.stderr)
         return 2
     return 0

@@ -53,6 +53,65 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.archive_replay_mode(base,exact)
 
+    def test_protected_modeled_promotion_requires_exact_attempt_checkout_and_image(self):
+        import json
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        from c11_fresh_modeled_receipt import LOG_RECEIPT, OI, SOURCE
+        base, anchor, tested = ('a'*40, 'b'*40, 'c'*40)
+        image = 'sha256:'+'d'*64
+        stamp = '2026-01-01T00:00:00Z '
+        jobs = [dict(id=i, name=n, status='completed', conclusion='success')
+                for i,n in enumerate([mod.BUILD,*(f'C11 replay ({n})' for n in mod.PARTS)],1)]
+        verified = dict(tested_source=tested, baseline_run=99, baseline_attempt=3)
+        pr = dict(merged=True, merge_commit_sha=anchor,
+                  base=dict(ref='main',repo=dict(full_name=mod.REPO)),
+                  head=dict(repo=dict(full_name=mod.REPO)))
+
+        def develop(*, change=None):
+            def gh(path):
+                if path=='pulls/296':
+                    return pr
+                assert path=='actions/runs/99/attempts/3/jobs?per_page=100'
+                return dict(total_count=len(jobs),jobs=jobs)
+            def run(*args):
+                if args[0]=='git':
+                    assert args==('git','rev-parse',anchor+'^1')
+                    return (('e'*40 if change=='parent' else mod.VOLUME_REPLAY_BASE)+'\n').encode()
+                id_=int(args[-1].split('/')[-2])
+                checkout=('e'*40 if change=='checkout' and id_==2 else tested)
+                if id_==1:
+                    line='C11_EXACT_REPLAY_IMAGE '+image+' '+'0'*64
+                else:
+                    row=dict(exact=tested,partition=id_-2,trace_sha256='f'*64,
+                             image=image,attempt=3,source_pin=SOURCE,oi_pin=OI)
+                    if id_==2 and change=='attempt':
+                        row['attempt']=2
+                    if id_==2 and change=='image':
+                        row['image']='sha256:'+'e'*64
+                    line=LOG_RECEIPT+json.dumps(row)
+                    if id_==2 and change=='missing':
+                        line='no receipt'
+                return (stamp+checkout+'\n'+stamp+line+'\n').encode()
+
+            with patch.object(mod,'gh',side_effect=gh), patch.object(mod,'run',side_effect=run), \
+                    patch.object(mod,'verify_scope') as guard, \
+                    patch.object(mod,'review_remote_base',return_value=verified) as review, \
+                    patch.object(mod,'parse_checkout_sha',side_effect=lambda s:s.splitlines()[0].split()[1]):
+                out=mod.review_protected_volume_modeled_anchor(base)
+                self.assertEqual(guard.call_count,2)
+                review.assert_called_once_with(anchor,protected_tip=base)
+                return out
+
+        self.assertEqual(len(develop()['modeled']),8)
+        for change,error in (
+            ('parent','FIRST_PARENT'), ('checkout','WRONG_CHECKOUT'),
+            ('attempt','WRONG_OR_DUPLICATE_RECEIPT'), ('image','WRONG_OR_DUPLICATE_RECEIPT'),
+            ('missing','JOB_RECEIPT_MISSING'),
+        ):
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,error):
+                develop(change=change)
+
     def test_october_actual_callback_count(self):
         good="2026-12-05T00:00:00Z C11_OCT_DAY_ZERO_INDEPENDENT_TRACE_COUNTS {'NOT_DUE': 3024} 700\n"
         checked_october(good)

@@ -17,3 +17,6 @@
 
 ## 受影響的歷史驗收
 共同 sizing 相依只改到 11 月 modeled NW5／sweep 的可達來源。10 月與 11 月 continuous primary 只在原保護回執和未變更來源都符合時沿用；11 月 modeled 的八個分割全部必須在本次精確 ARM64 封裝重跑。每份同輪收據包含候選提交與獨立讀回的軌跡指紋；少一份、重複、錯分割或錯版本均不可通過。未接受舊 modeled 結果作為這次證據。
+
+## 後續沿用與證據保存
+後續 PR 由受保護 main 的第一父系找到已合併的 #296，重驗原父版、精確六項內容指紋、受保護合併樹和當次獨立通過的封裝。8 個具名原生重跑工作的同輪日誌必須各有唯一收據，對上封裝工作記錄的映像指紋、測試提交、執行輪次、資料摘要與分割；源圖不變才沿用。此流程不依賴兩日到期的矩陣暫存檔。行動紀錄仍會依平台保留期限清除；到期前可在具 GitHub 讀取權的受保護 checkout 執行 `PYTHONPATH=hosted_worker python3 -B -c 'import c11_archival_reuse as v; import json; print(json.dumps(v.review_protected_volume_modeled_anchor(v.run("git","rev-parse","HEAD").decode().strip()),sort_keys=True))'`，另走受保護 PR、獨立審核後保留該無帳本摘要。尚未驗收的長期媒介不替代日誌；若日誌已不可讀，必須重新驗證，不沿用未證實資料。
