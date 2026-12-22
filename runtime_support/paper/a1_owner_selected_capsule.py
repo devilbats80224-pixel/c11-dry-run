@@ -14,6 +14,7 @@ import stat
 
 from .a1_owner_enrollment_plan import _read_fixed_owner_record, _canonical
 from .a1_owner_daemon_inventory import installed_snapshot
+from .a1_owner_public_signature import pinned_keys, verify_capsule_signatures
 
 DENIED='PAPER_OWNER_SELECTED_CAPSULE_REFUSED'
 RESERVATION='account-transition.lock'
@@ -82,6 +83,7 @@ def _check_capsule_payload(raw, policy, now_ms):
             and grant['issued_ms']<=now_ms<grant['expires_ms']<=grant['issued_ms']+120000)
     for field in ('epoch','role','control','reservation','cid','image','prior_cid','old_image','backup_sha','bootproof_sha'):
         require(grant.get(field)==policy[field] and (field=='reservation' or boot.get(field)==policy[field]))
+    return outer
 
 
 def _create_exact(directory, name, bytes_):
@@ -96,6 +98,57 @@ def _create_exact(directory, name, bytes_):
     os.fsync(directory)
 
 
+
+def _owner_pointer(directory, name, cap):
+    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=directory)
+    try:
+        a=os.fstat(fd)
+        raw=os.pread(fd,cap+1,0)
+        b=os.fstat(fd)
+        require(stat.S_ISREG(a.st_mode) and a.st_uid==0 and a.st_gid==2000 and a.st_nlink==1
+                and stat.S_IMODE(a.st_mode)==0o440 and 0<len(raw)==a.st_size<=cap
+                and (a.st_size,a.st_mtime_ns,a.st_ctime_ns)==(b.st_size,b.st_mtime_ns,b.st_ctime_ns)
+                and os.path.samestat(a,os.stat(name,dir_fd=directory,follow_symlinks=False)))
+        return raw,(a.st_dev,a.st_ino,a.st_mtime_ns,a.st_ctime_ns)
+    finally:
+        os.close(fd)
+
+
+def _advance_verified_hold(review, control, policy, recheck, inventory):
+    desired=(policy['grant_sha']+'\n').encode()
+    if policy['role']=='candidate':
+        _create_exact(control,HOLD,desired)
+        return
+    retired=_read_fixed_owner_record(review,'verified-retired-selected-capsule.json')
+    require(set(retired)=={'schema','epoch','old_grant_sha','old_capsule_sha','old_selected_cid',
+                          'new_grant_sha','new_backup_sha','census_sha'}
+            and retired['schema']=='C11_OWNER_SELECTED_PRIOR_RETIRED_V1'
+            and all(type(retired[k]) is str and HEX.fullmatch(retired[k]) for k in
+                    ('old_grant_sha','old_capsule_sha','old_selected_cid'))
+            and retired['old_selected_cid']==policy['prior_cid']
+            and retired['epoch']==policy['epoch'] and retired['new_grant_sha']==policy['grant_sha']
+            and retired['new_backup_sha']==policy['backup_sha'] and retired['census_sha']==policy['census_sha']
+            and retired['old_grant_sha']!=policy['grant_sha'])
+    prior=[engine['containers'][retired['old_selected_cid']] for engine in inventory.values()
+           if retired['old_selected_cid'] in engine['containers']]
+    require(len(prior)==1 and prior[0][0]=='exited')
+    old_pointer=_owner_pointer(control,HOLD,65)
+    require(old_pointer[0]==(retired['old_grant_sha']+'\n').encode())
+    old_capsule,_=_owner_pointer(control,FILE.format(retired['old_grant_sha']),19000)
+    require(sha256(old_capsule).hexdigest()==retired['old_capsule_sha'])
+    # Keep both the old capsule and a durable literal copy of its pointer.
+    _create_exact(control,'operational-selected.'+retired['old_grant_sha']+'.retired-hold',old_pointer[0])
+    staged='operational-selected.'+policy['grant_sha']+'.next-hold'
+    _create_exact(control,staged,desired)
+    recheck()
+    # All sanctioned pointer writers require this same physical EX OFD.
+    # Compare the actual old inode/content, then atomically install new.
+    require(_owner_pointer(control,HOLD,65)==old_pointer)
+    os.replace(staged,HOLD,src_dir_fd=control,dst_dir_fd=control)
+    os.fsync(control)
+    require(_owner_pointer(control,HOLD,65)[0]==desired)
+
+
 def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_cutover):
     """Root-only last step before starting the selected stopped instance.
 
@@ -108,13 +161,13 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
     control,reservation=_same_physical_owner_lease(control_fd,reservation_fd)
     policy=_read_fixed_owner_record(review_fd,'verified-operational-capsule-readback.json')
     required={'schema','epoch','role','control','reservation','capsule_sha','grant_sha',
-              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha'}
+              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin'}
     require(set(policy)==required and policy['schema']=='C11_OWNER_SELECTED_VERIFIED_CAPSULE_V1'
             and policy['role'] in ('candidate','rollback') and policy['control']==control
             and policy['reservation']==reservation
             and type(policy['epoch']) is str and re.fullmatch(r'[a-f0-9]{32}',policy['epoch'])
             and all(type(policy[k]) is str and HEX.fullmatch(policy[k]) for k in
-                    ('capsule_sha','grant_sha','cid','image','prior_cid','old_image','backup_sha','bootproof_sha','census_sha')))
+                    ('capsule_sha','grant_sha','cid','image','prior_cid','old_image','backup_sha','bootproof_sha','census_sha','trust_pin')))
     actual_keys=required-{'schema','capsule_sha','grant_sha','daemon_identities'}
     require(type(verified_cutover) is dict and set(verified_cutover)==actual_keys
             and all(verified_cutover[k]==policy[k] for k in actual_keys))
@@ -129,14 +182,17 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
         # is never accepted as a universal writer fence.
         actual=installed_snapshot(pins)
         require(sha256(_canonical(actual)).hexdigest()==policy['census_sha'])
+        return actual
     recheck()
     blob=_readonly_capsule(review_fd,policy['capsule_sha'])
-    _check_capsule_payload(blob,policy,time.time_ns()//1_000_000)
+    parsed=_check_capsule_payload(blob,policy,time.time_ns()//1_000_000)
+    anchor=_read_fixed_owner_record(review_fd,'verified-standing-public-trust.json')
+    verify_capsule_signatures(parsed,*pinned_keys(anchor,policy['trust_pin'],_canonical))
     # Retain the immutable capsule by content; activate only its digest
     # pointer after repeated owner/census proof. A prior HOLD never overwritten.
     name=FILE.format(policy['grant_sha'])
     _create_exact(control_fd,name,blob)
-    recheck()
-    _create_exact(control_fd,HOLD,(policy['grant_sha']+'\n').encode())
+    census=recheck()
+    _advance_verified_hold(review_fd,control_fd,policy,recheck,census)
     recheck()
     return policy['grant_sha']

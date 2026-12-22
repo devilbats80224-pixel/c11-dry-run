@@ -14,9 +14,9 @@ import stat
 HEX=re.compile(r"[0-9a-f]{64}",re.ASCII)
 
 
-def stage_reviewed_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
+def _stage_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
                            stage_pin_bytes, approved_stage_pin_sha256,
-                           account_profile_bytes=None, approved_account_profile_sha256=None):
+                           account_profile_bytes=None, approved_account_profile_sha256=None, selected=None):
     def matched(raw,pin,cap):
         return (type(raw) is bytes and 0<len(raw)<=cap and type(pin) is str
                 and HEX.fullmatch(pin) and sha256(raw).hexdigest()==pin)
@@ -76,6 +76,15 @@ def stage_reviewed_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
         # Immutable link/readback only; host install authority separately proves
         # this bytes hash from canonical root-owned staged inode evidence.
         out.append(("account-reservation.json",account_profile_bytes))
+    if selected is not None:
+        # Only the fixed protected selected-role reader calls this internal
+        # branch, after matching its independent owner/signer review.
+        if not account_configured or fields.get("STANDING_TRUST_SHA") is not None:
+            raise PermissionError("PAPER_SUPERVISOR_OVERLAY_SELECTED_REFUSED")
+        role, scope_raw, scope_pin, trust_raw, trust_pin=selected
+        advanced+=f"OPERATIONAL_SELECTED_ROLE={role!r}\nOPERATIONAL_SCOPE_SHA={scope_pin!r}\nSTANDING_TRUST_SHA={trust_pin!r}\n".encode()
+        out[1]=("stage_pin.py",advanced)
+        out.extend([("operational_selected_scope.json",scope_raw),("standing_public_trust.json",trust_raw)])
     result={}
     for name,value in out:
         fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,
@@ -87,6 +96,16 @@ def stage_reviewed_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
         result[name]=sha256(value).hexdigest()
     os.fsync(out_fd)
     return result
+
+
+def stage_reviewed_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
+                           stage_pin_bytes, approved_stage_pin_sha256,
+                           account_profile_bytes=None, approved_account_profile_sha256=None):
+    """Ordinary owner staging never grants a selected admission role."""
+    return _stage_overlay(
+        out_fd=out_fd,profile_bytes=profile_bytes,approved_profile_sha256=approved_profile_sha256,
+        stage_pin_bytes=stage_pin_bytes,approved_stage_pin_sha256=approved_stage_pin_sha256,
+        account_profile_bytes=account_profile_bytes,approved_account_profile_sha256=approved_account_profile_sha256)
 
 
 def stage_owner_reviewed_overlay(*, out_fd, review_directory_fd, observed_account,
@@ -115,4 +134,64 @@ def stage_owner_reviewed_overlay(*, out_fd, review_directory_fd, observed_accoun
         out_fd=out_fd,profile_bytes=profile_bytes,approved_profile_sha256=approved_profile_sha256,
         stage_pin_bytes=stage_pin_bytes,approved_stage_pin_sha256=approved_stage_pin_sha256,
         account_profile_bytes=body,approved_account_profile_sha256=review["account_sha"])
+    return dict(staged=outputs,owner_review_sha=review["review_sha"],activation_authorized=False)
+
+
+def stage_selected_owner_overlay(*, out_fd, review_directory_fd, observed_account,
+                                verified_stage_facts, now_ms, profile_bytes, approved_profile_sha256,
+                                stage_pin_bytes, approved_stage_pin_sha256):
+    """Stage only existing independently approved purpose and public trust.
+
+    The selected grant/instance and final derived image are strictly later,
+    verified by the owner publisher. No signature is issued by this path.
+    """
+    from .a1_owner_enrollment_plan import _read_fixed_owner_record, _canonical, checked_owner_review
+    denied="PAPER_SUPERVISOR_OVERLAY_SELECTED_REFUSED"
+    def require(ok):
+        if not ok:
+            raise PermissionError(denied)
+    require(os.geteuid()==0 and observed_account.get("activation_authorized") is False
+            and type(verified_stage_facts) is dict and "account_sha" not in verified_stage_facts)
+    account_raw=observed_account["profile"]
+    account=observed_account["sha"]
+    require(sha256(account_raw).hexdigest()==account)
+    review=checked_owner_review(review_directory_fd,actual=verified_stage_facts|dict(account_sha=account),
+                                now_ms=now_ms)
+    policy=_read_fixed_owner_record(review_directory_fd,"approved-selected-overlay.json")
+    scope=_read_fixed_owner_record(review_directory_fd,"verified-operational-role.json")
+    trust=_read_fixed_owner_record(review_directory_fd,"verified-standing-public-trust.json")
+    capsule,trust_bytes=_canonical(scope),_canonical(trust)
+    require(set(policy)=={"schema","review_sha","role","scope_envelope_sha","role_pin","trust_pin",
+                          "approved_profile_sha","stage_pin_sha","epoch","account","old_image"}
+            and policy["schema"]=="C11_OWNER_SELECTED_OVERLAY_APPROVAL_V1"
+            and policy["review_sha"]==review["review_sha"] and policy["account"]==account
+            and policy["approved_profile_sha"]==approved_profile_sha256
+            and policy["stage_pin_sha"]==approved_stage_pin_sha256
+            and policy["epoch"]==verified_stage_facts["epoch"]
+            and policy["old_image"]==verified_stage_facts["previous_image"]
+            and policy["role"] in ("candidate","rollback")
+            and sha256(capsule).hexdigest()==policy["scope_envelope_sha"]
+            and sha256(trust_bytes).hexdigest()==policy["trust_pin"]
+            and set(scope)=={"role","signature","policy_signature"}
+            and set(trust)=={"schema","release_public_key","policy_public_key","scope_digest","ledger_digest"}
+            and trust["schema"]=="C11_STANDING_ENTRY_TRUST_V1"
+            and trust["release_public_key"]!=trust["policy_public_key"])
+    require(all(type(scope[k]) is str and re.fullmatch(r"(?:[a-f0-9]{2})+",scope[k])
+                for k in scope))
+    from .a1_owner_public_signature import pinned_keys, verify_role_signature
+    role_raw=verify_role_signature(scope,*pinned_keys(trust,policy["trust_pin"],_canonical))
+    role=json.loads(role_raw)
+    installed=json.loads(profile_bytes)
+    require(_canonical(role)==role_raw and sha256(role_raw).hexdigest()==policy["role_pin"]
+            and role["schema"]=="C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1"
+            and role["role"]==policy["role"] and role["epoch"]==policy["epoch"]
+            and "sha256:"+role["old_image"]==policy["old_image"]
+            and role["install_sha"]==approved_profile_sha256 and role["reservation_sha"]==account
+            and role["runtime"]==installed["manifest"] and role["catalog"]==installed["catalog"]
+            and role["scope_digest"]==trust["scope_digest"])
+    outputs=_stage_overlay(
+        out_fd=out_fd,profile_bytes=profile_bytes,approved_profile_sha256=approved_profile_sha256,
+        stage_pin_bytes=stage_pin_bytes,approved_stage_pin_sha256=approved_stage_pin_sha256,
+        account_profile_bytes=account_raw,approved_account_profile_sha256=account,
+        selected=(role["role"],capsule,policy["role_pin"],trust_bytes,policy["trust_pin"]))
     return dict(staged=outputs,owner_review_sha=review["review_sha"],activation_authorized=False)

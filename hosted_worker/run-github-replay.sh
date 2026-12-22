@@ -535,6 +535,9 @@ $reservation_import_check" /opt); then
           test_paper_docker_native_lock.py)
             set -- --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700
             ;;
+          test_operational_selected_grant.py)
+            set -- --mount "type=bind,src=$d/../runtime_support/paper/a1_owner_public_signature.py,dst=/owner-signature-verifier.py,readonly"
+            ;;
           test_standing_release_gate.py)
             set -- --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/test_standing_release_receipt.py,readonly"
             ;;

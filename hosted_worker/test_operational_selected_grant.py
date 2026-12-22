@@ -2,6 +2,7 @@ from contextlib import nullcontext
 import fcntl
 from hashlib import sha256
 import os
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 import sqlite3
@@ -67,6 +68,19 @@ class SelectedGrant(unittest.TestCase):
         data=canonical(boot)
         proof=owner.sign(selected.BOOT_DOMAIN+data)
         self.assertEqual(selected.verify_boot(data,proof,policy=policy,row=row,grant_sha=grant_sha),boot)
+        host=runpy.run_path('/owner-signature-verifier.py')
+        grant=canonical(row)
+        outer=dict(grant=grant.hex(),signature=signer.sign(selected.DOMAIN+grant).hex(),
+                   boot=data.hex(),boot_signature=proof.hex())
+        host['verify_capsule_signatures'](outer,public,policy)
+        self.assertEqual(host['verify_role_signature'](
+            dict(role=body.hex(),signature=signature.hex(),policy_signature=policy_signature.hex()),public,policy),body)
+        for corrupt in (outer|{'signature':'11'},outer|{'boot_signature':'22'},
+                        outer|{'boot_signature':signer.sign(selected.BOOT_DOMAIN+data).hex()},
+                        outer|{'boot':canonical(boot|{'image':'b'*64}).hex()}):
+            with self.subTest(corrupt=set(corrupt)),self.assertRaises(PermissionError):
+                host['verify_capsule_signatures'](corrupt,public,policy)
+
         for k in ('image','prior_cid','old_image','backup_sha','bootproof_sha'):
             with self.subTest(field=k),self.assertRaisesRegex(Hold,selected.DENIED):
                 selected.verify_boot(data,proof,policy=policy,row=row|{k:'a'*64},grant_sha=grant_sha)
