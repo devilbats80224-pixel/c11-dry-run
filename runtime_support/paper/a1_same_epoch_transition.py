@@ -38,6 +38,12 @@ def _subject(doc, *, epoch, account):
              ("configuration_sha",r"[0-9a-f]{64}"),("bootproof_sha",r"[0-9a-f]{64}"))))
 
 
+def _checkpoint(proof, account):
+    need(type(proof) is dict and set(proof)=={"account","restore_sha","activation_authorized"}
+         and proof["account"]==account and proof["activation_authorized"] is False
+         and type(proof["restore_sha"]) is str and re.fullmatch(r"[0-9a-f]{64}",proof["restore_sha"]))
+
+
 def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservation, epoch, attempt,
                            account, old, candidate, rollback, observe, stop,
                            protect, start, verify_native, verify_custody):
@@ -52,7 +58,7 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
          type(attempt) is int and attempt>0 and type(account) is str and re.fullmatch(r"[0-9a-f]{64}",account))
     for s in (old,candidate,rollback): _subject(s,epoch=epoch,account=account)
     need(len({s["cid"] for s in (old,candidate,rollback)})==3
-         and len({s["image"] for s in (old,candidate,rollback)})==3
+         and old["image"]!=candidate["image"] and candidate["image"]!=rollback["image"]
          and old["strategy_sha"]==rollback["strategy_sha"]
          and old["configuration_sha"]==rollback["configuration_sha"]
          and len({s["approval_sha"] for s in (old,candidate,rollback)})==3
@@ -68,32 +74,44 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
         fcntl.flock(reservation_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         need(verify_custody(old,candidate,rollback) is True and
              observe()==dict(only=old["cid"],account=account,writer=True))
+        # This specimen has no trusted reconciliation reader. Deny every
+        # subsequent attempt, even with a different number, after an intent.
+        need(not any(name.startswith(epoch+".") for name in os.listdir(journal_fd)))
         _record(journal_fd,epoch,attempt,"stop-intent",old)
         stop(old)
-        need(observe()==dict(only=None,account=account,writer=False))
+        quiescent=dict(only=None,account=account,writer=False)
+        selected=dict(only=candidate["cid"],account=account,writer=True)
+        need(observe()==quiescent)
         proof=protect(old)
-        need(type(proof) is dict and set(proof)=={"account","restore_sha","activation_authorized"}
-             and proof["account"]==account and proof["activation_authorized"] is False
-             and type(proof["restore_sha"]) is str and re.fullmatch(r"[0-9a-f]{64}",proof["restore_sha"]))
+        _checkpoint(proof,account)
         _record(journal_fd,epoch,attempt,"prepared",proof)
         _record(journal_fd,epoch,attempt,"candidate-intent",candidate)
-        start(candidate,proof)
-        if (observe()==dict(only=candidate["cid"],account=account,writer=True)
-                and verify_native(candidate,proof) is True):
+        started=False
+        try:
+            start(candidate,proof)
+            started=True
+        except (OSError, TimeoutError):
+            # Launch transport failure is not authority to infer its result.
+            pass
+        current=observe()
+        if started and current==selected and verify_native(candidate,proof) is True:
             _record(journal_fd,epoch,attempt,"candidate-native",candidate)
             return "candidate"
-        # No automatic rollback from unknown/mismatched holder or equivocal
-        # data. Only the exact selected candidate may be stopped.
-        need(observe()==dict(only=candidate["cid"],account=account,writer=True))
-        _record(journal_fd,epoch,attempt,"rollback-stop-intent",candidate)
-        stop(candidate)
-        need(observe()==dict(only=None,account=account,writer=False))
+        need(current==selected or current==quiescent)
+        if current==selected:
+            _record(journal_fd,epoch,attempt,"rollback-stop-intent",candidate)
+            stop(candidate)
+        need(observe()==quiescent)
+        # The current account may legitimately have advanced. Capture and
+        # independently verify its current state; never restore the old bytes.
         post=protect(candidate)
-        need(post==proof and verify_custody(old,candidate,rollback) is True)
+        _checkpoint(post,account)
+        need(verify_custody(old,candidate,rollback) is True and observe()==quiescent)
+        _record(journal_fd,epoch,attempt,"rollback-verified-current",post)
         _record(journal_fd,epoch,attempt,"rollback-intent",rollback)
-        start(rollback,proof)
+        start(rollback,post)
         need(observe()==dict(only=rollback["cid"],account=account,writer=True)
-             and verify_native(rollback,proof) is True)
+             and verify_native(rollback,post) is True)
         _record(journal_fd,epoch,attempt,"rollback-native",rollback)
         return "rollback"
     finally:

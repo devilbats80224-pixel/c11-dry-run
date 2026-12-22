@@ -13,7 +13,7 @@ A='a'*64
 @unittest.skipUnless(hasattr(os,'fork'),'native process lock fixture')
 class Maintenance(unittest.TestCase):
     def test_actual_processes_same_account_success_rollback_and_refusal(self):
-        for outcome in ('candidate','rollback','unverified'):
+        for outcome in ('candidate','rollback','start-error','no-holder','unknown-holder','unverified'):
             with self.subTest(outcome=outcome),tempfile.TemporaryDirectory() as t:
                 p=Path(t);writer=p/'writer';writer.touch()
                 reserve=p/'account-transition.lock';reserve.touch()
@@ -55,7 +55,9 @@ class Maintenance(unittest.TestCase):
                     _,status=os.waitpid(active['pid'],0)
                     self.assertEqual(os.waitstatus_to_exitcode(status),0);active.clear()
                 def observed():
-                    if not active:return dict(only=None,account=A,writer=False)
+                    if not active:
+                        unknown=(outcome=='unknown-holder' and (p/f'{E}.1.candidate-intent.json').exists())
+                        return dict(only= '9'*64 if unknown else None,account=A,writer=unknown)
                     with writer.open('r+b') as competing:
                         with self.assertRaises(BlockingIOError):
                             fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -67,10 +69,12 @@ class Maintenance(unittest.TestCase):
                             fcntl.flock(ordinary,fcntl.LOCK_SH|fcntl.LOCK_NB)
                     self.assertFalse(proof['activation_authorized'])
                     self.assertEqual(ledger.read_bytes(),before)
+                    if s==candidate and outcome=='start-error': raise OSError('synthetic launch transport failed')
+                    if s==candidate and outcome in ('no-holder','unknown-holder'): return
                     spawn(s)
-                def protect(_):
+                def protect(s):
                     self.assertFalse(active)
-                    return dict(account=A,restore_sha='d'*64,activation_authorized=False)
+                    return dict(account=A,restore_sha=('d' if s==old else 'c')*64,activation_authorized=False)
                 spawn(old)
                 args=dict(journal_fd=d,reservation_dir_fd=d,expected_reservation=(rs.st_dev,rs.st_ino),
                           epoch=E,attempt=1,account=A,old=old,candidate=candidate,rollback=rollback,
@@ -85,12 +89,21 @@ class Maintenance(unittest.TestCase):
                         with self.assertRaises(PermissionError):controlled_maintenance(**args)
                         self.assertEqual(active['s'],old)
                         self.assertEqual(list(p.glob('*.json')),[])
+                    elif outcome=='unknown-holder':
+                        with self.assertRaises(PermissionError):controlled_maintenance(**args)
+                        self.assertFalse((p/f'{E}.1.rollback-intent.json').exists())
                     else:
-                        self.assertEqual(controlled_maintenance(**args),outcome)
-                        end='rollback-native' if outcome=='rollback' else 'candidate-native'
+                        expected='candidate' if outcome=='candidate' else 'rollback'
+                        self.assertEqual(controlled_maintenance(**args),expected)
+                        end=expected+'-native'
                         record=json.loads((p/f'{E}.1.{end}.json').read_text())
-                        self.assertEqual(record['subject'],rollback if outcome=='rollback' else candidate)
+                        self.assertEqual(record['subject'],rollback if expected=='rollback' else candidate)
                         self.assertEqual(ledger.read_bytes(),before)
+                        if expected=='rollback':
+                            self.assertEqual(json.loads((p/f'{E}.1.rollback-verified-current.json').read_text())['subject']['restore_sha'],'c'*64)
+                        stop(active['s']);spawn(old)
+                        with self.assertRaises(PermissionError):controlled_maintenance(**(args|dict(attempt=2)))
+                        self.assertEqual(active['s'],old)
                 finally:
                     if active:stop(active['s'])
                     os.close(d)
