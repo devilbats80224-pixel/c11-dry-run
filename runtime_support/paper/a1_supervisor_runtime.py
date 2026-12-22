@@ -12,6 +12,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import socket
 import stat
 import subprocess
 import sys
@@ -141,6 +143,161 @@ def _archived_constructor_control(authority_fd, constructor_refusal):
     if entries not in (base,complete):
         raise ValueError("PAPER_SUPERVISOR_SUCCESSOR_REFUSED")
     return entries==complete
+
+
+def _unique_writer_pid(linux_locks, expected_inode, expected_pid):
+    """Prove that an independently identified host PID owns this flock.
+
+    Use only the privileged supervisor's own procfs namespace. The caller
+    independently binds PID, start ticks, cgroup, runtime mount identities
+    and native startup receipt to the exact Docker CID before and after.
+    """
+    if type(expected_pid) is not int or expected_pid<2:
+        raise ValueError("PAPER_OPERATIONAL_WRITER_PID_REFUSED")
+    identity=(os.major(expected_inode.st_dev),os.minor(expected_inode.st_dev),expected_inode.st_ino)
+    match=[]
+    for line in linux_locks.splitlines():
+        f=line.split()
+        waiting=len(f)>1 and f[1]=='->'
+        if waiting:f=f[:1]+f[2:]
+        if len(f)!=8 or not re.fullmatch(r'[a-fA-F0-9]+:[a-fA-F0-9]+:[0-9]+',f[5]):
+            continue
+        major,minor,inode=f[5].split(':')
+        if (int(major,16),int(minor,16),int(inode))==identity:
+            match.append((waiting,f[1:5],f[6:]))
+    if match!=[(False,['FLOCK','ADVISORY','WRITE',str(expected_pid)],['0','EOF'])]:
+        raise ValueError("PAPER_OPERATIONAL_WRITER_OWNER_REFUSED")
+    return expected_pid
+
+
+def _capture_operational_peer(cid,pid,pidfd):
+    if os.geteuid()!=0 or CID.fullmatch(cid) is None or type(pid) is not int or pid<=1:
+        raise PermissionError("PAPER_OPERATIONAL_PEER_REFUSED")
+    watch=select.poll()
+    watch.register(pidfd,select.POLLIN)
+    info=Path(f"/proc/self/fdinfo/{pidfd}").read_text().splitlines()
+    if watch.poll(0) or [line.split() for line in info if line.startswith("Pid:")]!=[["Pid:",str(pid)]]:
+        raise PermissionError("PAPER_OPERATIONAL_PEER_PIDFD_REFUSED")
+    cfg=_listing(_call(("inspect","--type","container",cid)),"PAPER_OPERATIONAL_PEER_REFUSED")
+    if cfg.get("Id")!=cid or cfg["State"]["Running"] is not True or cfg["State"]["Pid"]!=pid:
+        raise ValueError("PAPER_OPERATIONAL_PEER_CONTAINER_REFUSED")
+    proc=Path("/proc")/str(pid)
+    def ticks():
+        return int((proc/"stat").read_text().rsplit(") ",1)[1].split()[19])
+    first=ticks()
+    cgroup_lines=(proc/"cgroup").read_text().splitlines()
+    if len(cgroup_lines)!=1 or not cgroup_lines[0].startswith("0::/"):
+        raise ValueError("PAPER_OPERATIONAL_PEER_CGROUP_REFUSED")
+    def identity(info):
+        return info.st_dev,info.st_ino
+    root=proc/"root"/"c11-paper"
+    ledger=(root/"trades.c11.paper.sqlite").lstat()
+    lock=(root/"c11-paper.writer.lock").lstat()
+    if not all(stat.S_ISREG(f.st_mode) and f.st_nlink==1 and (f.st_uid,f.st_gid)==(1000,2000)
+               and stat.S_IMODE(f.st_mode)==0o600 for f in (ledger,lock)):
+        raise ValueError("PAPER_OPERATIONAL_PEER_LEDGER_REFUSED")
+    mount=identity((proc/"ns/mnt").stat())
+    if ticks()!=first or watch.poll(0):
+        raise PermissionError("PAPER_OPERATIONAL_PEER_PIDFD_REFUSED")
+    return dict(cid=cid,image=cfg["Image"],host_pid=pid,start_ticks=first,
+                cgroup=cgroup_lines[0][3:],mount=mount,ledger=identity(ledger),
+                writer=identity(lock),pidfd_alive=True)
+
+
+def _new_writer_listener(control_fd):
+    """Bind only the reserved basename in an authenticated root-controlled mount."""
+    if os.geteuid()!=0:
+        raise PermissionError("PAPER_OPERATIONAL_LISTENER_OWNER_REFUSED")
+    desc=os.fstat(control_fd)
+    if (not stat.S_ISDIR(desc.st_mode) or (desc.st_uid,desc.st_gid)!=(0,2000)
+            or stat.S_IMODE(desc.st_mode)!=0o750):
+        raise PermissionError("PAPER_OPERATIONAL_LISTENER_MOUNT_REFUSED")
+    name="operational-writer.sock"
+    path=f"/proc/self/fd/{control_fd}/{name}"
+    listener=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    try:
+        listener.bind(path)  # refuses existing file; never unlink for retry
+        os.chown(name,0,2000,dir_fd=control_fd,follow_symlinks=False)
+        os.chmod(name,0o660,dir_fd=control_fd)
+        mode=os.stat(name,dir_fd=control_fd,follow_symlinks=False)
+        if not stat.S_ISSOCK(mode.st_mode) or (mode.st_uid,mode.st_gid,stat.S_IMODE(mode.st_mode))!=(0,2000,0o660):
+            raise PermissionError("PAPER_OPERATIONAL_LISTENER_MODE_REFUSED")
+        listener.listen(1)
+        listener.settimeout(10)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+
+
+def _operational_peer(captured, current, *, expected_cid, expected_image, expected_pid,
+                      expected_start_ticks, expected_mount, expected_ledger, expected_writer):
+    """Strict host-side predicate over fresh daemon/procfs attestations.
+
+    The caller opens a pidfd on the SO_PEERCRED PID and keeps it open across
+    both observations; any exit/race refuses even if the PID recurs.
+    """
+    if (type(expected_cid) is not str or CID.fullmatch(expected_cid) is None
+            or type(expected_pid) is not int or expected_pid<=1
+            or type(expected_start_ticks) is not int or expected_start_ticks<=0
+            or type(expected_image) is not str or re.fullmatch(r"sha256:[a-f0-9]{64}",expected_image) is None
+            or not all(type(i) is tuple and len(i)==2 and all(type(n) is int and n>0 for n in i)
+                       for i in (expected_mount,expected_ledger,expected_writer))
+            or expected_ledger==expected_writer):
+        raise ValueError("PAPER_OPERATIONAL_PEER_SCOPE_REFUSED")
+    known={"cid","image","host_pid","start_ticks","cgroup","mount","ledger","writer","pidfd_alive"}
+    if (type(captured) is not dict or type(current) is not dict or
+            set(captured)!=known or set(current)!=known or captured!=current or
+            current["pidfd_alive"] is not True or current["cid"]!=expected_cid or
+            current["image"]!=expected_image or type(current["host_pid"]) is not int or
+            current["host_pid"]!=expected_pid or type(current["start_ticks"]) is not int or
+            current["start_ticks"]!=expected_start_ticks or current["mount"]!=expected_mount or
+            current["ledger"]!=expected_ledger or current["writer"]!=expected_writer or
+            type(current["cgroup"]) is not str or not any(part in
+                (expected_cid,f"docker-{expected_cid}.scope") for part in current["cgroup"].split("/"))):
+        raise ValueError("PAPER_OPERATIONAL_PEER_IDENTITY_REFUSED")
+    return expected_pid
+
+
+def _operational_fence(reservation_fd, writer_fd, expected_writer, *, owner,
+                       verify_and_consume, begin_and_readback, read_writer_owner):
+    """Host-internal lifecycle primitive; not a CLI, grant, or Docker callback.
+
+    The installed supervisor must exclusively own the non-rollback reservation
+    file. The application must take the same canonical writer inode before
+    native startup readback; holder/ledger/pending/backup evidence is verified
+    and consumed by the trusted installed hook while the old writer is fenced.
+    """
+    outer, writer = os.fstat(reservation_fd), os.fstat(writer_fd)
+    def identity(info):
+        return info.st_dev, info.st_ino
+    if (not stat.S_ISREG(outer.st_mode) or not stat.S_ISREG(writer.st_mode)
+            or outer.st_uid!=owner or outer.st_nlink!=1 or writer.st_nlink!=1
+            or stat.S_IMODE(outer.st_mode)!=0o600 or stat.S_IMODE(writer.st_mode)!=0o600
+            or identity(outer)==identity(writer) or identity(writer)!=expected_writer):
+        raise ValueError("PAPER_OPERATIONAL_FENCE_IDENTITY_REFUSED")
+    fcntl.flock(reservation_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    try:
+        fcntl.flock(writer_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            if verify_and_consume() is not True:
+                raise ValueError("PAPER_OPERATIONAL_CLAIM_NOT_VERIFIED")
+        finally:
+            fcntl.flock(writer_fd,fcntl.LOCK_UN)
+        successor_pid = begin_and_readback()
+        if type(successor_pid) is not int or successor_pid < 2:
+            # An already consumed claim is not rolled back or reused.
+            raise RuntimeError("PAPER_OPERATIONAL_NATIVE_HANDOFF_NOT_VERIFIED")
+        try:
+            fcntl.flock(writer_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            if read_writer_owner(writer, successor_pid) != successor_pid:
+                raise RuntimeError("PAPER_OPERATIONAL_NATIVE_WRITER_MISMATCH")
+        else:
+            fcntl.flock(writer_fd,fcntl.LOCK_UN)
+            raise RuntimeError("PAPER_OPERATIONAL_NATIVE_WRITER_MISSING")
+    finally:
+        fcntl.flock(reservation_fd,fcntl.LOCK_UN)
 
 
 def start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,

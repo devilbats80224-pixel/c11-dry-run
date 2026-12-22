@@ -81,17 +81,78 @@ def verify_state_file(path):
             and stat.S_IMODE(info.st_mode) == 0o600, 'C11_PRIVATE_FILE_IDENTITY')
 
 
+def _exclusive_fdinfo(descriptor):
+    # This is per opened file description rather than an inode-wide contention
+    # probe. Inherited flock PID may identify the original issuing process.
+    import re
+    t=os.fstat(descriptor)
+    if fcntl.fcntl(descriptor,fcntl.F_GETFL)&os.O_ACCMODE!=os.O_RDWR:
+        raise ValueError('C11_INHERITED_WRITER_ACCESS_REFUSED')
+    lines=Path(f'/proc/self/fdinfo/{descriptor}').read_text().splitlines()
+    rows=[re.fullmatch(r'lock:\s+\d+: FLOCK ADVISORY WRITE \d+ ([a-fA-F0-9]+):([a-fA-F0-9]+):(\d+) 0 EOF',k)
+          for k in lines if k.startswith('lock:')]
+    if len(rows)!=1 or rows[0] is None or (int(rows[0][1],16),int(rows[0][2],16),int(rows[0][3]))!=(
+            os.major(t.st_dev),os.minor(t.st_dev),t.st_ino):
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+
+
 class PaperState:
     """Held across validation and a future approved runtime lifetime."""
     def __init__(self,*,require_existing=False):
         self.require_existing=require_existing is True
 
+    @classmethod
+    def from_inherited_writer(cls, descriptor):
+        """Adopt only the canonical OFD already locked by trusted supervisor.
+
+        The authenticated operational entry must pin the sending process,
+        candidate CID and held epoch before selecting this path. No ordinary
+        entrypoint takes an arbitrary descriptor from argv/env.
+        """
+        if type(descriptor) is not int or descriptor<3:
+            raise ValueError('C11_INHERITED_WRITER_DESCRIPTOR_REFUSED')
+        verify_state_file(LOCK)
+        if not os.path.samestat(os.fstat(descriptor),LOCK.lstat()):
+            raise ValueError('C11_INHERITED_WRITER_IDENTITY_REFUSED')
+        probe=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            try:
+                fcntl.flock(probe,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise ValueError('C11_INHERITED_WRITER_NOT_HELD')
+            _exclusive_fdinfo(descriptor)
+            state=cls(require_existing=True)
+            state._adopted=os.dup(descriptor)
+            try:
+                # With the original OFD still held by the sending supervisor,
+                # only its duplicate can acquire/reassert this exact flock.
+                _exclusive_fdinfo(state._adopted)
+            except BaseException:
+                os.close(state._adopted)
+                raise
+            return state
+        finally:
+            os.close(probe)
+
     def __enter__(self):
-        private_mount()
+        try:
+            private_mount()
+        except BaseException:
+            if hasattr(self, '_adopted'):
+                os.close(self._adopted)
+                del self._adopted
+            raise
         os.umask(0o077)
         flags=os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC
         if not self.require_existing:flags|=os.O_CREAT
-        self.fd=os.open(LOCK,flags,0o600)
+        adopted=getattr(self,'_adopted',None)
+        if adopted is not None:
+            self.fd=adopted
+            del self._adopted
+        else:
+            self.fd=os.open(LOCK,flags,0o600)
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.check_locked()
