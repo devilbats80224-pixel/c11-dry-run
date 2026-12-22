@@ -8,6 +8,7 @@ import sqlite3
 import time
 import stat
 import tarfile
+from .a1_external_recovery_receiver import FRAME_END
 from .a1_independent_restore_review import NAMES, _hash_stream, _source_read, bind_external_restore
 
 DENIED="PAPER_OWNER_BACKUP_EXCHANGE_REFUSED"
@@ -92,6 +93,7 @@ def exchange_pair(archive,source,*,owner_input,owner_output,protected_volume_uui
     with archive.open("rb") as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b""):
             send(chunk)
+    send(FRAME_END)
     raw=bytearray()
     while len(raw)<8192:
         require(bool(select.select([readfd], [], [], remaining())[0]))

@@ -353,12 +353,30 @@ def prepare_operational_enrollment(epoch):
                     activation_authorized=False)
 
 
+def _owner_backup_channel(receipt, epoch, account_sha, incoming, outgoing):
+    """Require the approved owner launcher to bind the actual inherited endpoints."""
+    if (type(receipt) is not dict or set(receipt)!={"schema","epoch","account_sha","stdin","stdout","expires_ms"}
+            or receipt["schema"]!="C11_OWNER_BACKUP_CHANNEL_V1" or receipt["epoch"]!=epoch
+            or receipt["account_sha"]!=account_sha or type(receipt["expires_ms"]) is not int
+            or not 0<receipt["expires_ms"]-time.time_ns()//1_000_000<=90_000):
+        raise PermissionError("PAPER_OWNER_BACKUP_CHANNEL_REFUSED")
+    facts=[]
+    for stream,mode in ((incoming,os.O_RDONLY),(outgoing,os.O_WRONLY)):
+        fd=stream.fileno()
+        st=os.fstat(fd)
+        if not stat.S_ISFIFO(st.st_mode) or fcntl.fcntl(fd,fcntl.F_GETFL)&os.O_ACCMODE!=mode:
+            raise PermissionError("PAPER_OWNER_BACKUP_CHANNEL_REFUSED")
+        facts.append([st.st_dev,st.st_ino])
+    if facts[0]==facts[1] or facts!=[receipt["stdin"],receipt["stdout"]]:
+        raise PermissionError("PAPER_OWNER_BACKUP_CHANNEL_REFUSED")
+
+
 def backup_operational_enrollment(epoch, owner_input, owner_output):
     """Existing protected owner entry, recovery evidence only; never starts."""
     from contextlib import ExitStack
     import tempfile
     from .a1_owner_backup_exchange import build_archive,exchange_pair
-    from .a1_owner_enrollment_plan import _read_fixed_owner_record
+    from .a1_owner_enrollment_plan import _read_fixed_owner_record, build_plan
     from .a1_supervisor_runtime import INSTALL_PATH, DIR_FLAGS
     # Rejects missing installation/enrollment, active predecessor, malformed
     # epoch and any unreviewed account before opening the backup sender.
@@ -373,6 +391,8 @@ def backup_operational_enrollment(epoch, owner_input, owner_output):
         review=opened(epoch,relative=reviews)
         policy=_read_fixed_owner_record(review,"approved-operational-release.json")
         target=_read_fixed_owner_record(review,"approved-external-backup.json")
+        channel=_read_fixed_owner_record(review,"owner-backup-channel.json")
+        _owner_backup_channel(channel,epoch,initial["stage_pin"],owner_input,owner_output)
         if (set(target)!={"schema","epoch","volume_uuid","account_sha"}
                 or target["schema"]!="C11_OWNER_EXTERNAL_BACKUP_APPROVAL_V1" or target["epoch"]!=epoch
                 or target["account_sha"]!=initial["stage_pin"]
@@ -386,6 +406,12 @@ def backup_operational_enrollment(epoch, owner_input, owner_output):
         units=opened(EPOCHS)
         unit=opened(epoch,relative=units)
         state=opened("state",relative=unit)
+        auth=opened("control",relative=unit)
+        registry=opened("operational-account-holds",relative=root)
+        si=os.fstat(state)
+        account=opened(f"{si.st_dev:x}-{si.st_ino:x}",relative=registry)
+        rv=os.open("account-transition.lock",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=auth)
+        resources.callback(os.close,rv)
         source=EPOCHS/epoch/"state"
         def stopped():
             cid=policy["previous_cid"]
@@ -394,11 +420,34 @@ def backup_operational_enrollment(epoch, owner_input, owner_output):
                     d["State"]["Running"] is not False or d["State"]["Pid"]!=0
                     or d["State"]["Status"]!="exited" or d["HostConfig"]["RestartPolicy"]["Name"]!="no"):
                 raise PermissionError("PAPER_OWNER_BACKUP_PREDECESSOR_NOT_STOPPED")
+            points={m["Destination"]:m for m in d["Mounts"]}
+            def named_volume(dest,readonly,expected_fd):
+                m=points[dest]
+                if m["Type"]!="volume" or m["RW"] is not (not readonly):
+                    raise PermissionError("PAPER_OWNER_BACKUP_MOUNT_REFUSED")
+                vol=_listing(_call(("volume","inspect",m["Name"])),DENIED)
+                device=Path(vol["Options"]["device"])
+                if (vol["Name"]!=m["Name"] or not device.is_absolute()
+                        or not os.path.samestat(device.lstat(),os.fstat(expected_fd))):
+                    raise PermissionError("PAPER_OWNER_BACKUP_MOUNT_REFUSED")
+                return [device.stat().st_dev,device.stat().st_ino]
+            require_same=("/c11-paper","/run/c11-paper-supervisor")
+            if not all(k in points for k in require_same):
+                raise PermissionError("PAPER_OWNER_BACKUP_MOUNT_REFUSED")
+            named_volume("/c11-paper",False,state)
+            named_volume("/run/c11-paper-supervisor",True,auth)
             return d
         def under(lease_fd):
             before=stopped()
-            if not os.path.samestat(os.fstat(state),source.lstat()):
+            installed=_read_installed()
+            exact=build_plan(control=os.fstat(auth),authority=os.fstat(auth),state=os.fstat(state),
+                reservation=os.fstat(rv),writer=os.fstat(lease_fd),registry_account=os.fstat(account))
+            if (exact["sha"]!=initial["stage_pin"] or installed.worker_image!=before["Image"]
+                    or installed.profile_sha256!=policy["predecessor_profile_sha"]
+                    or sha256(installed.profile_json).hexdigest()!=installed.profile_sha256
+                    or not os.path.samestat(os.fstat(state),source.lstat())):
                 raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_REFUSED")
+            _owner_backup_channel(channel,epoch,initial["stage_pin"],owner_input,owner_output)
             with tempfile.TemporaryDirectory(prefix="paper-proof-",dir=f"/proc/self/fd/{stage}") as scratch:
                 archive,custody=build_archive(source,scratch,epoch=epoch,lease_fd=lease_fd)
                 def external(received):
@@ -412,7 +461,7 @@ def backup_operational_enrollment(epoch, owner_input, owner_output):
                     return evidence["external_restore_sha"]
                 proof=exchange_pair(archive,custody,owner_input=owner_input,owner_output=owner_output,
                                     protected_volume_uuid=target["volume_uuid"],verify_custody=external)
-                if before!=stopped() or not os.path.samestat(os.fstat(state),source.lstat()):
+                if before!=stopped() or installed!=_read_installed() or not os.path.samestat(os.fstat(state),source.lstat()):
                     raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_DRIFT")
                 return proof
         return _review_operational_enrollment(state,under)

@@ -8,6 +8,8 @@ import os
 import re
 import stat
 
+FRAME_END=b"C11_PAPER_BACKUP_FRAME_END_V1\n"
+
 
 def retain_archive(directory_fd, stream, *, mount_identity, epoch, sha256, expected_bytes):
     directory=os.fstat(directory_fd)
@@ -34,7 +36,7 @@ def retain_archive(directory_fd, stream, *, mount_identity, epoch, sha256, expec
                 if type(block) is not bytes or not block or total+len(block)>expected_bytes:
                     raise PermissionError("PAPER_EXTERNAL_RECOVERY_ARCHIVE_SIZE_REFUSED")
                 out.write(block);h.update(block);total+=len(block)
-            if stream.read(1)!=b"" or h.hexdigest()!=sha256:
+            if stream.read(len(FRAME_END))!=FRAME_END or h.hexdigest()!=sha256:
                 raise PermissionError("PAPER_EXTERNAL_RECOVERY_ARCHIVE_SHA_REFUSED")
             out.flush();os.fsync(out.fileno())
         if not same_part() or not os.path.samestat(directory,os.fstat(directory_fd)):
@@ -54,26 +56,14 @@ def retain_archive(directory_fd, stream, *, mount_identity, epoch, sha256, expec
     return dict(epoch=epoch,sha256=sha256,bytes=expected_bytes,activation_authorized=False)
 
 
-def verify_external_restore(*, destination_fd, approved_mount, approved_uuid,
-                            archive_name, restore_name, source_custody_receipt):
-    """Mac-side proof of independently restored A1 capture, never an issuer.
-
-    The expected mount and UUID are supplied by the protected owner config,
-    not any package or stream. The receipt is read from the pinned existing
-    source custody path by the calling owner controller. No source or dockerd
-    access, no runtime dependency on this device.
-    """
-    import json
+def _verify_external_directory(destination_fd,approved_mount,approved_uuid):
     import plistlib
     import subprocess
     from pathlib import Path
-    from .a1_independent_restore_review import NAMES, _check_archive, _source_read
     denied="PAPER_EXTERNAL_RECOVERY_DEVICE_REFUSED"
     if (type(approved_mount) is not str or not Path(approved_mount).is_absolute()
             or type(approved_uuid) is not str or not re.fullmatch(
-                r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}",approved_uuid)
-            or type(archive_name) is not str or not re.fullmatch(r"[a-f0-9]{32}-same-account-recovery\.tar",archive_name)
-            or restore_name!="independent-restore"):
+                r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}",approved_uuid)):
         raise PermissionError(denied)
     mount=Path(approved_mount)
     info=plistlib.loads(subprocess.check_output(
@@ -92,10 +82,36 @@ def verify_external_restore(*, destination_fd, approved_mount, approved_uuid,
     if (mount not in real.parents or real.resolve(strict=True)!=real
             or not os.path.samestat(directory,real.stat())):
         raise PermissionError(denied)
+    return real,(directory.st_dev,directory.st_ino)
+
+
+def retain_verified_archive(directory_fd,stream,*,approved_mount,approved_uuid,epoch,sha256,expected_bytes):
+    """Authorize physical owner location before writing any byte."""
+    _,identity=_verify_external_directory(directory_fd,approved_mount,approved_uuid)
+    return retain_archive(directory_fd,stream,mount_identity=identity,epoch=epoch,sha256=sha256,
+                          expected_bytes=expected_bytes)
+
+
+def verify_external_restore(*, destination_fd, approved_mount, approved_uuid,
+                            archive_name, restore_name, source_custody_receipt):
+    """Mac-side proof of independently restored A1 capture, never an issuer.
+
+    The expected mount and UUID are supplied by the protected owner config,
+    not any package or stream. The receipt is read from the pinned existing
+    source custody path by the calling owner controller. No source or dockerd
+    access, no runtime dependency on this device.
+    """
+    import json
+    from .a1_independent_restore_review import NAMES, _check_archive, _source_read
+    denied="PAPER_EXTERNAL_RECOVERY_DEVICE_REFUSED"
+    if (type(archive_name) is not str or not re.fullmatch(r"[a-f0-9]{32}-same-account-recovery\.tar",archive_name)
+            or restore_name!="independent-restore"):
+        raise PermissionError(denied)
+    real,directory=_verify_external_directory(destination_fd,approved_mount,approved_uuid)
     r=real/restore_name
     a=real/archive_name
-    if (not stat.S_ISDIR(r.lstat().st_mode) or r.stat().st_dev!=directory.st_dev
-            or a.lstat().st_dev!=directory.st_dev):
+    if (not stat.S_ISDIR(r.lstat().st_mode) or r.stat().st_dev!=directory[0]
+            or a.lstat().st_dev!=directory[0]):
         raise PermissionError(denied)
     receipt=source_custody_receipt
     if (type(receipt) is not dict or set(receipt)!={"epoch","archive_sha","source_inodes","logical_sha256","held_count"}
