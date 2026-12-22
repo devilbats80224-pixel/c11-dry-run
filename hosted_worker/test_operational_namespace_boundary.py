@@ -1,4 +1,6 @@
 """Isolated Docker Linux observation only; not admission or a pid-0 exception."""
+from array import array
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,12 +13,48 @@ import tempfile
 
 # The child has a different PID namespace, NO host /proc bind and no privilege.
 CHILD = r"""
-import os,socket,struct,json
+import fcntl,os,socket,struct,json,sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules']
+from operational_writer_transfer import _receive, receive_verified_writer
+from paper_runtime import PaperState, _exclusive_fdinfo
+receipt='a'*64
 s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
 s.settimeout(4);s.connect('/c11-op-test/probe.sock')
 peer=struct.unpack('3i',s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
 s.sendall(json.dumps(dict(peer=peer,pid=os.getpid(),pidns=os.readlink('/proc/self/ns/pid'))).encode())
-assert s.recv(32)==b'fixture-complete'
+try:
+    received=receive_verified_writer(s,receipt)
+except PermissionError:
+    pass
+else:
+    os.close(received)
+    raise AssertionError('C11_OPERATIONAL_NAMESPACE_UNAUTHENTICATED_FIXTURE_PEER')
+fd=_receive(s,receipt)  # kernel observation; not receiver authorization
+try:
+    try:
+        _exclusive_fdinfo(fd)
+    except ValueError as why:
+        assert str(why)=='C11_INHERITED_WRITER_NOT_EXCLUSIVE'
+        with patch('paper_runtime.LOCK',Path('/c11-op-test/writer.lock')):
+            try:
+                PaperState.from_inherited_writer(fd)
+            except ValueError as refusal:
+                assert str(refusal)=='C11_INHERITED_WRITER_NOT_EXCLUSIVE'
+            else:
+                raise AssertionError('C11_OPERATIONAL_INVISIBLE_LOCK_OWNER_ADMITTED')
+        s.sendall(json.dumps(dict(policy_refused=True,ofd_visible=False,native_entered=False)).encode())
+        assert s.recv(32)==b'fixture-complete'
+    else:
+        with patch('paper_runtime.LOCK',Path('/c11-op-test/writer.lock')),patch('paper_runtime.private_mount'):
+            with PaperState.from_inherited_writer(fd) as state:
+                state.check_locked()
+                os.close(fd);fd=-1
+                s.sendall(json.dumps(dict(policy_refused=True,ofd_visible=True,native_entered=True)).encode())
+                assert s.recv(32)==b'fixture-complete'
+finally:
+    if fd>=0:os.close(fd)
 s.close()
 """
 
@@ -30,6 +68,8 @@ def probe(image, scratch):
         raise AssertionError('C11_OPERATIONAL_NAMESPACE_NOT_EXACT_LINUX_IMAGE')
     with tempfile.TemporaryDirectory(prefix='namespace-',dir=scratch) as tmp, \
          socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as listener:
+        writer_path=Path(tmp)/'writer.lock'
+        writer_path.touch(mode=0o600,exist_ok=False)
         listener.bind(f'{tmp}/probe.sock')
         socket_node=Path(tmp)/'probe.sock'
         socket_node.chmod(0o660)
@@ -38,6 +78,7 @@ def probe(image, scratch):
         cid=docker('create','--pull','never','--network','none','--read-only','--cap-drop','ALL',
                    '--security-opt=no-new-privileges','--user',f'{os.getuid()}:{os.getgid()}',
                    '--mount',f'type=bind,src={tmp},dst=/c11-op-test,readonly',
+                   '--mount',f'type=bind,src={writer_path},dst=/c11-op-test/writer.lock',
                    '--entrypoint','python',image,'-I','-B','-c',CHILD)
         if re.fullmatch('[a-f0-9]{64}',cid) is None:
             raise AssertionError('C11_OPERATIONAL_NAMESPACE_UNBOUND_FIXTURE')
@@ -56,12 +97,28 @@ def probe(image, scratch):
                 assert report['peer'][1:]==[os.getuid(),os.getgid()]
                 assert report['peer'][0] in (0,os.getpid())
                 assert report['pid']==1
-                child.sendall(b'fixture-complete')
+                with writer_path.open('r+b') as writer, writer_path.open('r+b') as competitor:
+                    fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    packet=b'writer:'+b'a'*64
+                    assert child.sendmsg([packet],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array('i',[writer.fileno()]))])==len(packet)
+                    transfer=json.loads(child.recv(256))
+                    assert transfer in (
+                        dict(policy_refused=True,ofd_visible=False,native_entered=False),
+                        dict(policy_refused=True,ofd_visible=True,native_entered=True))
+                    if transfer['native_entered']:
+                        writer.close()
+                    try:
+                        fcntl.flock(competitor,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        raise AssertionError('C11_OPERATIONAL_NAMESPACE_SECOND_WRITER_ADMITTED')
+                    child.sendall(b'fixture-complete')
             assert docker('wait',cid)=='0'
             print('C11_OPERATIONAL_NAMESPACE_FIXTURE',json.dumps({
                 'host_verified_exact_child_pid':True,'distinct_pid_namespace':True,
                 'child_peer_pid_visible':report['peer'][0]!=0,
-                'child_peer_uid_gid_visible':True,'authorized_to_start':False},sort_keys=True))
+                'child_peer_uid_gid_visible':True,'authorized_to_start':False,**transfer},sort_keys=True))
         finally:
             docker('rm','-f',cid)
 

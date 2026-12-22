@@ -521,6 +521,8 @@ OPERATIONAL_PREDECESSOR_SCOPE = {
         None, '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
     'hosted_worker/source/c11_owned_modules/operational_writer_transfer.py': (
         None, '485fb56c0dc25e16b45cfae898c283f7299d82c22b4fd7058ff56b7357d4758e'),
+    'hosted_worker/source/c11_owned_modules/operational_writer_transport_receipt.py': (
+        None, 'cf090e457004a1652cb9b522b6cfdd92dbbf76fddf82e72e646e0fa5ba66f7f7'),
 }
 
 
