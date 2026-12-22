@@ -25,14 +25,13 @@ FUNDING_SHA='ee6b035eeeecbfebd6b24cd6ec299ad8806c06071d6209e1ae5f83b60c5cc42d'
 FUNDING_TIMES=(1793505600001,1793520000003,1793534400003)
 
 
-def reference_red_funding(blob,now):
+def reference_red_funding(blob,now,qty=Decimal(1808)):
     assert sha256(blob).hexdigest()==FUNDING_SHA, 'C11_LA_RED_FUNDING_PROVENANCE_MISMATCH'
     roots=json.loads(blob,parse_float=Decimal)
     rows=tuple((x['fundingTime'],x['fundingRate'],x['markPrice']) for x in roots
                if ENTERED<x['fundingTime']<=min(now,END))
     assert tuple(x[0] for x in rows)==tuple(t for t in FUNDING_TIMES if t<=now), (
         'C11_LA_RED_FUNDING_CLOCK_GAP',tuple(x[0] for x in rows))
-    qty=Decimal(1808)
     return -sum((qty*mark*rate for _,rate,mark in rows),Decimal(0))
 
 
@@ -41,14 +40,16 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
 
     bot.wallets.update()
     money=(bot.wallets.get_total_stake_amount(),bot.wallets.get_available_stake_amount())
-    assert all(isclose(n,w,abs_tol=.000001) for n,w in zip(money,(966.89705549,916.92393549))), (
+    state=bot._ci_prospective_wallet
+    red_qty=state['red'][0]
+    assert all(isclose(n,float(w),abs_tol=.000001) for n,w in zip(money,state['before_la'])), (
         'C11_LA_REAL_POST_POWR_WALLET_MISMATCH',money)
     powr=[t for t in Trade.get_trades().all() if t.pair=='POWR/USDT:USDT']
-    assert len(powr)==1 and not powr[0].is_open and isclose(powr[0].close_profit_abs,64.1523479,abs_tol=1e-8)
+    assert len(powr)==1 and not powr[0].is_open and isclose(powr[0].close_profit_abs,float(state['powr_net']),abs_tol=1e-8)
     assert bot.entry_journal.settled_route(powr[0],powr[0].orders)==(POWR_EXIT_CLOSE,'ORIGINAL_ARMED_TRAIL_INTRABAR')
     (red,)=Trade.get_open_trades()
-    assert (red.pair,red.amount,red.open_rate,red.initial_stop_loss)==(PAIR,1808.,.1382,.13)
-    assert bot.entry_journal.owns(red) and bot.policy.facts.campaign_entry(red)==(ENTERED,1808.)
+    assert (red.pair,red.amount,red.open_rate,red.initial_stop_loss)==(PAIR,float(red_qty),.1382,.13)
+    assert bot.entry_journal.owns(red) and bot.policy.facts.campaign_entry(red)==(ENTERED,float(red_qty))
     assert bot.slots.active=={RED:(0,ENTERED)} and not bot.slots.slots.tags
     assert Order.session.query(Order).count()==9
     head=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red.id,)).fetchone()
@@ -62,8 +63,9 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
     with patch('time.time_ns',return_value=now*1_000_000):
         refresh_funding(bot,now)
         fact=bot.policy.facts.position_state(bot,red,END)
-    want=reference_red_funding(funding_receipt,END)
-    assert len(FUNDING_TIMES)==3 and reference_red_funding(funding_receipt,1793534400002)!=want
+    want=reference_red_funding(funding_receipt,END,red_qty)
+    state['red_funding_at_la']=want
+    assert len(FUNDING_TIMES)==3 and reference_red_funding(funding_receipt,1793534400002,red_qty)!=want
     assert fact is not None and isclose(fact.funding,float(want),abs_tol=1e-8), (
         'C11_LA_RED_ACTUAL_FUNDING_UNAVAILABLE',getattr(fact,'funding',None),str(want))
     print('C11_LA_ACTUAL_POST_POWR_WALLET_AND_RED_PROTECTION_READY',END,money,fact.mark,fact.stop(),fact.funding,
@@ -73,7 +75,7 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
     native_order_ref=entered.orders[0].order_id
     Trade.session.remove()
     readback=Trade.session.get(Trade,trade_id)
-    assert readback.is_open and readback.amount==4870.4 and readback.orders[0].order_id==native_order_ref
+    assert readback.is_open and readback.amount==float(state['la'][0]) and readback.orders[0].order_id==native_order_ref
     assert bot.entry_journal.owns(readback), 'C11_LA_SQL_NATIVE_CUSTODY_LOST'
     assert bot.slots.active=={RED:(0,ENTERED),'LAUSDT':(1,END)} and not bot.slots.slots.tags
     assert Order.session.query(Order).count()==10

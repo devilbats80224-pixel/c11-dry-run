@@ -149,10 +149,18 @@ def enter_la(bot,store,ready,*,isolated=True):
             print('C11_LA_NATIVE_PRIMARY_PLAN_FACTS', facts.wallet,facts.free,facts.q5,facts.q1h,
                   facts.structure40,facts.reduce_to_half,
                   [(p.pair,p.mark,p.stop()) for p in facts.incumbent],flush=True)
-            want=(1000.,1000.) if isolated else (966.89705549,916.92393549)
+            want=(1000.,1000.) if isolated else tuple(map(float,bot._ci_prospective_wallet['before_la']))
             assert all(isclose(n,w,abs_tol=.000001) for n,w in zip((facts.wallet,facts.free),want)), (
                 'C11_NOV01_LA_WALLET_BASIS_MISMATCH',facts.wallet,facts.free,want)
-            expected=prospective_isolated_la(facts) if isolated else SAME_WALLET
+            if isolated:
+                expected=prospective_isolated_la(facts)
+            else:
+                from nov01_rsr_same_wallet import prospective_reference
+                prospective,reason=prospective_reference(facts)
+                assert reason=='PROSPECTIVE_PLAN' and prospective is not None
+                assert tuple(map(float,prospective[2:]))==SAME_WALLET[2:]
+                bot._ci_prospective_wallet['la']=prospective
+                expected=tuple(map(float,prospective))
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
     finally:
         ADMISSION.reset(token)

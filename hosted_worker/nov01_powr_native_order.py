@@ -119,10 +119,18 @@ def enter_powr(bot,store,ready,*,isolated=True):
             print('C11_POWR_NATIVE_PRIMARY_PLAN_FACTS', facts.wallet,facts.free,facts.q5,facts.q1h,
                   facts.structure40,facts.reduce_to_half,
                   [(p.pair,p.mark,p.stop()) for p in facts.incumbent],flush=True)
-            want=(1000.,1000.) if isolated else (902.74470759,852.77158759)
+            want=(1000.,1000.) if isolated else tuple(map(float,bot._ci_prospective_wallet['before_powr']))
             assert all(isclose(n,w,abs_tol=.000001) for n,w in zip((facts.wallet,facts.free),want)), (
                 'C11_NOV01_POWR_WALLET_BASIS_MISMATCH',facts.wallet,facts.free,want)
-            expected=ISOLATED if isolated else SAME_WALLET
+            if isolated:
+                expected=ISOLATED
+            else:
+                from nov01_rsr_same_wallet import prospective_reference
+                prospective,reason=prospective_reference(facts)
+                assert reason=='PROSPECTIVE_PLAN' and prospective is not None
+                assert tuple(map(float,prospective[2:]))==SAME_WALLET[2:]
+                bot._ci_prospective_wallet['powr']=prospective
+                expected=tuple(map(float,prospective))
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
     finally:
         ADMISSION.reset(token)

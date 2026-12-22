@@ -150,7 +150,11 @@ def settle_q_after_rsr(bot,store,trade):
     bot.wallets.update()
     total=bot.wallets.get_total_stake_amount()
     free=bot.wallets.get_available_stake_amount()
-    assert isclose(total,902.74470759,abs_tol=1e-8) and isclose(free,852.77158759,abs_tol=1e-8), (
+    state=bot._ci_prospective_wallet
+    expected_total=state['realized_before_rsr']+state['rsr_net']+reference_net.quantize(Decimal('.00000001'))
+    expected_free=expected_total-state['red'][1]
+    state['before_powr']=(expected_total,expected_free)
+    assert isclose(total,float(expected_total),abs_tol=1e-8) and isclose(free,float(expected_free),abs_tol=1e-8), (
         'C11_Q_PREPOWR_REALIZED_WALLET_DIVERGENCE',total,free)
     print('C11_Q_RSR_NATIVE_STOP_SETTLED_PREPOWR',STOP_END,actual,closed.close_profit_abs,
           total,free,'historical_threshold_proxy',flush=True)

@@ -132,7 +132,11 @@ def continue_powr(bot,store):
     clock=datetime.fromtimestamp(now/1000,timezone.utc)
     evidence=[]
     ex=bot.exchange
-    funding=Decimal('22872')*Decimal('.00975809')*Decimal('.06237')
+    from nov01_rsr_same_wallet import realized_reference
+    state=bot._ci_prospective_wallet
+    qty=state['powr'][0]
+    assert opened.amount==float(qty)
+    funding=qty*Decimal('.00975809')*Decimal('.06237')
     assert END<1793520000003<POWR_EXIT_CLOSE
 
     def opening(params):
@@ -181,9 +185,12 @@ def continue_powr(bot,store):
     closed=Trade.session.get(Trade,trade_id)
     (sell,)=tuple(o for o in closed.orders if o.ft_order_side=='sell')
     actual=(closed.is_open,closed.exit_reason,closed.close_rate,sell.order_type,sell.status,sell.safe_filled)
-    assert actual==(False,WHY,PRICE,'market','closed',22872.), ('C11_POWR_WALLET_SQL_DIVERGENCE',actual)
+    assert actual==(False,WHY,PRICE,'market','closed',float(qty)), ('C11_POWR_WALLET_SQL_DIVERGENCE',actual)
     assert evidence==['opening_only','threshold_quote_proxy','archived_funding','native_sell_book_proxy'],evidence
-    assert isclose(closed.close_profit_abs,64.15234790,rel_tol=0,abs_tol=1e-8)
+    archived_funding=Decimal(22872)*Decimal('.00975809')*Decimal('.06237')
+    assert realized_reference(22872,.06264,PRICE,archived_funding)==Decimal('64.15234790')
+    state['powr_net']=realized_reference(qty,.06264,PRICE,funding)
+    assert isclose(closed.close_profit_abs,float(state['powr_net']),rel_tol=0,abs_tol=1e-8)
     assert isclose(closed.funding_fees,float(funding),rel_tol=0,abs_tol=1e-10)
     assert bot.entry_journal.settled_route(closed,closed.orders)==(POWR_EXIT_CLOSE,WHY)
     assert bot.policy.reconcile_restart(bot), 'C11_POWR_WALLET_SLOT_RECONCILE_FAILED'
@@ -191,8 +198,11 @@ def continue_powr(bot,store):
     assert Order.session.query(Order).count()==9 and {t.pair for t in Trade.get_open_trades()}=={RED_PAIR}
     bot.wallets.update()
     total,free=bot.wallets.get_total_stake_amount(),bot.wallets.get_available_stake_amount()
-    assert isclose(total,966.89705549,rel_tol=0,abs_tol=1e-8) and isclose(
-        free,916.92393549,rel_tol=0,abs_tol=1e-8),('C11_POWR_WALLET_PRELA_BALANCE_DIVERGENCE',total,free)
+    expected_total=state['before_powr'][0]+state['powr_net']
+    expected_free=expected_total-state['red'][1]
+    state['before_la']=(expected_total,expected_free)
+    assert isclose(total,float(expected_total),rel_tol=0,abs_tol=1e-8) and isclose(
+        free,float(expected_free),rel_tol=0,abs_tol=1e-8),('C11_POWR_WALLET_PRELA_BALANCE_DIVERGENCE',total,free)
     print('C11_POWR_SAME_NATIVE_WALLET_TRAIL_SETTLED_PRELA',POWR_EXIT_CLOSE,actual,
           closed.close_profit_abs,total,free,'historical_threshold_proxy',flush=True)
     from pathlib import Path

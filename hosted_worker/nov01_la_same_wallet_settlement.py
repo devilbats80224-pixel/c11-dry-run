@@ -49,12 +49,17 @@ def la_funding_bracket():
 def settle_la(bot,store,*,load_red,la):
     from freqtrade.persistence import Order,Trade
 
+    from nov01_rsr_same_wallet import realized_reference
+    state=bot._ci_prospective_wallet
+    quantity, red_qty = state['la'][0], state['red'][0]
+    red_funding=state['red_funding_at_la']
+    assert RED_FUNDING*red_qty/Decimal(1808)==red_funding
     current={t.pair:t for t in Trade.get_open_trades()}
     assert set(current)=={RED_PAIR,PAIR} and current[PAIR] is la
     assert bot.entry_journal.owns(la) and bot.entry_journal.owns(current[RED_PAIR])
-    assert (la.amount,la.open_rate,la.initial_stop_loss,la.leverage)==(float(QUANTITY),float(ENTRY_PRICE),.05446,5.)
+    assert (la.amount,la.open_rate,la.initial_stop_loss,la.leverage)==(float(quantity),float(ENTRY_PRICE),.05446,5.)
     red=current[RED_PAIR]
-    assert (red.amount,red.open_rate)==(1808.,.1382)
+    assert (red.amount,red.open_rate)==(float(red_qty),.1382)
     assert bot.slots.active=={RED:(0,RED_ENTRY),SYMBOL:(1,END)} and not bot.slots.slots.tags
     assert Order.session.query(Order).count()==10
     la_id,red_id=la.id,red.id
@@ -83,12 +88,12 @@ def settle_la(bot,store,*,load_red,la):
     assert not store.range(SYMBOL,MINUTE,ACTIVE,EXIT_END,now), 'C11_LA_EXIT_SAW_FUTURE_OHLC'
 
     funding_rows=la_funding_bracket()
-    expected_funding=-sum((QUANTITY*Decimal(rate)*Decimal(mark) for t,rate,mark in funding_rows
+    expected_funding=-sum((quantity*Decimal(rate)*Decimal(mark) for t,rate,mark in funding_rows
                            if END<t<=now),Decimal(0))
     assert expected_funding==0
     with patch.dict(FUNDING,{PAIR:funding_rows}):
         refresh_funding(bot,now)
-    assert la.funding_fees==0 and isclose(red.funding_fees,float(RED_FUNDING),abs_tol=1e-11)
+    assert la.funding_fees==0 and isclose(red.funding_fees,float(red_funding),abs_tol=1e-11)
     clock=datetime.fromtimestamp(now/1000,timezone.utc)
     evidence=[]
     ex=bot.exchange
@@ -118,7 +123,7 @@ def settle_la(bot,store,*,load_red,la):
         opened=int(kw['open_date'].timestamp()*1000)
         assert END<=opened<now
         evidence.append('pinned_no_funding_window')
-        return float(-sum((QUANTITY*Decimal(rate)*Decimal(mark) for t,rate,mark in funding_rows
+        return float(-sum((quantity*Decimal(rate)*Decimal(mark) for t,rate,mark in funding_rows
                           if opened<t<=now),Decimal(0)))
 
     routes=ArchivedRoutes(RuntimeRouteEvidence(None))
@@ -141,23 +146,25 @@ def settle_la(bot,store,*,load_red,la):
     closed=Trade.session.get(Trade,la_id)
     (sell,)=tuple(o for o in closed.orders if o.ft_order_side=='sell')
     actual=(closed.is_open,closed.exit_reason,closed.close_rate,sell.order_type,sell.status,sell.safe_filled)
-    assert actual==(False,REASON,PRICE,'market','closed',float(QUANTITY)), ('C11_LA_EXIT_NATIVE_SQL_DIVERGENCE',actual)
+    assert actual==(False,REASON,PRICE,'market','closed',float(quantity)), ('C11_LA_EXIT_NATIVE_SQL_DIVERGENCE',actual)
     assert closed.funding_fees==0 and closed.fee_open==closed.fee_close==float(FEE)
-    expected_net=QUANTITY*(EXIT_PRICE-ENTRY_PRICE)-QUANTITY*(ENTRY_PRICE+EXIT_PRICE)*FEE+expected_funding
-    assert expected_net.quantize(Decimal('.00000001'))==Decimal('2.24919942')
-    assert isclose(closed.close_profit_abs,2.24919942,rel_tol=0,abs_tol=1e-8)
+    assert realized_reference(QUANTITY,ENTRY_PRICE,EXIT_PRICE)==Decimal('2.24919942')
+    net=realized_reference(quantity,ENTRY_PRICE,EXIT_PRICE,expected_funding)
+    assert isclose(closed.close_profit_abs,float(net),rel_tol=0,abs_tol=1e-8)
     assert bot.entry_journal.settled_route(closed,closed.orders)==(EXIT_END,REASON)
     assert bot.policy.reconcile_restart(bot), 'C11_LA_EXIT_NATIVE_RECONCILE_FAILED'
     (red_after,)=Trade.get_open_trades()
-    assert (red_after.id,red_after.pair,red_after.amount,red_after.open_rate)==(red_id,RED_PAIR,1808.,.1382)
+    assert (red_after.id,red_after.pair,red_after.amount,red_after.open_rate)==(red_id,RED_PAIR,float(red_qty),.1382)
     assert tuple(o.order_id for o in red_after.orders)==red_order_ids
-    assert isclose(red_after.funding_fees,float(RED_FUNDING),abs_tol=1e-11)
+    assert isclose(red_after.funding_fees,float(red_funding),abs_tol=1e-11)
     assert store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red_id,)).fetchone()==red_checkpoint
     assert bot.slots.active=={RED:(0,RED_ENTRY)} and not bot.slots.slots.tags
     assert Order.session.query(Order).count()==11
     bot.wallets.update()
     total,free=bot.wallets.get_total_stake_amount(),bot.wallets.get_available_stake_amount()
-    assert isclose(total,969.14625491,rel_tol=0,abs_tol=1e-8) and isclose(
-        free,919.17313491,rel_tol=0,abs_tol=1e-8), ('C11_LA_EXIT_SAME_WALLET_DIVERGENCE',total,free)
+    expected_total=state['before_la'][0]+net
+    expected_free=expected_total-state['red'][1]
+    assert isclose(total,float(expected_total),rel_tol=0,abs_tol=1e-8) and isclose(
+        free,float(expected_free),rel_tol=0,abs_tol=1e-8), ('C11_LA_EXIT_SAME_WALLET_DIVERGENCE',total,free)
     print('C11_LA_SAME_NATIVE_WALLET_FINAL_TRAIL_SETTLED',EXIT_END,actual,
           closed.close_profit_abs,total,free,'historical_threshold_proxy',flush=True)
