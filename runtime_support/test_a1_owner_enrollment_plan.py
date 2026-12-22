@@ -124,7 +124,9 @@ class Overlay(unittest.TestCase):
             p=Path(root)
             for data,approval,st in ((account['profile'],None,stage),
                     (account['profile']+b' ',account['sha'],stage),
-                    (account['profile'],account['sha'],stage+b"ACCOUNT_RESERVATION_SHA='fake'\n")):
+                    (account['profile'],account['sha'],stage+b"ACCOUNT_RESERVATION_SHA='fake'\n"),
+                    (account['profile'],account['sha'],stage+b"OPERATIONAL_SELECTED_ROLE='rollback'\n"),
+                    (account['profile'],account['sha'],stage+b"OPERATIONAL_SCOPE_SHA='fake'\n")):
                 with self.subTest(approval=approval,st=st),self.assertRaises(ValueError):
                     staging(root,data,approval,st)
                 self.assertEqual(list(p.iterdir()),[])

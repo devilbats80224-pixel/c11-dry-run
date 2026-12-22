@@ -61,7 +61,8 @@ def stage_reviewed_overlay(*, out_fd, profile_bytes, approved_profile_sha256,
     if (fields.get("RUNTIME_SHA")!=profile["manifest"] or fields.get("CATALOG_SHA")!=profile["catalog"]
             or "AUTH_SHA" not in fields or fields["AUTH_SHA"] is not None
             or "SUPERVISOR_TRUST_SHA" in fields or "ACCOUNT_RESERVATION_SHA" in fields or fields.get("DOCKER_PAPER_HANDOFF_SHA") is not None
-            or fields.get("STANDING_ENTRY_REQUIRED") not in (None,False)):
+            or fields.get("STANDING_ENTRY_REQUIRED") not in (None,False)
+            or any(name in fields for name in ("OPERATIONAL_SELECTED_ROLE","OPERATIONAL_SCOPE_SHA"))):
         raise ValueError("PAPER_SUPERVISOR_OVERLAY_STAGE_PIN_REFUSED")
     directory=os.fstat(out_fd)
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid!=os.geteuid() or (
