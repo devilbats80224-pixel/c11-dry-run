@@ -214,11 +214,13 @@ def test_native_normalized_ousdt_tiers_reach_paper_order_plan():
 
 
 def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth():
+    from dataclasses import replace
     from json import loads
     from pathlib import Path
     from freqtrade.exchange import Exchange
     from freqtrade.persistence import Trade
     from c11_native_rules import EntryFacts, archived_buffered_liquidation, ceil_tick
+    from C11NativePaperCandidate import C11NativePaperCandidate
     from c11_native_paper_runner import C11NativePaperRunner, C11PreAmountOfflineRunnerV1
 
     pair, symbol, end = 'O/USDT:USDT', 'OUSDT', 1795894200000
@@ -228,7 +230,12 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
     meta = dict(lot=1., tick=.0001, minqty=1., maxqty=200000., minnotional=5., maxcost=float('inf'))
     f = EntryFacts(pair, symbol, end, mark, 1000., 1000., 1443975.0762, 46502645.5493,
                    meta, tiers, (), False, False, True)
-    for case in ('short_visible_depth', 'no_depth', 'no_strategy_signal', 'no_risk_capacity', 'expired_decision'):
+    volume_cases = {'low_volume': (1., 1.), 'zero_volume': (0., 0.), 'absent_volume': (None, None)}
+    allowed = {'short_visible_depth', *volume_cases}
+    for case in ('short_visible_depth', *volume_cases, 'no_depth', 'no_strategy_signal',
+                 'no_risk_capacity', 'expired_decision'):
+        q5, q1h = volume_cases.get(case, (f.q5, f.q1h))
+        actual_facts = replace(f, q5=q5, q1h=q1h)
         timeline = end + (61_000 if case == 'expired_decision' else 8_740)
         ex = object.__new__(C11PaperExchange)
         ex._config = {'dry_run': True}
@@ -244,7 +251,7 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
         requests = []
         def quote(_ex, requested, limit):
             requests.append((requested, limit))
-            if case == 'short_visible_depth':
+            if case in allowed:
                 return {'symbol': pair, 'timestamp': timeline+83, 'asks': [[.929, 1.]], 'bids': [[.928, 10.]]}
             return None
         bot = object.__new__(C11NativePaperRunner)
@@ -252,7 +259,7 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
         bot.exchange = ex
         bot.native_paper_exchange = lambda: True
         bot._entry_open_clock = EntryClock(pair, end, mark, end + 60_000, True)
-        bot.entry_inputs = lambda _: (f, {'scope': N(symbol=symbol, end_ms=end)})
+        bot.entry_inputs = lambda _: (actual_facts, {'scope': N(symbol=symbol, end_ms=end)})
         bot.strategy = N(entry_plan=None, preview_primary=lambda **_: N(
             state='NO_PRIMARY_SIGNAL' if case == 'no_strategy_signal' else 'PRIMARY_SIGNAL_ONLY'))
         bot.buffered_liquidation = archived_buffered_liquidation
@@ -266,6 +273,16 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
 
         def native_entry(self, *_a, **_kw):
             plan = self.strategy.entry_plan
+            strategy = self.strategy
+            confirm = C11NativePaperCandidate.confirm_trade_entry
+            assert plan.quantity == 1719 and plan.price == mark
+            assert confirm(strategy, pair, plan.quantity, mark, 'c11_primary', 'long')
+            assert not confirm(strategy, pair, plan.quantity, mark+.01, 'c11_primary', 'long')
+            assert not confirm(strategy, pair, plan.quantity, mark, 'not_authorized', 'long')
+            assert not confirm(strategy, pair, plan.quantity, mark, 'c11_primary', 'short')
+            stake = C11NativePaperCandidate.custom_stake_amount
+            assert stake(strategy, pair, mark, 1000., 0., 5, 'c11_primary', 'long') == plan.stake
+            assert stake(strategy, pair, mark, plan.stake/2, 0., 5, 'c11_primary', 'long') == 0.
             sent.append((pair, plan.price))
             order = ex.create_order(pair=pair, ordertype='market', side='buy',
                                     amount=plan.quantity, rate=plan.price, leverage=5)
@@ -285,8 +302,8 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
                 result = bot.execute_entry(pair, 10., enter_tag='c11_primary')
         finally:
             ADMISSION.reset(token)
-        expected = case == 'short_visible_depth'
-        expected_sent = case in ('short_visible_depth','no_depth')
+        expected = case in allowed
+        expected_sent = expected or case == 'no_depth'
         assert (result, len(fills), len(reserve), len(sent), len(requests)) == (
             expected, int(expected), int(expected), int(expected_sent), int(expected_sent)), (
             'C11_NATIVE_DRY_RUN_RECEIVE_ONLY_ORDER_VETO', 'case', case,
