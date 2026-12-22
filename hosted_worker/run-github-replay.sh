@@ -1389,7 +1389,20 @@ case "$2" in
 esac
 if [ -n "$nov_partition" ] && [ -n "${C11_ARCHIVED_MARKET_SHA:-}" ]; then
     test "$C11_ARCHIVED_MARKET_SHA" = "$effective_merge"
-    echo "C11_ARCHIVED_NOVEMBER_EVIDENCE_REBOUND $nov_partition"
+    if [ -n "${C11_FRESH_MODELED_SHA:-}" ]; then
+        test "$C11_FRESH_MODELED_SHA" = "$effective_merge"
+        test -n "${C11_FRESH_MODELED_RECEIPTS:-}"
+        log="$out/fresh-modeled-readback.log"
+        if ! sh "$d/run-nov-sixteen-day-modeled-routes.sh" "$3" "$out/november-modeled-routes" "$effective_merge" "$nov_partition" >"$log" 2>&1; then
+            cat "$log"
+            exit 1
+        fi
+        cat "$log"
+        python3 -I -B "$d/c11_fresh_modeled_receipt.py" write "$effective_merge" "$log" "$C11_FRESH_MODELED_RECEIPTS" "$nov_partition"
+        echo "C11_ARCHIVED_NOVEMBER_PRIMARY_ONLY_REBOUND $nov_partition"
+    else
+        echo "C11_ARCHIVED_NOVEMBER_EVIDENCE_REBOUND $nov_partition"
+    fi
 elif [ -n "$nov_partition" ]; then
     sh "$d/run-nov-sixteen-day-primary.sh" "$3" "$out/november-continuous" "$effective_merge" "$nov_partition" &
     primary_pid=$!

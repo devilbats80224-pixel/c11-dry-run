@@ -483,7 +483,44 @@ def checked_october(log):
     need(len(rows)==1 and 0<int(rows[0][1])<=1503,'ARCHIVE_OCTOBER_PROOF_MISSING')
 
 
-def verify_scope(base,exact):
+VOLUME_REPLAY_BASE = '0df83d85ee94c18471b37f6648a981671f3d0d17'
+VOLUME_REPLAY_SCOPE = {
+    'hosted_worker/source/c11_worker/native_worker.py': (
+        '5ebdb3eabd7e8cceb1a5e79ef1865492b84f85b44d368eeb63aa9578a1adff9f',
+        'f314ade99e8e6d00fcb5f5ce920d986bffdc51c1c92bb915f23bd30fc2fca7a7'),
+    'hosted_worker/source/c11_worker/ports/c11_native_rules.py': (
+        '5c7f32afd83a87c9ee94f78ae7cb59c6053030176b3c0ec1f6d49df70208d836',
+        '8d40fd0efab55dbb3d871ac532667d035b97db3b9bd05496709ae18fd4093fed'),
+    'hosted_worker/source/c11_worker/sizing/c11_exact_sizing.py': (
+        '79035b9260b01777bd22c9369adfc322ed5886bbac172a736d9587ea0d5300c8',
+        '24dfc1dd32e335eabbf078b9f335003c95230fe0c2ef0fd46e2300e6e958cc1b'),
+    'hosted_worker/source/c11_worker/sizing/paper_capacity_c3oi_capped.py': (
+        '25b032f4dc647b17f2fb76f9b2b2de4ee7fbf47d3815e01224e658b99368e534',
+        '7c0cdc76915014f54d376d9657100da8032aa089ed790fc2d5caaf4e6df0099c'),
+    'hosted_worker/source/c11_worker/sizing/paper_p3_intent_c3oi_capped.py': (
+        '7495003c2f79cb4f3e61259e104c0c8c839e6dc6552bdb2a24541755b229bf7c',
+        '90989a367565b46c05024832fc2d875444398863e29dc516a567022a97936fdb'),
+    'hosted_worker/source/c11_worker/standalone_policy.py': (
+        'a377d037cfec3d90c071215657c1a1b26dae3d79b9ad6e784d194deb9df04bf7',
+        '38b3080c11b6a6811ea04eaefad43be004ee4f183d5ae4e98576833695093791'),
+}
+VOLUME_MODELED_DEPENDENCIES = frozenset(
+    path for path in VOLUME_REPLAY_SCOPE if "/sizing/" in path or path.endswith("/c11_native_rules.py")
+)
+
+def archive_replay_mode(base, exact):
+    try:
+        verify_scope(base, exact)
+        return 'reuse'
+    except ValueError as error:
+        if str(error) not in ('C11_DOC_FAST_ARCHIVE_RUNTIME_SCOPE_CHANGED',
+                              'C11_DOC_FAST_ARCHIVE_REACHABLE_MODULE_CHANGED'):
+            raise
+    verify_scope(base, exact, fresh_modeled=True)
+    return 'fresh-modeled'
+
+
+def verify_scope(base,exact,*,fresh_modeled=False):
     def show(sha,name):
         return run('git','show',f'{sha}:{name}')
     for name in INPUTS:
@@ -501,7 +538,14 @@ def verify_scope(base,exact):
     need(recipe(show(base,name))==recipe(show(exact,name)),'ARCHIVE_IMAGE_RECIPE_CHANGED')
     changed=run('git','diff','--name-only','-z',base,exact,'--','hosted_worker/source',
                 'native_ccxt_projection','native_history_scheduler').decode().split('\x00')[:-1]
-    for path in set(changed)-ALLOWED:
+    if fresh_modeled:
+        need(base==VOLUME_REPLAY_BASE and set(changed)==set(VOLUME_REPLAY_SCOPE)
+             and all(VOLUME_REPLAY_SCOPE[path]==(sha256(show(base,path)).hexdigest(),
+                                                 sha256(show(exact,path)).hexdigest())
+                     for path in changed), 'ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH')
+    for path in sorted(set(changed)-ALLOWED):
+        if fresh_modeled:
+            continue
         if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
             # Current protected main already contains the signed fresh
             # reader. Only this exact extraction of common read-only
@@ -593,7 +637,10 @@ def verify_scope(base,exact):
     old,new=checkout(base),checkout(exact)
     for target in ENTRY:
         result=describe(old,new,target)
-        need(not result['changed_direct_or_transitive_sources'],'ARCHIVE_REACHABLE_MODULE_CHANGED')
+        expected = (VOLUME_MODELED_DEPENDENCIES if fresh_modeled and target=='nov_modeled_nw5_sweep'
+                    else frozenset())
+        need(set(result['changed_direct_or_transitive_sources'])==expected,
+             'ARCHIVE_REACHABLE_MODULE_CHANGED')
         for flag in result['unresolved']:
             need(flag.startswith('ambiguous:'),'ARCHIVE_IMPORT_NOT_CLOSED')
             module=flag.split(':',1)[1]
@@ -681,15 +728,15 @@ def main():
         else:
             base=sys.argv[2]
         need(SHA.fullmatch(base) is not None,'ARCHIVE_BAD_BASE')
-        verify_scope(base,exact)
+        mode=archive_replay_mode(base,exact)
         proof=review_remote_base(base)
         anchor=anchor_through_protected_lineage(base,proof)
         prior_jobs(anchor)
         need(gh('branches/main')['commit']['sha']==base,'ARCHIVE_PROTECTED_BASE_MOVED')
         if current:
             with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as f:
-                f.write(f'archived_sha={exact}\n')
-        print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'])
+                f.write(f'archived_sha={exact}\narchive_mode={mode}\n')
+        print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'],mode)
     except (ValueError,OSError,KeyError,IndexError,TypeError) as error:
         print('C11_NO_VALID_ARCHIVE_RECEIPTS',error,file=sys.stderr)
         return 2

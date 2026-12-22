@@ -16,7 +16,7 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base = 'c6169b499e0b9070a37975e675ff4cc3e2a5d634'
-        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        exact = mod.VOLUME_REPLAY_BASE  # Fixed, independently protected startup-only control.
         path = 'hosted_worker/source/c11_worker/startup_status.py'
         before, after = (mod.run('git','show',rev+':'+path) for rev in (base,exact))
         self.assertTrue(mod.runtime_fault_diagnostics_transition(path,before,after))
@@ -28,6 +28,30 @@ class ArchiveEvidence(unittest.TestCase):
         with patch.object(mod,'describe',return_value={'changed_direct_or_transitive_sources':[path]}):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.verify_scope(base,exact)
+
+    def test_changed_modeled_route_requires_fresh_evidence(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+
+        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        base = mod.VOLUME_REPLAY_BASE
+        if exact == base or not all(
+            mod.sha256(mod.run('git','show',exact+':'+path)).hexdigest()==hashes[1]
+            for path,hashes in mod.VOLUME_REPLAY_SCOPE.items()
+        ):
+            self.skipTest('Current candidate is not the exact reviewed volume patch')
+        with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
+            mod.verify_scope(base,exact)
+        self.assertEqual(mod.archive_replay_mode(base,exact),'fresh-modeled')
+        describe=mod.describe
+        def drift(old,new,target):
+            result=describe(old,new,target)
+            if target=='nov_sixteen_day_native_primary':
+                result['changed_direct_or_transitive_sources']=['unreviewed.py']
+            return result
+        with patch.object(mod,'describe',side_effect=drift):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                mod.archive_replay_mode(base,exact)
 
     def test_october_actual_callback_count(self):
         good="2026-12-05T00:00:00Z C11_OCT_DAY_ZERO_INDEPENDENT_TRACE_COUNTS {'NOT_DUE': 3024} 700\n"
