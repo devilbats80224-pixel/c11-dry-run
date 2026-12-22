@@ -43,8 +43,8 @@ def prospective_reference(facts):
         return (q*(price-entry)-fee*q*(price+entry)+funding).quantize(d('.00000001'))
     def stop(p):
         mark = d(p.mark)
-        return max(d(p.initial_stop),*(x for x in (d(p.passed_stage),
-                   d(p.atr_published) if p.atr_armed else d(0),d(p.initial_stop)) if x<mark))
+        return max([d(p.initial_stop),*(x for x in (d(p.passed_stage),
+                   d(p.atr_published) if p.atr_armed else d(0)) if 0<x<mark)])
     marks=[pnl(p,d(p.mark)) for p in facts.incumbent]
     if len(marks)==2 and all(n<0 for n in marks):
         return None, 'TWO_LOSING_INCUMBENTS'

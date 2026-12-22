@@ -1,7 +1,8 @@
 """Synthetic original strategy sizing; no mocks on the P3 sizing path."""
 import unittest
 from types import SimpleNamespace
-from c11_native_rules import EntryFacts, paper_entry
+from c11_native_rules import EntryFacts, PositionFacts, paper_entry
+from slot_mark import SingleWalletSlots
 from paper_p3_intent_c3oi_capped import PaperP3Intents
 
 META = dict(lot=1., tick=.01, minnotional=10., maxqty=10_000., minqty=1., maxcost=100_000.)
@@ -56,6 +57,36 @@ class VolumeIndependentNativeSizing(unittest.TestCase):
             (facts(100000.,1000000.), slots, 9.5),
         ):
             self.assertIsNone(paper_entry(obj, slots=gate, buffered_liquidation=lambda *_: price))
+
+    def test_original_red_risk_refusal_keeps_tag_and_later_native_slots_available(self):
+        for admitted in (False,True):
+            with self.subTest(admitted=admitted):
+                slot=SingleWalletSlots({('RED',900000): dict(previous=1.,current=2.)})
+                tag=('AKE',1,2)
+                slot.tags[0]=tag
+                slot.active={'Q':(1,3),'RSR':(2,4)}
+                q=PositionFacts('Q',10.,10.,9.9,9.4,0.,0.,False,0.)
+                rsr=PositionFacts('RSR',10.,10.,10.2 if admitted else 9.9,9.4,0.,0.,False,0.)
+                candidate=EntryFacts('RED','RED',900000,10.,1000.,955.,None,None,
+                                     META,TIERS,(q,rsr),False,False,True)
+                red=paper_entry(candidate,slots=slot,buffered_liquidation=lambda *_:8.)
+                self.assertEqual(red is not None,admitted)
+                if admitted:
+                    slot.enter(900000,'RED')
+                slot.exit(900001,'RSR','ORIGINAL_ARMED_TRAIL_INTRABAR')
+                slot.exit(900002,'Q','stop_loss')
+                expected_tag={} if admitted else {0:tag}
+                for sym,clock in (('POWR',1800000),('LA',2700000)):
+                    incumbents=(() if not admitted else
+                                (PositionFacts('RED',red.quantity,10.,10.2,9.4,0.,0.,False,0.),))
+                    follow=EntryFacts(sym,sym,clock,10.,1000.,1000.,None,None,
+                                      META,TIERS,incumbents,False,False,True)
+                    self.assertIsNotNone(paper_entry(follow,slots=slot,buffered_liquidation=lambda *_:8.))
+                    slot.enter(clock,sym)
+                    self.assertEqual(slot.active[sym],(1,clock))
+                    slot.exit(clock+1,sym,'ORIGINAL_ARMED_TRAIL_INTRABAR')
+                    self.assertEqual(slot.tags,expected_tag)
+
 
 if __name__ == '__main__':
     unittest.main()

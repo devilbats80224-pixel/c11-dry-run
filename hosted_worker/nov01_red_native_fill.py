@@ -118,16 +118,33 @@ def enter_red(bot,store,ready):
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
             assert called==(proposed is not None), ('C11_RED_PROSPECTIVE_NATIVE_RISK_MISMATCH',
                 reference_reason,trace.get('reason'))
-            assert proposed is not None, ('C11_RED_PROSPECTIVE_RISK_REFUSES_ARCHIVE_BRANCH',
-                                          reference_reason)
             state['red']=proposed
+            state['red_expected_tag']={} if proposed is not None else {0:TAG}
+            state['red_risk_reason']=reference_reason
 
     finally:
         ADMISSION.reset(token)
-    assert called, ('C11_RED_NATIVE_PRIMARY_ORDER_REFUSED',trace.get('reason'))
     current={t.pair:t for t in Trade.get_open_trades()}
-    assert set(current)=={PAIR,'Q/USDT:USDT','RSR/USDT:USDT'}
-    opened=current[PAIR]
+    if not called:
+        assert set(current)=={'Q/USDT:USDT','RSR/USDT:USDT'}
+        assert Order.session.query(Order).count()==4
+        assert bot.slots.slots.tags==state['red_expected_tag']
+        assert not bot.slots.slots.audit[-1]['actual_quantity_accepted']
+        print('C11_RED_PROSPECTIVE_ORIGINAL_RISK_RETAINED',reference_reason,trace.get('reason'),flush=True)
+    else:
+        assert set(current)=={PAIR,'Q/USDT:USDT','RSR/USDT:USDT'}
+        check_red_fill(bot,current[PAIR],state,Order)
+    from nov01_rsr_native_exit import ACTIVE, continue_rsr_exit
+    from nov01_q_rsr_settlement import START, STOP_END, advance_q, settle_q_after_rsr
+    q_trade=current['Q/USDT:USDT']
+    advance_q(bot,store,q_trade,START,ACTIVE)
+    continue_rsr_exit(bot,store)
+    q_trade=next(t for t in Trade.get_open_trades() if t.pair=='Q/USDT:USDT')
+    advance_q(bot,store,q_trade,ACTIVE,STOP_END-MINUTE)
+    settle_q_after_rsr(bot,store,q_trade)
+
+
+def check_red_fill(bot,opened,state,Order):
     actual=(opened.amount,opened.stake_amount,opened.open_rate,opened.leverage,opened.initial_stop_loss)
     expected=tuple(map(float,bot._ci_prospective_wallet['red']))
     assert (actual[0],*actual[2:])==(expected[0],*expected[2:]) and isclose(actual[1],expected[1],abs_tol=1e-10), (
@@ -142,12 +159,3 @@ def enter_red(bot,store,ready):
     assert (audit['slot'],audit['group'],audit['origin'],audit['actual_quantity_accepted'])==(
         0,'TAGGED_QUOTE_EXPANSION',TAG,True), ('C11_RED_ORIGINAL_SLOT_POLICY_DRIFT',audit)
     assert not bot.slots.slots.tags
-    from nov01_rsr_native_exit import ACTIVE, continue_rsr_exit
-    from nov01_q_rsr_settlement import START, STOP_END, advance_q, settle_q_after_rsr
-    q_trade=current['Q/USDT:USDT']
-    advance_q(bot,store,q_trade,START,ACTIVE)
-    continue_rsr_exit(bot,store)
-    # The exact RSR test refreshes SQL identity. Re-resolve the same Q row.
-    q_trade=next(t for t in Trade.get_open_trades() if t.pair=='Q/USDT:USDT')
-    advance_q(bot,store,q_trade,ACTIVE,STOP_END-MINUTE)
-    settle_q_after_rsr(bot,store,q_trade)

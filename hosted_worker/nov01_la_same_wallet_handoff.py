@@ -41,35 +41,42 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
     bot.wallets.update()
     money=(bot.wallets.get_total_stake_amount(),bot.wallets.get_available_stake_amount())
     state=bot._ci_prospective_wallet
-    red_qty=state['red'][0]
+    has_red=state['red'] is not None
     assert all(isclose(n,float(w),abs_tol=.000001) for n,w in zip(money,state['before_la'])), (
         'C11_LA_REAL_POST_POWR_WALLET_MISMATCH',money)
     powr=[t for t in Trade.get_trades().all() if t.pair=='POWR/USDT:USDT']
     assert len(powr)==1 and not powr[0].is_open and isclose(powr[0].close_profit_abs,float(state['powr_net']),abs_tol=1e-8)
     assert bot.entry_journal.settled_route(powr[0],powr[0].orders)==(POWR_EXIT_CLOSE,'ORIGINAL_ARMED_TRAIL_INTRABAR')
-    (red,)=Trade.get_open_trades()
-    assert (red.pair,red.amount,red.open_rate,red.initial_stop_loss)==(PAIR,float(red_qty),.1382,.13)
-    assert bot.entry_journal.owns(red) and bot.policy.facts.campaign_entry(red)==(ENTERED,float(red_qty))
-    assert bot.slots.active=={RED:(0,ENTERED)} and not bot.slots.slots.tags
-    assert Order.session.query(Order).count()==9
-    head=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red.id,)).fetchone()
-    assert head is not None, 'C11_LA_MISSING_INHERITED_RED_NATIVE_CHECKPOINT'
-    restored=Holding.restore(head[0])
-    assert not restored.blocked and restored.old.last_E==restored.atr.last_E==POWR_EXIT_ACTIVE, (
-        'C11_LA_RED_CHECKPOINT_AS_OF_MISMATCH',restored.old.last_E,restored.atr.last_E,restored.blocked)
-    result=advance_campaign(bot,store,red,load_red,RED,POWR_EXIT_ACTIVE,END)
-    assert result.active==END and not result.state.queue()
-    now=END+1000
-    with patch('time.time_ns',return_value=now*1_000_000):
-        refresh_funding(bot,now)
-        fact=bot.policy.facts.position_state(bot,red,END)
-    want=reference_red_funding(funding_receipt,END,red_qty)
-    state['red_funding_at_la']=want
-    assert len(FUNDING_TIMES)==3 and reference_red_funding(funding_receipt,1793534400002,red_qty)!=want
-    assert fact is not None and isclose(fact.funding,float(want),abs_tol=1e-8), (
-        'C11_LA_RED_ACTUAL_FUNDING_UNAVAILABLE',getattr(fact,'funding',None),str(want))
-    print('C11_LA_ACTUAL_POST_POWR_WALLET_AND_RED_PROTECTION_READY',END,money,fact.mark,fact.stop(),fact.funding,
-          flush=True)
+    assert bot.slots.active==({RED:(0,ENTERED)} if has_red else {})
+    assert bot.slots.slots.tags==state['red_expected_tag']
+    assert Order.session.query(Order).count()==8+has_red
+    if has_red:
+        red_qty=state['red'][0]
+        (red,)=Trade.get_open_trades()
+        assert (red.pair,red.amount,red.open_rate,red.initial_stop_loss)==(PAIR,float(red_qty),.1382,.13)
+        assert bot.entry_journal.owns(red) and bot.policy.facts.campaign_entry(red)==(ENTERED,float(red_qty))
+        head=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red.id,)).fetchone()
+        assert head is not None, 'C11_LA_MISSING_INHERITED_RED_NATIVE_CHECKPOINT'
+        restored=Holding.restore(head[0])
+        assert not restored.blocked and restored.old.last_E==restored.atr.last_E==POWR_EXIT_ACTIVE, (
+            'C11_LA_RED_CHECKPOINT_AS_OF_MISMATCH',restored.old.last_E,restored.atr.last_E,restored.blocked)
+        result=advance_campaign(bot,store,red,load_red,RED,POWR_EXIT_ACTIVE,END)
+        assert result.active==END and not result.state.queue()
+        now=END+1000
+        with patch('time.time_ns',return_value=now*1_000_000):
+            refresh_funding(bot,now)
+            fact=bot.policy.facts.position_state(bot,red,END)
+        want=reference_red_funding(funding_receipt,END,red_qty)
+        state['red_funding_at_la']=want
+        assert len(FUNDING_TIMES)==3 and reference_red_funding(funding_receipt,1793534400002,red_qty)!=want
+        assert fact is not None and isclose(fact.funding,float(want),abs_tol=1e-8), (
+            'C11_LA_RED_ACTUAL_FUNDING_UNAVAILABLE',getattr(fact,'funding',None),str(want))
+        print('C11_LA_ACTUAL_POST_POWR_WALLET_AND_RED_PROTECTION_READY',END,money,fact.mark,fact.stop(),fact.funding,
+              flush=True)
+    else:
+        assert not Trade.get_open_trades()
+        state['red_funding_at_la']=Decimal(0)
+        print('C11_LA_ACTUAL_POST_POWR_WALLET_NO_RED',END,money,flush=True)
     entered=enter_la(bot,store,derive(store),isolated=False)
     trade_id=entered.id
     native_order_ref=entered.orders[0].order_id
@@ -77,9 +84,10 @@ def continue_into_la(bot,store,*,load_red,funding_receipt):
     readback=Trade.session.get(Trade,trade_id)
     assert readback.is_open and readback.amount==float(state['la'][0]) and readback.orders[0].order_id==native_order_ref
     assert bot.entry_journal.owns(readback), 'C11_LA_SQL_NATIVE_CUSTODY_LOST'
-    assert bot.slots.active=={RED:(0,ENTERED),'LAUSDT':(1,END)} and not bot.slots.slots.tags
-    assert Order.session.query(Order).count()==10
+    assert bot.slots.active==({'LAUSDT':(1,END)}|({RED:(0,ENTERED)} if has_red else {}))
+    assert bot.slots.slots.tags==state['red_expected_tag']
+    assert Order.session.query(Order).count()==9+has_red
     print('C11_LA_SAME_NATIVE_WALLET_POWR_REPLACEMENT_BASIS_PERSISTED',END,readback.amount,
-          readback.stake_amount,readback.open_rate,10,flush=True)
+          readback.stake_amount,readback.open_rate,9+has_red,flush=True)
     from nov01_la_same_wallet_settlement import settle_la
     settle_la(bot,store,load_red=load_red,la=readback)

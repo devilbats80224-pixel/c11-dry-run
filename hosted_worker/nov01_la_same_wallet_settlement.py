@@ -51,29 +51,37 @@ def settle_la(bot,store,*,load_red,la):
 
     from nov01_rsr_same_wallet import realized_reference
     state=bot._ci_prospective_wallet
-    quantity, red_qty = state['la'][0], state['red'][0]
-    red_funding=state['red_funding_at_la']
-    assert RED_FUNDING*red_qty/Decimal(1808)==red_funding
+    quantity=state['la'][0]
+    has_red=state['red'] is not None
+    red_pairs={RED_PAIR} if has_red else set()
+    red_slots={RED:(0,RED_ENTRY)} if has_red else {}
     current={t.pair:t for t in Trade.get_open_trades()}
-    assert set(current)=={RED_PAIR,PAIR} and current[PAIR] is la
-    assert bot.entry_journal.owns(la) and bot.entry_journal.owns(current[RED_PAIR])
+    assert set(current)==({PAIR}|red_pairs) and current[PAIR] is la
+    assert bot.entry_journal.owns(la)
     assert (la.amount,la.open_rate,la.initial_stop_loss,la.leverage)==(float(quantity),float(ENTRY_PRICE),.05446,5.)
-    red=current[RED_PAIR]
-    assert (red.amount,red.open_rate)==(float(red_qty),.1382)
-    assert bot.slots.active=={RED:(0,RED_ENTRY),SYMBOL:(1,END)} and not bot.slots.slots.tags
-    assert Order.session.query(Order).count()==10
-    la_id,red_id=la.id,red.id
-    red_order_ids=tuple(o.order_id for o in red.orders)
+    red=current.get(RED_PAIR)
+    red_funding=state['red_funding_at_la']
+    if red is not None:
+        red_qty=state['red'][0]
+        assert RED_FUNDING*red_qty/Decimal(1808)==red_funding
+        assert bot.entry_journal.owns(red) and (red.amount,red.open_rate)==(float(red_qty),.1382)
+        red_id=red.id
+        red_order_ids=tuple(o.order_id for o in red.orders)
+    assert bot.slots.active==({SYMBOL:(1,END)}|red_slots)
+    assert bot.slots.slots.tags==state['red_expected_tag']
+    assert Order.session.query(Order).count()==9+has_red
+    la_id=la.id
 
     first=advance_campaign(bot,store,la,load,SYMBOL,END,TRAIL_PUBLISHED)
     assert first.state.atr.guard.loss.author_armed and first.state.floor()==PRICE and not first.state.queue(), (
         'C11_LA_EXIT_ARMED_PUBLICATION_DIVERGENCE',first.state.floor(),first.state.queue())
     basis=advance_campaign(bot,store,la,load,SYMBOL,TRAIL_PUBLISHED,ACTIVE)
     assert basis.state.atr.guard.loss.author_armed and basis.state.floor()==PRICE and not basis.state.queue()
-    red_basis=advance_campaign(bot,store,red,load_red,RED,END,ACTIVE)
-    assert red_basis.state.old.held and not red_basis.state.queue()
-    red_checkpoint=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red_id,)).fetchone()
-    assert red_checkpoint is not None
+    if red is not None:
+        red_basis=advance_campaign(bot,store,red,load_red,RED,END,ACTIVE)
+        assert red_basis.state.old.held and not red_basis.state.queue()
+        red_checkpoint=store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red_id,)).fetchone()
+        assert red_checkpoint is not None
 
     closing={e:ClosedBar(t,e,*map(float,x)) for t,e,*x in kline_day(
         *load('1m',DAY),SYMBOL,'1m',DAY) if TRAIL_PUBLISHED<e<=EXIT_END}
@@ -93,7 +101,9 @@ def settle_la(bot,store,*,load_red,la):
     assert expected_funding==0
     with patch.dict(FUNDING,{PAIR:funding_rows}):
         refresh_funding(bot,now)
-    assert la.funding_fees==0 and isclose(red.funding_fees,float(red_funding),abs_tol=1e-11)
+    assert la.funding_fees==0
+    if red is not None:
+        assert isclose(red.funding_fees,float(red_funding),abs_tol=1e-11)
     clock=datetime.fromtimestamp(now/1000,timezone.utc)
     evidence=[]
     ex=bot.exchange
@@ -116,10 +126,10 @@ def settle_la(bot,store,*,load_red,la):
         evidence.append('native_sell_depth_proxy')
         # Exactly one controlled executable bid; no unsourced opposite quote
         # and no simulated volume beyond the tested quantity.
-        return {'symbol':pair,'timestamp':now,'bids':[[PRICE,float(QUANTITY)]],'asks':[]}
+        return {'symbol':pair,'timestamp':now,'bids':[[PRICE,float(quantity)]],'asks':[]}
 
     def archived_funding(**kw):
-        assert (kw['pair'],kw['amount'],kw['is_short'])==(PAIR,float(QUANTITY),False)
+        assert (kw['pair'],kw['amount'],kw['is_short'])==(PAIR,float(quantity),False)
         opened=int(kw['open_date'].timestamp()*1000)
         assert END<=opened<now
         evidence.append('pinned_no_funding_window')
@@ -153,17 +163,20 @@ def settle_la(bot,store,*,load_red,la):
     assert isclose(closed.close_profit_abs,float(net),rel_tol=0,abs_tol=1e-8)
     assert bot.entry_journal.settled_route(closed,closed.orders)==(EXIT_END,REASON)
     assert bot.policy.reconcile_restart(bot), 'C11_LA_EXIT_NATIVE_RECONCILE_FAILED'
-    (red_after,)=Trade.get_open_trades()
-    assert (red_after.id,red_after.pair,red_after.amount,red_after.open_rate)==(red_id,RED_PAIR,float(red_qty),.1382)
-    assert tuple(o.order_id for o in red_after.orders)==red_order_ids
-    assert isclose(red_after.funding_fees,float(red_funding),abs_tol=1e-11)
-    assert store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red_id,)).fetchone()==red_checkpoint
-    assert bot.slots.active=={RED:(0,RED_ENTRY)} and not bot.slots.slots.tags
-    assert Order.session.query(Order).count()==11
+    remaining=Trade.get_open_trades()
+    assert {item.pair for item in remaining}==red_pairs
+    if has_red:
+        (red_after,)=remaining
+        assert (red_after.id,red_after.pair,red_after.amount,red_after.open_rate)==(red_id,RED_PAIR,float(red_qty),.1382)
+        assert tuple(o.order_id for o in red_after.orders)==red_order_ids
+        assert isclose(red_after.funding_fees,float(red_funding),abs_tol=1e-11)
+        assert store.db.execute('SELECT payload FROM c11_holding WHERE trade_id=?',(red_id,)).fetchone()==red_checkpoint
+    assert bot.slots.active==red_slots and bot.slots.slots.tags==state['red_expected_tag']
+    assert Order.session.query(Order).count()==10+has_red
     bot.wallets.update()
     total,free=bot.wallets.get_total_stake_amount(),bot.wallets.get_available_stake_amount()
     expected_total=state['before_la'][0]+net
-    expected_free=expected_total-state['red'][1]
+    expected_free=expected_total-(state['red'][1] if has_red else Decimal(0))
     assert isclose(total,float(expected_total),rel_tol=0,abs_tol=1e-8) and isclose(
         free,float(expected_free),rel_tol=0,abs_tol=1e-8), ('C11_LA_EXIT_SAME_WALLET_DIVERGENCE',total,free)
     print('C11_LA_SAME_NATIVE_WALLET_FINAL_TRAIL_SETTLED',EXIT_END,actual,

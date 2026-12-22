@@ -166,14 +166,15 @@ def enter_la(bot,store,ready,*,isolated=True):
         ADMISSION.reset(token)
     assert called, ('C11_LA_NATIVE_PRIMARY_ORDER_REFUSED',trace.get('reason'))
     current={t.pair:t for t in Trade.get_open_trades()}
-    assert set(current)==({PAIR} if isolated else {PAIR,'RED/USDT:USDT'})
+    has_red=not isolated and bot._ci_prospective_wallet['red'] is not None
+    assert set(current)==({PAIR,'RED/USDT:USDT'} if has_red else {PAIR})
     opened=current[PAIR]
     actual=(opened.amount,opened.stake_amount,opened.open_rate,opened.leverage,opened.initial_stop_loss)
     assert (actual[0],*actual[2:])==(expected[0],*expected[2:]) and isclose(actual[1],expected[1],abs_tol=1e-10), ('C11_LA_NATIVE_PRIMARY_ARCHIVE_DIVERGENCE','expected',expected,'actual',actual)
     (order,)=opened.orders
     receipt=bot.entry_journal.paper_buy_receipt(PAIR,END,order.order_id)
     assert order.status=='closed' and receipt is not None and receipt[:3]==(.05793,)*3
-    assert Order.session.query(Order).count()==(1 if isolated else 10)
+    assert Order.session.query(Order).count()==(1 if isolated else 9+has_red)
     assert bot.slots.active.get(SYMBOL)==((0 if isolated else 1),END), ('C11_LA_NATIVE_SLOT_DIVERGENCE',bot.slots.active)
     print('C11_NOV01_LA_NATIVE_PRIMARY_FILLED_PERSISTED',END,actual,'isolated_blank_wallet' if isolated else 'historical_same_wallet',flush=True)
     return opened

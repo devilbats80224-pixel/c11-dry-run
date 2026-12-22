@@ -84,7 +84,10 @@ def settle_q_after_rsr(bot,store,trade):
     from freqtrade.persistence import Order, Trade
 
     before={t.pair:t for t in Trade.get_open_trades()}
-    assert set(before)=={PAIR,'RED/USDT:USDT'} and before[PAIR] is trade
+    state=bot._ci_prospective_wallet
+    has_red=state['red'] is not None
+    red_set={'RED/USDT:USDT'} if has_red else set()
+    assert set(before)==({PAIR}|red_set) and before[PAIR] is trade
     assert bot.entry_journal.owns(trade) and trade.initial_stop_loss==trade.stop_loss==.02968
     trade_id=trade.id
     one=tuple(r for r in official('1m') if r.received_ms==STOP_END)
@@ -145,14 +148,14 @@ def settle_q_after_rsr(bot,store,trade):
     assert isclose(closed.funding_fees,float(funding),abs_tol=1e-10)
     assert isclose(closed.close_profit_abs,float(reference_net),abs_tol=1e-8)
     assert bot.policy.reconcile_restart(bot), 'C11_Q_NATIVE_STOP_SLOT_RECONCILE_FAILED'
-    assert bot.slots.active=={'REDUSDT':(0,1793502900000)} and not bot.slots.slots.tags
-    assert Order.session.query(Order).count()==7 and {t.pair for t in Trade.get_open_trades()}=={'RED/USDT:USDT'}
+    assert bot.slots.active==({'REDUSDT':(0,1793502900000)} if has_red else {})
+    assert bot.slots.slots.tags==state['red_expected_tag']
+    assert Order.session.query(Order).count()==6+has_red and {t.pair for t in Trade.get_open_trades()}==red_set
     bot.wallets.update()
     total=bot.wallets.get_total_stake_amount()
     free=bot.wallets.get_available_stake_amount()
-    state=bot._ci_prospective_wallet
     expected_total=state['realized_before_rsr']+state['rsr_net']+reference_net.quantize(Decimal('.00000001'))
-    expected_free=expected_total-state['red'][1]
+    expected_free=expected_total-(state['red'][1] if has_red else Decimal(0))
     state['before_powr']=(expected_total,expected_free)
     assert isclose(total,float(expected_total),abs_tol=1e-8) and isclose(free,float(expected_free),abs_tol=1e-8), (
         'C11_Q_PREPOWR_REALIZED_WALLET_DIVERGENCE',total,free)
