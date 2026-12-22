@@ -13,7 +13,7 @@ A='a'*64
 @unittest.skipUnless(hasattr(os,'fork'),'native process lock fixture')
 class Maintenance(unittest.TestCase):
     def test_actual_processes_same_account_success_rollback_and_refusal(self):
-        for outcome in ('candidate','rollback','start-error','no-holder','unknown-holder','unverified'):
+        for outcome in ('candidate','rollback','start-error','no-holder','unknown-holder','publication-error','unverified'):
             with self.subTest(outcome=outcome),tempfile.TemporaryDirectory() as t:
                 p=Path(t);writer=p/'writer';writer.touch()
                 reserve=p/'account-transition.lock';reserve.touch()
@@ -69,6 +69,7 @@ class Maintenance(unittest.TestCase):
                             fcntl.flock(ordinary,fcntl.LOCK_SH|fcntl.LOCK_NB)
                     self.assertFalse(active)
                     self.assertEqual(proof['restore_sha'],('d' if s==candidate else 'c')*64)
+                    if outcome=='publication-error':raise OSError('synthetic uncertain write')
                     return s['cid']
                 def start(s, proof):
                     self.assertEqual(s,candidate if not (p/f'{E}.1.rollback-intent.json').exists() else rollback)
@@ -97,6 +98,10 @@ class Maintenance(unittest.TestCase):
                         with self.assertRaises(PermissionError):controlled_maintenance(**args)
                         self.assertEqual(active['s'],old)
                         self.assertEqual(list(p.glob('*.json')),[])
+                    elif outcome=='publication-error':
+                        with self.assertRaises(OSError):controlled_maintenance(**args)
+                        self.assertTrue((p/f'{E}.1.candidate-intent.json').exists())
+                        self.assertFalse((p/f'{E}.1.rollback-intent.json').exists())
                     elif outcome=='unknown-holder':
                         with self.assertRaises(PermissionError):controlled_maintenance(**args)
                         self.assertFalse((p/f'{E}.1.rollback-intent.json').exists())

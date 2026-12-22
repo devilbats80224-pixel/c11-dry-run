@@ -85,7 +85,7 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
         proof=protect(old)
         _checkpoint(proof,account)
         _record(journal_fd,epoch,attempt,"prepared",proof)
-        def start_selected(subject, snapshot):
+        def publish_if_selected(subject, snapshot):
             if publish_selected is not None:
                 # The selected publisher receives the exact fresh reservation
                 # OFD that this controller retains through the native ACK.
@@ -93,12 +93,12 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
                 need(type(stamp) is str and re.fullmatch(r"[0-9a-f]{64}",stamp))
                 _record(journal_fd,epoch,attempt,
                         "candidate-published" if subject==candidate else "rollback-published",stamp)
-            start(subject,snapshot)
 
         _record(journal_fd,epoch,attempt,"candidate-intent",candidate)
+        publish_if_selected(candidate,proof)
         started=False
         try:
-            start_selected(candidate,proof)
+            start(candidate,proof)
             started=True
         except (OSError, TimeoutError):
             # Launch transport failure is not authority to infer its result.
@@ -119,7 +119,8 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
         need(verify_custody(old,candidate,rollback) is True and observe()==quiescent)
         _record(journal_fd,epoch,attempt,"rollback-verified-current",post)
         _record(journal_fd,epoch,attempt,"rollback-intent",rollback)
-        start_selected(rollback,post)
+        publish_if_selected(rollback,post)
+        start(rollback,post)
         need(observe()==dict(only=rollback["cid"],account=account,writer=True)
              and verify_native(rollback,post) is True)
         _record(journal_fd,epoch,attempt,"rollback-native",rollback)
