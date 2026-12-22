@@ -39,7 +39,7 @@ try:
         assert str(why)=='C11_INHERITED_WRITER_NOT_EXCLUSIVE'
         with patch('paper_runtime.LOCK',Path('/c11-op-test/writer.lock')):
             try:
-                PaperState.from_inherited_writer(fd)
+                PaperState._adopt_inherited_lock_for_proof(fd)
             except ValueError as refusal:
                 assert str(refusal)=='C11_INHERITED_WRITER_NOT_EXCLUSIVE'
             else:
@@ -48,7 +48,7 @@ try:
         assert s.recv(32)==b'fixture-complete'
     else:
         with patch('paper_runtime.LOCK',Path('/c11-op-test/writer.lock')),patch('paper_runtime.private_mount'):
-            with PaperState.from_inherited_writer(fd) as state:
+            with PaperState._adopt_inherited_lock_for_proof(fd) as state:
                 state.check_locked()
                 os.close(fd);fd=-1
                 s.sendall(json.dumps(dict(policy_refused=True,ofd_visible=True,native_entered=True)).encode())

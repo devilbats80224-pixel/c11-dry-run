@@ -465,6 +465,7 @@ import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
     standing_handoff
+    PYTHONPATH="$d/..:$d/source/c11_owned_modules" python3 -B -m unittest discover -s "$d/../runtime_support" -p test_a1_account_start_reservation.py
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1

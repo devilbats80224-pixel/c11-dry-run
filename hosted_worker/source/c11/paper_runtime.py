@@ -110,12 +110,12 @@ class PaperState:
 
     @classmethod
     def from_inherited_writer(cls, descriptor):
-        """Adopt only the canonical OFD already locked by trusted supervisor.
+        """No operational adoption is authorized by the installed runtime."""
+        raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
 
-        The authenticated operational entry must pin the sending process,
-        candidate CID and held epoch before selecting this path. No ordinary
-        entrypoint takes an arbitrary descriptor from argv/env.
-        """
+    @classmethod
+    def _adopt_inherited_lock_for_proof(cls, descriptor):
+        """Mechanical OFD proof; not called by any installed entry or dispatcher."""
         if type(descriptor) is not int or descriptor<3:
             raise ValueError('C11_INHERITED_WRITER_DESCRIPTOR_REFUSED')
         verify_state_file(LOCK)
@@ -156,13 +156,29 @@ class PaperState:
         if not self.require_existing:flags|=os.O_CREAT
         adopted=getattr(self,'_adopted',None)
         if adopted is not None:
-            self.fd=adopted
             del self._adopted
-        else:
-            self.fd=os.open(LOCK,flags,0o600)
+        owned_fd = adopted
+        from operational_writer_reservation import ordinary_admission
         try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.check_locked()
+            with ordinary_admission(ROOT) as canonical_writer:
+                if canonical_writer is not None and adopted is not None:
+                    raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
+                if owned_fd is None:
+                    if canonical_writer is not None:
+                        flags &= ~os.O_CREAT
+                    owned_fd=os.open(LOCK,flags,0o600)
+                if canonical_writer is not None:
+                    item=os.fstat(owned_fd)
+                    if (item.st_dev,item.st_ino)!=canonical_writer:
+                        raise PermissionError('C11_ACCOUNT_TRANSITION_RESERVATION_REFUSED')
+                fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.fd=owned_fd
+                self.check_locked()
+        except BaseException:
+            if owned_fd is not None:
+                os.close(owned_fd)
+            raise
+        try:
             for db in (TRADE_DB, AUDIT_DB):
                 for suffix in ('', '-wal', '-shm', '-journal'):
                     verify_state_file(Path(str(db) + suffix))

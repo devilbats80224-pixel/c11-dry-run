@@ -4,7 +4,7 @@ Call from the already provisioned local privileged supervisor, not from a
 remote or general-purpose account. This module does not write installation
 authority, configure a network, access venue credentials, or touch old state.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 from hashlib import sha256
@@ -300,7 +300,144 @@ def _operational_fence(reservation_fd, writer_fd, expected_writer, *, owner,
         fcntl.flock(reservation_fd,fcntl.LOCK_UN)
 
 
+def _account_start_refused():
+    return PermissionError("PAPER_SUPERVISOR_ACCOUNT_RESERVATION_PENDING")
+
+
+def _owner_stat(directory_fd,name):
+    try:
+        return os.stat(name,dir_fd=directory_fd,follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _refuse_control_transition(authority_fd):
+    if any(_owner_stat(authority_fd,name) is not None for name in
+           ("account-reservation.json","account-transition.lock","account-transition.hold")):
+        raise _account_start_refused()
+
+
+@contextmanager
+def _ordinary_root_account_reservation(authority_fd,state_dir_fd,writer_fd):
+    """Owner registry and native RO mount must refer to the same control inode."""
+    if os.geteuid()!=0:
+        raise _account_start_refused()
+    state=os.fstat(state_dir_fd)
+    if not stat.S_ISDIR(state.st_mode):
+        raise _account_start_refused()
+    key=f"{state.st_dev:x}-{state.st_ino:x}"
+    root=os.open(INSTALL_PATH,DIR_FLAGS)
+    try:
+        top=os.fstat(root)
+        if not stat.S_ISDIR(top.st_mode) or top.st_uid!=0 or top.st_mode&0o022:
+            raise _account_start_refused()
+        try:
+            registry=os.open("operational-account-holds",DIR_FLAGS,dir_fd=root)
+        except FileNotFoundError:
+            # Only the pre-existing initial-fresh / verified-refused start can
+            # reach this compatibility path. It is not operational authority.
+            def check_unconfigured():
+                _refuse_control_transition(authority_fd)
+                if (not os.path.samestat(top,INSTALL_PATH.lstat())
+                        or _owner_stat(root,"operational-account-holds") is not None):
+                    raise _account_start_refused()
+            check_unconfigured()
+            yield check_unconfigured
+            return
+        try:
+            parent=os.fstat(registry)
+            if not stat.S_ISDIR(parent.st_mode) or parent.st_uid!=0 or stat.S_IMODE(parent.st_mode)!=0o700:
+                raise _account_start_refused()
+            account=os.open(key,DIR_FLAGS,dir_fd=registry)
+            try:
+                control=os.fstat(account)
+                writer=os.fstat(writer_fd)
+                if (not stat.S_ISDIR(control.st_mode)
+                        or (control.st_uid,control.st_gid,stat.S_IMODE(control.st_mode))!=(0,2000,0o750)
+                        or not os.path.samestat(control,os.fstat(authority_fd))
+                        or not stat.S_ISREG(writer.st_mode) or writer.st_nlink!=1
+                        or (writer.st_uid,writer.st_gid,stat.S_IMODE(writer.st_mode))!=(1000,2000,0o600)
+                        or not os.path.samestat(writer,os.stat("c11-paper.writer.lock",
+                            dir_fd=state_dir_fd,follow_symlinks=False))):
+                    raise _account_start_refused()
+                flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+                def read_owner_file(directory,name,uid,gid,mode,limit):
+                    fd=os.open(name,flags,dir_fd=directory)
+                    try:
+                        a=os.fstat(fd); raw=os.pread(fd,limit+1,0); b=os.fstat(fd)
+                        if (not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or not 1<=a.st_size<=limit
+                                or (a.st_uid,a.st_gid,stat.S_IMODE(a.st_mode))!=(uid,gid,mode)
+                                or len(raw)!=a.st_size or (a.st_mtime_ns,a.st_ctime_ns,a.st_size)!=
+                                   (b.st_mtime_ns,b.st_ctime_ns,b.st_size)
+                                or not os.path.samestat(a,os.stat(name,dir_fd=directory,follow_symlinks=False))):
+                            raise _account_start_refused()
+                        return raw
+                    finally:
+                        os.close(fd)
+                name="account-transition.lock"
+                fd=os.open(name,flags,dir_fd=account)
+                try:
+                    expected=os.fstat(fd)
+                    if (not stat.S_ISREG(expected.st_mode) or expected.st_nlink!=1 or expected.st_size!=0
+                            or (expected.st_uid,expected.st_gid,stat.S_IMODE(expected.st_mode))!=(0,2000,0o440)):
+                        raise _account_start_refused()
+                    def identity(st):
+                        return [st.st_dev,st.st_ino]
+                    scope=dict(schema="C11_SHARED_ACCOUNT_RESERVATION_V1",control=identity(control),
+                               state=identity(state),reservation=identity(expected),writer=identity(writer))
+                    profile=json.dumps(scope,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+                    pin=sha256(profile).hexdigest().encode()
+                    def check():
+                        if (not os.path.samestat(top,INSTALL_PATH.lstat())
+                                or not os.path.samestat(parent,os.stat("operational-account-holds",
+                                      dir_fd=root,follow_symlinks=False))
+                                or not os.path.samestat(control,os.stat(key,dir_fd=registry,follow_symlinks=False))
+                                or not os.path.samestat(control,os.fstat(authority_fd))
+                                or not os.path.samestat(expected,os.stat(name,dir_fd=account,follow_symlinks=False))
+                                or not os.path.samestat(expected,os.stat(name,dir_fd=authority_fd,follow_symlinks=False))
+                                or not os.path.samestat(state,os.fstat(state_dir_fd))
+                                or not os.path.samestat(writer,os.stat("c11-paper.writer.lock",
+                                      dir_fd=state_dir_fd,follow_symlinks=False))
+                                or _owner_stat(account,"account-transition.hold") is not None
+                                or read_owner_file(registry,key+".sha256",0,0,0o600,64)!=pin
+                                or read_owner_file(account,"account-reservation.json",0,2000,0o440,2048)!=profile):
+                            raise _account_start_refused()
+                    check()
+                    try:
+                        fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                    except BlockingIOError as error:
+                        raise _account_start_refused() from error
+                    check()
+                    yield check
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(account)
+        finally:
+            os.close(registry)
+    finally:
+        os.close(root)
+
+
 def start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,
+                                   state_dir_fd, writer_fd, authority_fd, publisher_fd,
+                                   backend=_call, prior_container_id=None, constructor_refusal=False):
+    with _ordinary_root_account_reservation(authority_fd,state_dir_fd,writer_fd) as recheck:
+        def admitted_backend(argv, **kwargs):
+            if argv==("start",container_id):
+                recheck()
+                answer=backend(argv,**kwargs)
+                recheck()
+                return answer
+            return backend(argv,**kwargs)
+        return _start_verified_fresh_container(install=install,container_id=container_id,
+            state_volume=state_volume,authority_volume=authority_volume,state_dir_fd=state_dir_fd,
+            writer_fd=writer_fd,authority_fd=authority_fd,publisher_fd=publisher_fd,
+            backend=admitted_backend,prior_container_id=prior_container_id,
+            constructor_refusal=constructor_refusal)
+
+
+def _start_verified_fresh_container(*, install, container_id, state_volume, authority_volume,
                                    state_dir_fd, writer_fd, authority_fd, publisher_fd,
                                    backend=_call, prior_container_id=None, constructor_refusal=False):
     """Create the protected epoch automatically, then start only this CID.

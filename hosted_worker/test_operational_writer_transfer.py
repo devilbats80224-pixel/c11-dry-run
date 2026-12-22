@@ -27,7 +27,7 @@ class Transfer(unittest.TestCase):
                     l.close();os.close(fd)  # lock may only arrive through SCM
                     incoming=_receive(r,R)
                     with patch('paper_runtime.LOCK',p),patch('paper_runtime.private_mount'),patch('paper_runtime._exclusive_fdinfo') if sys.platform!='linux' else __import__('contextlib').nullcontext():
-                        armed=PaperState.from_inherited_writer(incoming)
+                        armed=PaperState._adopt_inherited_lock_for_proof(incoming)
                         os.close(incoming)
                         with armed:
                             armed.check_locked()

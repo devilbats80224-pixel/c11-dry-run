@@ -516,13 +516,15 @@ OPERATIONAL_PREDECESSOR_BASE = 'd6ad6ca653ea25acb6cb3275e655f247ce0a6b05'
 OPERATIONAL_PREDECESSOR_SCOPE = {
     'hosted_worker/source/c11/paper_runtime.py': (
         '70d60fd0f297978ab4c94ed203082df8be63329a87797b4ecd94f449ede18143',
-        'f602f08054895c03df40cf9c0e2ceca0468a86cc320ab41899cf3854b9b12004'),
+        'a8a9a067a0cbf0bd6552b7917acc8323b0b9fe3671f6154960102a1d4060bc79'),
     'hosted_worker/source/c11_owned_modules/operational_predecessor.py': (
         None, '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
     'hosted_worker/source/c11_owned_modules/operational_writer_transfer.py': (
         None, '485fb56c0dc25e16b45cfae898c283f7299d82c22b4fd7058ff56b7357d4758e'),
     'hosted_worker/source/c11_owned_modules/operational_writer_transport_receipt.py': (
         None, 'cf090e457004a1652cb9b522b6cfdd92dbbf76fddf82e72e646e0fa5ba66f7f7'),
+    'hosted_worker/source/c11_owned_modules/operational_writer_reservation.py': (
+        None, '5aad8c7eb4226147ea57fd60689305e60ff02c5b01c102e35b6dc831b0311e69'),
 }
 
 
