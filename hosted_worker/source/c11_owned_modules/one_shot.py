@@ -302,9 +302,20 @@ class SelectedPaperOneShot(OneShot):
         super().__init__(scope,canonical(selected[0]),selected[1],manifest,catalog,clock)
 
     def _check_current(self):
-        from operational_selected_grant import read_current
-        if get_ident()!=self.owner or read_current()!=self.selected:
+        if get_ident()!=self.owner:
             raise Hold('C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED')
+        self.check_pledge()
+
+    def check_pledge(self):
+        from operational_selected_grant import require_live_pledge
+        require_live_pledge(ROOT,self.selected)
+
+    def consume(self,state):
+        stamp=super().consume(state)
+        # A release between marker creation and fsync cannot authorize start.
+        # Preserve the native one-use marker on failure for reconciliation.
+        self.check_pledge()
+        return stamp
 
     def _check_binding(self):
         from operational_selected_grant import verify_locked_account

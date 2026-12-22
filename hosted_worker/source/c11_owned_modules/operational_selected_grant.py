@@ -21,6 +21,11 @@ from standing_release_receipt import _supported_pin, _verify_signature
 DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-SELECTED/V1\x00'
 SCHEMA = 'C11_OPERATIONAL_SAME_ACCOUNT_SELECTED_V1'
 ENROLLMENT_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-ROLE/V1\x00'
+POLICY_ENROLLMENT_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-ROLE/V1\x00'
+BOOT_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-BOOT/V1\x00'
+BOOT_FIELDS = frozenset(('epoch','role','install_sha','reservation_sha','scope_digest','old_image',
+                         'image','prior_cid','cid','backup_sha','bootproof_sha','nonce','runtime','catalog',
+                         'control','state','writer','ledger','journal','held_count'))
 DENIED = 'C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED'
 FILENAME = 'operational-selected.json'
 HEX = re.compile(r'[a-f0-9]{64}', re.ASCII)
@@ -95,31 +100,45 @@ def _public_release_key():
     require(type(trust['release_public_key']) is str and type(trust['policy_public_key']) is str)
     release, policy=(bytes.fromhex(trust[k]) for k in ('release_public_key','policy_public_key'))
     require(_supported_pin(release) and _supported_pin(policy) and release!=policy)
-    return release,trust
+    return release,policy,trust
 
 
 
-def verify_role(body, signature, *, public_key, approved_sha, grant):
+def verify_role(body, signature, *, public_key, approved_sha, grant, policy_key, policy_signature):
     """A standing public pin by itself never confers this purpose."""
     row=load(body,2048)
     bind={'epoch','role','install_sha','reservation_sha','runtime','catalog','scope_digest',
-          'state','ledger','journal','writer','control'}
+          'state','ledger','journal','writer','control','old_image'}
     require(type(row) is dict and set(row)==bind|{'schema'}
             and row['schema']=='C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1'
             and _hex(approved_sha) and sha256(body).hexdigest()==approved_sha
             and canonical(row)==body and all(row[k]==grant[k] for k in bind)
-            and _verify_signature(public_key,signature,ENROLLMENT_DOMAIN+body) is True)
+            and public_key!=policy_key and _supported_pin(policy_key)
+            and _verify_signature(public_key,signature,ENROLLMENT_DOMAIN+body) is True
+            and _verify_signature(policy_key,policy_signature,POLICY_ENROLLMENT_DOMAIN+body) is True)
     return row
 
 
-def _verify_installed_role(release, row):
+def _verify_installed_role(release, policy, row):
     import stage_pin
     from release_stage import _read_standing_record
     entry,_=_read_standing_record('/opt/c11_owned_modules','operational_selected_scope.json',4600,must_be_root=True)
-    require(type(entry) is dict and set(entry)=={'role','signature'}
+    require(type(entry) is dict and set(entry)=={'role','signature','policy_signature'}
             and all(type(x) is str and re.fullmatch(r'(?:[a-f0-9]{2})+',x) for x in entry.values()))
-    role, signature=(bytes.fromhex(entry[k]) for k in ('role','signature'))
-    return verify_role(role,signature,public_key=release,approved_sha=getattr(stage_pin,'OPERATIONAL_SCOPE_SHA',None),grant=row)
+    role,signature,policy_signature=(bytes.fromhex(entry[k]) for k in ('role','signature','policy_signature'))
+    return verify_role(role,signature,public_key=release,policy_key=policy,policy_signature=policy_signature,
+                       approved_sha=getattr(stage_pin,'OPERATIONAL_SCOPE_SHA',None),grant=row)
+
+
+def verify_boot(raw, signature, *, policy, row, grant_sha):
+    # Late-bound exact OCI and restored archive, independently owner-approved.
+    boot=load(raw,4096)
+    require(type(boot) is dict and set(boot)==BOOT_FIELDS|{'schema','grant_sha'}
+            and boot['schema']=='C11_OPERATIONAL_SAME_ACCOUNT_OWNER_BOOT_V1'
+            and canonical(boot)==raw and boot['grant_sha']==grant_sha
+            and all(boot[k]==row[k] for k in BOOT_FIELDS)
+            and _verify_signature(policy,signature,BOOT_DOMAIN+raw) is True)
+    return boot
 
 
 def read_current():
@@ -128,7 +147,7 @@ def read_current():
     role=getattr(stage_pin,'OPERATIONAL_SELECTED_ROLE',None)
     require(role in ('candidate','rollback') and stage_pin.AUTH_SHA is None)
     require(os.getpid()==1 and os.getuid()==1000 and os.getgid()==2000)
-    release,trust=_public_release_key()
+    release,policy,trust=_public_release_key()
     from release_stage import _read_standing_record
     install,raw_install=_read_standing_record('/opt/c11_owned_modules','paper_supervisor_install.json',4096,
                                              must_be_root=True)
@@ -146,41 +165,50 @@ def read_current():
         def read_file():
             fd=os.open(FILENAME,FLAGS,dir_fd=root)
             try:
-                a=_owned_file(root,fd,FILENAME,9000)
-                blob=os.pread(fd,9001,0)
-                b=_owned_file(root,fd,FILENAME,9000)
+                a=_owned_file(root,fd,FILENAME,19000)
+                blob=os.pread(fd,19001,0)
+                b=_owned_file(root,fd,FILENAME,19000)
                 require((a.st_size,a.st_mtime_ns,a.st_ctime_ns)==(len(blob),b.st_mtime_ns,b.st_ctime_ns))
                 return blob
             finally:
                 os.close(fd)
         raw=read_file()
-        outer=load(raw,9000)
-        require(type(outer) is dict and set(outer)=={'grant','signature'} and canonical(outer)==raw
+        outer=load(raw,19000)
+        require(type(outer) is dict and set(outer)=={'grant','signature','boot','boot_signature'} and canonical(outer)==raw
                 and all(type(x) is str and re.fullmatch(r'(?:[a-f0-9]{2})+',x) for x in outer.values()))
-        body,sig=(bytes.fromhex(outer[k]) for k in ('grant','signature'))
+        body,sig,boot,boot_sig=(bytes.fromhex(outer[k]) for k in ('grant','signature','boot','boot_signature'))
         row=verify(body,sig,release_key=release,expected=expected,
                    cgroup=Path('/proc/1/cgroup').read_text(),now=time.time_ns()//1_000_000)
-        _verify_installed_role(release,row)
+        _verify_installed_role(release,policy,row)
+        grant_sha=sha256(body).hexdigest()
+        verify_boot(boot,boot_sig,policy=policy,row=row,grant_sha=grant_sha)
         _mount(root,row)
         require(read_file()==raw and install['public_mount']==row['publication'])
         # The enrolled standing role's ledger and scope are not ambient grants.
         from one_shot import native_ledger_binding
         require(trust['ledger_digest']==native_ledger_binding())
-        return row,sha256(body).hexdigest()
+        return row,grant_sha
     finally:
         os.close(root)
 
 
-@contextmanager
-def selected_admission(state, verified):
-    """Only the exact live root pledge may bypass the ordinary reservation SH.
+def _pledge_contention(root,row):
+    lock=os.open(RESERVATION,FLAGS,dir_fd=root)
+    try:
+        named=_owned_file(root,lock,RESERVATION,0)
+        require([named.st_dev,named.st_ino]==row['reservation'])
+        try:
+            fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        raise Hold(DENIED)
+    finally:
+        os.close(lock)
 
-    Do not unlock or adopt an OFD: the selected native process still obtains
-    its canonical EX writer itself, and the owner holds account EX throughout.
-    """
-    current=read_current()
-    require(current==verified)
-    row, grant_sha=current
+
+def require_live_pledge(state, verified):
+    row,grant_sha=verified
+    require(read_current()==verified)
     account=state.lstat()
     require(stat.S_ISDIR(account.st_mode) and [account.st_dev,account.st_ino]==row['state'])
     root=os.open(CONTROL,FLAGS|os.O_DIRECTORY)
@@ -195,30 +223,27 @@ def selected_admission(state, verified):
         finally:
             os.close(fd)
     try:
-        def recheck():
-            _mount(root,row)
-            profile=canonical(dict(schema='C11_SHARED_ACCOUNT_RESERVATION_V1',
-                        **{k:row[k] for k in ('control','state','reservation','writer')}))
-            require(sha256(profile).hexdigest()==row['reservation_sha']
-                    and fixed_file(PROFILE,2048)==profile and fixed_file(HOLD,65)==(grant_sha+'\n').encode())
-        recheck()
-        lock=os.open(RESERVATION,FLAGS,dir_fd=root)
-        try:
-            named=_owned_file(root,lock,RESERVATION,0)
-            require([named.st_dev,named.st_ino]==row['reservation'])
-            try:
-                fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            else:
-                raise Hold(DENIED)
-            yield tuple(row['writer'])
-            recheck()
-            require(read_current()==verified)
-        finally:
-            os.close(lock)
+        _mount(root,row)
+        profile=canonical(dict(schema='C11_SHARED_ACCOUNT_RESERVATION_V1',
+                    **{k:row[k] for k in ('control','state','reservation','writer')}))
+        require(sha256(profile).hexdigest()==row['reservation_sha']
+                and fixed_file(PROFILE,2048)==profile and fixed_file(HOLD,65)==(grant_sha+'\n').encode())
+        _pledge_contention(root,row)
+        _mount(root,row)
     finally:
         os.close(root)
+
+
+@contextmanager
+def selected_admission(state, verified):
+    """Only the exact live root pledge may skip the ordinary reservation SH.
+
+    Never acquire or adopt the canonical writer here. The selected native
+    process obtains it under PaperState while the owner keeps account EX.
+    """
+    require_live_pledge(state,verified)
+    yield tuple(verified[0]['writer'])
+    require_live_pledge(state,verified)
 
 
 def verify_locked_account(row):

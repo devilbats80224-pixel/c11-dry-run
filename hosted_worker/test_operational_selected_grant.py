@@ -22,6 +22,7 @@ class SelectedGrant(unittest.TestCase):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         signer=Ed25519PrivateKey.generate()
+        owner=Ed25519PrivateKey.generate()
         public=signer.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
         row={key:sha256(key.encode()).hexdigest() for key in selected.HASH_FIELDS}
         row.update({key:[1,i] for i,key in enumerate(selected.ID_FIELDS,1)})
@@ -29,6 +30,7 @@ class SelectedGrant(unittest.TestCase):
                    dry_run=True,held_count=2,issued_ms=1000,expires_ms=2000,
                    publication=[2,3,4,5],generation_floor=27)
         expected={k:row[k] for k in ('install_sha','reservation_sha','runtime','catalog','role','scope_digest')}
+        policy=owner.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
         cgroup='0::/system.slice/docker-'+row['cid']+'.scope\n'
         def check(*, rec=row, want=expected, cg=cgroup, now=1500, domain=selected.DOMAIN):
             raw=canonical(rec)
@@ -44,17 +46,71 @@ class SelectedGrant(unittest.TestCase):
                 check(**kwargs)
 
         fields={'epoch','role','install_sha','reservation_sha','runtime','catalog','scope_digest',
-                'state','ledger','journal','writer','control'}
+                'state','ledger','journal','writer','control','old_image'}
         approved={k:row[k] for k in fields}|{'schema':'C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1'}
         body=canonical(approved)
         signature=signer.sign(selected.ENROLLMENT_DOMAIN+body)
-        args=dict(public_key=public,approved_sha=sha256(body).hexdigest(),grant=row)
+        policy_signature=owner.sign(selected.POLICY_ENROLLMENT_DOMAIN+body)
+        args=dict(public_key=public,policy_key=policy,policy_signature=policy_signature,
+                  approved_sha=sha256(body).hexdigest(),grant=row)
         self.assertEqual(selected.verify_role(body,signature,**args),approved)
         for sig, drift in ((signer.sign(selected.DOMAIN+body),args),
                            (signature,args|{'approved_sha':'z'*64}),
-                           (signature,args|{'grant':row|{'role':'candidate'}})):
+                           (signature,args|{'grant':row|{'role':'candidate'}}),
+                           (signature,args|{'policy_signature':signer.sign(selected.POLICY_ENROLLMENT_DOMAIN+body)})):
             with self.assertRaisesRegex(Hold,selected.DENIED):
                 selected.verify_role(body,sig,**drift)
+
+        grant_sha=sha256(canonical(row)).hexdigest()
+        boot={k:row[k] for k in selected.BOOT_FIELDS}|{'schema':'C11_OPERATIONAL_SAME_ACCOUNT_OWNER_BOOT_V1',
+                                                       'grant_sha':grant_sha}
+        data=canonical(boot)
+        proof=owner.sign(selected.BOOT_DOMAIN+data)
+        self.assertEqual(selected.verify_boot(data,proof,policy=policy,row=row,grant_sha=grant_sha),boot)
+        for k in ('image','prior_cid','old_image','backup_sha','bootproof_sha'):
+            with self.subTest(field=k),self.assertRaisesRegex(Hold,selected.DENIED):
+                selected.verify_boot(data,proof,policy=policy,row=row|{k:'a'*64},grant_sha=grant_sha)
+        with self.assertRaisesRegex(Hold,selected.DENIED):
+            selected.verify_boot(data,signer.sign(selected.BOOT_DOMAIN+data),
+                                 policy=policy,row=row,grant_sha=grant_sha)
+
+    def test_physical_pledge_rechecked_after_writer_acquisition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            state=root/'state';state.mkdir()
+            control=root/'control';control.mkdir()
+            writer=state/'writer';writer.touch(mode=0o600)
+            reservation=control/selected.RESERVATION;reservation.touch(mode=0o440)
+            def ident(path):
+                result=path.stat()
+                return [result.st_dev,result.st_ino]
+            profile=canonical(dict(schema='C11_SHARED_ACCOUNT_RESERVATION_V1',control=ident(control),
+                                   state=ident(state),writer=ident(writer),reservation=ident(reservation)))
+            row=dict(control=ident(control),state=ident(state),writer=ident(writer),
+                     reservation=ident(reservation),reservation_sha=sha256(profile).hexdigest())
+            grant_sha='a'*64
+            (control/selected.PROFILE).write_bytes(profile)
+            (control/selected.HOLD).write_text(grant_sha+'\n')
+            verified=(row,grant_sha)
+            def checked(parent,fd,name,limit):
+                st=os.fstat(fd)
+                self.assertTrue(os.path.samestat(st,os.stat(name,dir_fd=parent,follow_symlinks=False)))
+                self.assertLessEqual(st.st_size,limit)
+                return st
+            with patch.multiple(selected,CONTROL=str(control)), patch.object(selected,'_owned_file',side_effect=checked), \
+                    patch.object(selected,'_mount'),patch.object(selected,'read_current',return_value=verified):
+                with reservation.open('rb') as owner,writer.open('r+b') as native:
+                    fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    with selected.selected_admission(state,verified) as inode:
+                        fcntl.flock(native,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        self.assertEqual(inode,tuple(ident(writer)))
+                    fcntl.flock(owner,fcntl.LOCK_UN)
+                    with self.assertRaisesRegex(Hold,selected.DENIED):
+                        selected.require_live_pledge(state,verified)
+                    fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(Hold,selected.DENIED):
+                        with selected.selected_admission(state,verified):
+                            fcntl.flock(owner,fcntl.LOCK_UN)
 
     def test_existing_native_account_preserves_held_and_refuses_unconfirmed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -105,6 +161,7 @@ class SelectedGrant(unittest.TestCase):
                     patch.multiple(one_shot,ROOT=root,LEDGER=ledger,LOCK=writer), \
                     patch('paper_runtime.private_mount'), patch('outer_seed_lock.mode',return_value='tmpfs'), \
                     patch.object(selected,'read_current',return_value=checked), \
+                    patch.object(selected,'require_live_pledge') as live, \
                     patch.object(selected,'selected_admission',return_value=nullcontext(tuple(ident(writer)))):
                 with paper_runtime.PaperState(require_existing=True,selected_grant=checked) as state:
                     outer=outer_seed_lock.ExistingOuterWriter(state,review_catalog=root/'review.json',
@@ -113,7 +170,20 @@ class SelectedGrant(unittest.TestCase):
                     scope=SimpleNamespace(outer=outer)
                     proof=one_shot.SelectedPaperOneShot(scope,checked,row['runtime'],row['catalog'],lambda:1500)
                     proof.check_lineage(state)
-                    self.assertEqual(len(proof.consume(state)),64)
+                    marker=root/('c11-compatible-six.review-'+row['nonce']+'.consumed')
+                    live.side_effect=Hold(selected.DENIED)
+                    with self.assertRaisesRegex(Hold,selected.DENIED):
+                        proof.consume(state)
+                    self.assertFalse(marker.exists())
+                    # Failure after closing the launch pledge leaves the
+                    # durable marker used and must not issue a second writer.
+                    def owner_released_after_fsync(*_):
+                        if marker.exists():raise Hold(selected.DENIED)
+                    live.side_effect=owner_released_after_fsync
+                    with self.assertRaisesRegex(Hold,selected.DENIED):
+                        proof.consume(state)
+                    self.assertTrue(marker.exists())
+                    live.side_effect=None
                     with self.assertRaisesRegex(Hold,'C11_AUTHORIZATION_ALREADY_USED_OR_UNCERTAIN'):
                         proof.consume(state)
                     with writer.open('r+b') as rival:

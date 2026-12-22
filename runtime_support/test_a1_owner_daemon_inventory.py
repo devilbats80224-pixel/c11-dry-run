@@ -1,0 +1,37 @@
+import unittest
+
+from runtime_support.paper.a1_owner_daemon_inventory import _container_mounts, _volumes
+
+
+class Fixture:
+    def __init__(self,value):
+        self.value=value
+        self.paths=[]
+
+    def get(self,path):
+        self.paths.append(path)
+        return self.value
+
+
+class DaemonReadProjection(unittest.TestCase):
+    def test_container_summary_only_and_duplicate_refused(self):
+        value=dict(Id='a'*64,State='running',Config={'Env':['synthetic-private-ignored']},
+                   Mounts=[dict(Type='volume',Source='/fixture/source',Destination='/c11-paper',RW=True,Name='named')])
+        a=Fixture([value])
+        self.assertEqual(_container_mounts(a),{'a'*64:('running',(('volume','/fixture/source','/c11-paper',True,'named'),))})
+        self.assertEqual(a.paths,['/containers/json?all=1'])
+        with self.assertRaises(PermissionError):
+            _container_mounts(Fixture([value,value]))
+        with self.assertRaises(PermissionError):
+            _container_mounts(Fixture([value|{'Id':'../../invalid'}]))
+
+    def test_volume_explicit_overlay_inputs_preserve_alias_evidence(self):
+        item=dict(Name='fixture',Driver='local',Mountpoint='/fixture/volume',
+                  Options=dict(type='overlay',device='overlay',o='lowerdir=/fixture/lower,upperdir=/fixture/upper'))
+        a=Fixture(dict(Volumes=[item],Warnings=None))
+        self.assertEqual(_volumes(a)['fixture'][2][1],('o',item['Options']['o']))
+        self.assertEqual(a.paths,['/volumes'])
+        for records in (dict(Volumes=[item],Warnings=['partial']),
+                        dict(Volumes=[item|dict(Options={'opaque_plugin':'unverified'})])):
+            with self.assertRaises(PermissionError):
+                _volumes(Fixture(records))
