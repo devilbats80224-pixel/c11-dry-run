@@ -501,6 +501,8 @@ $reservation_import_check" /opt); then
     fi
     printf '%s\n' 'C11_ACCOUNT_RESERVATION_HOST_IMPORTS_MATCH_IMMUTABLE_IMAGE'
     PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_account_start_reservation.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_enrollment_plan.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_independent_restore_review.py
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1

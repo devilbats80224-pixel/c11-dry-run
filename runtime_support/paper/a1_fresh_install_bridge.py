@@ -3,6 +3,7 @@
 It creates only an empty new epoch, never starts a Worker or changes a host
 permission, service, engine, publisher, network or the installed profile.
 """
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -156,6 +157,131 @@ def mount_scope(path):
     except BaseException:
         subprocess.run(("/usr/bin/umount",str(path)),check=False)
         raise
+
+
+def _review_operational_enrollment(writer_fd, read_protected_stage):
+    """Collect enrollment evidence behind the canonical exclusive writer.
+
+    Internal only. The owner controller must call with the installed state FD
+    and independently verified stage reader. No current CLI selects it, and
+    the callback cannot supply activation consent to this bridge. The caller
+    keeps the existing approved lifecycle scope; this function only reviews it.
+    """
+    opened=os.fstat(writer_fd)
+    if not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_SCOPE_REFUSED")
+    try:
+        fcntl.flock(writer_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_ACTIVE") from exc
+    try:
+        record=read_protected_stage()
+        if (not os.path.samestat(opened,os.fstat(writer_fd))
+                or type(record) is not dict or record.get("activation_authorized") is not False):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_REVIEW_REFUSED")
+        return record
+    finally:
+        fcntl.flock(writer_fd,fcntl.LOCK_UN)
+
+
+def _build_stopped_owner_enrollment(*, state_fd, authority_fd, registry_account_fd,
+                                     reservation_fd, writer_fd):
+    """Internal readback for descriptors already pinned by the owner installer.
+
+    Never use CLI inputs for these descriptors. The next lifecycle step still
+    needs a protected installed release that admits this actual pin and exact
+    candidate, and unambiguous predecessor and backup authorization.
+    """
+    from .a1_owner_enrollment_plan import build_plan
+    if os.geteuid()!=0:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_OWNER_REFUSED")
+
+    def read():
+        control=os.fstat(authority_fd)
+        reservation=os.fstat(reservation_fd)
+        writer=os.fstat(writer_fd)
+        if (not os.path.samestat(reservation,os.stat("account-transition.lock",
+                    dir_fd=authority_fd,follow_symlinks=False))
+                or not os.path.samestat(writer,os.stat("c11-paper.writer.lock",
+                    dir_fd=state_fd,follow_symlinks=False))):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_FD_REFUSED")
+        return build_plan(control=control,authority=control,state=os.fstat(state_fd),
+                          reservation=reservation,writer=writer,
+                          registry_account=os.fstat(registry_account_fd))
+
+    return _review_operational_enrollment(writer_fd,read)
+
+
+def _attach_verified_restore(observed,state_fd):
+    from .a1_independent_restore_review import review_restore, NAMES
+    if type(observed) is not dict or type(observed.get("restore")) is not dict:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_RESTORE_SCOPE_REFUSED")
+    config=observed["restore"]
+    if set(config)!={"source","restored","archive","archive_sha"} or "backup_restore_sha" in observed:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_RESTORE_SCOPE_REFUSED")
+    source=Path(config["source"])
+    state=os.fstat(state_fd)
+    if (not source.is_absolute() or source.name!="state"
+            or source.parent.name!=observed.get("epoch")
+            or not os.path.samestat(source.lstat(),state)):
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_RESTORE_SCOPE_REFUSED")
+    fresh_ids={}
+    for name in NAMES:
+        item=os.stat(name,dir_fd=state_fd,follow_symlinks=False)
+        fresh_ids[name]=(item.st_dev,item.st_ino)
+    restore=review_restore(source,config["restored"],archive=config["archive"],
+                           archive_sha=config["archive_sha"],epoch=observed["epoch"],
+                           expected_live_inodes=fresh_ids)
+    if restore["activation_authorized"] is not False:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_RESTORE_SCOPE_REFUSED")
+    return {k:v for k,v in observed.items() if k!="restore"}|dict(backup_restore_sha=restore["restore_sha"])
+
+
+def _issue_stopped_owner_review(*, predecessor_cid, state_fd, writer_fd,
+                                review_directory_fd, policy_directory_fd, now_ms,
+                                collect_protected_scope):
+    """Owner-orchestrator seam; not an operational start CLI.
+
+    The installed protected collector still must establish exact backup restore,
+    all-engine alias census, held ledger and native pending and final release
+    provenance. None can come from an ordinary caller or this helper alone.
+    """
+    from .a1_owner_enrollment_plan import issue_review_from_stopped_owner
+    if os.geteuid()!=0 or type(predecessor_cid) is not str or not re.fullmatch(r"[a-f0-9]{64}",predecessor_cid):
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_OWNER_REFUSED")
+
+    def stopped():
+        native=_listing(_call(("inspect","--type","container",predecessor_cid)),DENIED)
+        if (native.get("Id")!=predecessor_cid or native["State"]["Running"] is not False
+                or native["State"]["Status"]!="exited" or native["State"]["Pid"]!=0
+                or native["HostConfig"]["RestartPolicy"]["Name"]!="no"
+                or native["Config"]["User"]!="1000:2000"):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_PREDECESSOR_NOT_STOPPED")
+        return native
+
+    def read():
+        before=stopped()
+        installed=_read_installed()
+        if (installed.worker_image!=before["Image"]
+                or sha256(installed.profile_json).hexdigest()!=installed.profile_sha256):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_INSTALLED_PROFILE_REFUSED")
+        if not os.path.samestat(os.fstat(writer_fd),os.stat("c11-paper.writer.lock",
+                dir_fd=state_fd,follow_symlinks=False)):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_FD_REFUSED")
+        observed=_attach_verified_restore(collect_protected_scope(before),state_fd)
+        after=stopped()
+        if (installed!=_read_installed() or not os.path.samestat(os.fstat(writer_fd),os.stat("c11-paper.writer.lock",
+                    dir_fd=state_fd,follow_symlinks=False))
+                or before!=after or type(observed) is not dict
+                or observed.get("previous_cid")!=before["Id"]
+                or observed.get("previous_image")!=before["Image"]
+                or "predecessor_profile_sha" in observed):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_SCOPE_DRIFT")
+        return issue_review_from_stopped_owner(
+            review_directory_fd=review_directory_fd,policy_directory_fd=policy_directory_fd,
+            observed=observed|dict(predecessor_profile_sha=installed.profile_sha256),now_ms=now_ms)
+
+    return _review_operational_enrollment(writer_fd,read)
 
 
 def main(argv):
