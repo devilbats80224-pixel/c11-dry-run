@@ -289,3 +289,33 @@ class SupervisorPaperOneShot:
             os.close(parent)
         self._committed=True
         return sha256(raw).hexdigest()
+
+
+class SelectedPaperOneShot(OneShot):
+    """One independently signed same-account successor under the native writer."""
+    def __init__(self,scope,selected,manifest,catalog,clock):
+        from operational_selected_grant import read_current
+        from binding import canonical
+        if read_current()!=selected or selected[0]['runtime']!=manifest or selected[0]['catalog']!=catalog:
+            raise Hold('C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED')
+        self.selected=selected
+        super().__init__(scope,canonical(selected[0]),selected[1],manifest,catalog,clock)
+
+    def _check_current(self):
+        from operational_selected_grant import read_current
+        if get_ident()!=self.owner or read_current()!=self.selected:
+            raise Hold('C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED')
+
+    def _check_binding(self):
+        from operational_selected_grant import verify_locked_account
+        verify_locked_account(self.selected[0])
+
+    def check_lineage(self,state):
+        outer=self.scope.outer
+        if (type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked
+                or outer.fd!=state.fd or self.manifest!=outer.manifest or self.catalog!=outer.pin):
+            raise Hold('C11_EXISTING_OUTER_WRITER_REQUIRED')
+        state.check_locked()
+        self._check_current()
+        self._check_binding()
+        state.check_locked()

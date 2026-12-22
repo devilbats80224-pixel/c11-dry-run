@@ -42,8 +42,8 @@ def prove_readonly_startup_lineage(verify, still_owner, pause=time.sleep):
 
 def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy_factory,Worker,*,seed_scope=None,one_shot=None,diagnostic=None,history_startup=None):
     from startup_status import Status,code,first_migration,ARCHIVE,PRESERVED,STATUS,file_info
-    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot
-    fresh=type(one_shot) in (FreshDockerPaperOneShot,SupervisorPaperOneShot)
+    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot,SelectedPaperOneShot
+    fresh=type(one_shot) in (FreshDockerPaperOneShot,SupervisorPaperOneShot,SelectedPaperOneShot)
     def phase(label):
         if diagnostic is not None:diagnostic(label)
     if history_startup is not None:

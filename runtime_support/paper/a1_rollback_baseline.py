@@ -19,6 +19,11 @@ OLD_IMAGE = "sha256:9233b4eca3367c927be6577faa4ec5cb48c83a787998901595ab167b1f0a
 CHANGEABLE = frozenset({
     "/opt/c11/paper_runtime.py",
     "/opt/c11_owned_modules/operational_writer_reservation.py",
+    "/opt/c11_owned_modules/operational_predecessor.py",
+    "/opt/c11_owned_modules/operational_selected_grant.py",
+    "/opt/c11_owned_modules/one_shot.py",
+    "/opt/c11_owned_modules/release_stage.py",
+    "/opt/c11_worker/v4_entry.py",
 })
 HEX = re.compile(r"[a-f0-9]{64}")
 PATH = re.compile(r"/opt/c11[A-Za-z0-9_/-]*(?:\.[A-Za-z0-9_/-]+)*\.(?:py|json)")

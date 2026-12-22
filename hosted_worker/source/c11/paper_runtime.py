@@ -105,8 +105,9 @@ def _exclusive_fdinfo(descriptor):
 
 class PaperState:
     """Held across validation and a future approved runtime lifetime."""
-    def __init__(self,*,require_existing=False):
+    def __init__(self,*,require_existing=False,selected_grant=None):
         self.require_existing=require_existing is True
+        self._selected_grant=selected_grant
 
     @classmethod
     def from_inherited_writer(cls, descriptor):
@@ -160,7 +161,14 @@ class PaperState:
         owned_fd = adopted
         from operational_writer_reservation import ordinary_admission
         try:
-            with ordinary_admission(ROOT) as canonical_writer:
+            if self._selected_grant is None:
+                gate=ordinary_admission(ROOT)
+            else:
+                if self.require_existing is not True or adopted is not None:
+                    raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
+                from operational_selected_grant import selected_admission
+                gate=selected_admission(ROOT,self._selected_grant)
+            with gate as canonical_writer:
                 if canonical_writer is not None and adopted is not None:
                     raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
                 if owned_fd is None:

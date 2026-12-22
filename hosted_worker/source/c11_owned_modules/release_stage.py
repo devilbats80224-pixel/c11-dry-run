@@ -216,8 +216,10 @@ def _activate_verified(verified_manifest, now, quarantined, prepare_proof, *, de
     import stage_pin
     revision=_installed_optional_opg_review(stage_pin,now())
     proof=prepare_proof(seed)
-    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot
+    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot,SelectedPaperOneShot
     State=(lambda:PaperState(require_existing=True)) if type(proof) in (FreshDockerPaperOneShot,SupervisorPaperOneShot) else PaperState
+    if type(proof) is SelectedPaperOneShot:
+        State=lambda:PaperState(require_existing=True,selected_grant=proof.selected)
     # Reviewed launcher pins exact OCI ID. Verified installed byte/runtime
     # checks above own this single typed process-local channel.
     history_channel=FactoryAdmission(RUNTIME_SHA)
@@ -636,8 +638,42 @@ def activate_supervisor_paper():
         return 2
 
 
+def activate_operational_selected_paper():
+    """Exact installed same-account role; original fresh grants never enter."""
+    from binding import Hold
+    import time
+    from operational_selected_grant import read_current
+    from one_shot import SelectedPaperOneShot
+    from c11_v4_pin import REVIEWED_SCOPE
+    from docker_observer import binding_for
+    from supervisor_relay import available,supervisor_scope
+    try:
+        selected=read_current()
+        record, _=selected
+        publication=tuple(record['publication'])
+        floor=record['generation_floor']
+        _check_paper_destination_feed(publication,floor)
+        image=check(verify_cold_content=False)
+        scope=dict(REVIEWED_SCOPE,publication_binding=binding_for(publication),
+                   generation_floor=floor,wallet_usdt=1000)
+        clock=lambda:time.time_ns()//1_000_000
+        with supervisor_scope(available()):
+            return _activate_verified(image,clock,(),
+                lambda seed:SelectedPaperOneShot(seed,selected,RUNTIME_SHA,CATALOG_SHA,clock),
+                destination=(scope,publication),use_local_initial=True)
+    except (Hold,ImportError,OSError,ValueError,TypeError,KeyError,AttributeError):
+        print('C11_OPERATIONAL_SELECTED_PAPER_REFUSED',file=sys.stderr,flush=True)
+        return 2
+
+
 def dispatch_entry(argv, legacy, standing, *, standing_required, docker_pin=None, detached_paper=False,
-                   supervisor_paper=False):
+                   supervisor_paper=False, selected_paper=None):
+    if selected_paper is not None:
+        if (selected_paper in ('candidate','rollback') and not argv and standing_required is False
+                and supervisor_paper is True and docker_pin is None and detached_paper is False):
+            return activate_operational_selected_paper()
+        print('C11_OPERATIONAL_SELECTED_PAPER_REFUSED',file=sys.stderr,flush=True)
+        return 2
     if supervisor_paper is not False:
         if (supervisor_paper is True and not argv and standing_required is False
                 and docker_pin is None and detached_paper is False):
@@ -680,4 +716,5 @@ if __name__=='__main__':
                                      standing_required=getattr(stage_pin,'STANDING_ENTRY_REQUIRED',False),
                                      docker_pin=getattr(stage_pin,'DOCKER_PAPER_HANDOFF_SHA',None),
                                      detached_paper=os.path.lexists(PAPER_HOST_MOUNT),
-                                     supervisor_paper=os.path.lexists(SUPERVISOR_ROOT)))
+                                     supervisor_paper=os.path.lexists(SUPERVISOR_ROOT),
+                                     selected_paper=getattr(stage_pin,'OPERATIONAL_SELECTED_ROLE',None)))
