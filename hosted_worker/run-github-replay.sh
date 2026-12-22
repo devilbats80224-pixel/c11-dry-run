@@ -465,7 +465,42 @@ import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
     standing_handoff
-    PYTHONPATH="$d/..:$d/source/c11_owned_modules" python3 -B -m unittest discover -s "$d/../runtime_support" -p test_a1_account_start_reservation.py
+    reservation_import_check='
+from hashlib import sha256
+from pathlib import Path
+import sys
+import binding, exact_symbol, operational_writer_reservation
+root = Path(sys.argv[1]).resolve(strict=True)
+for module, parent in ((binding, "c11_owned_modules"), (exact_symbol, "c11_worker"),
+                       (operational_writer_reservation, "c11_owned_modules")):
+    path = Path(module.__file__).resolve(strict=True)
+    if path != root / parent / (module.__name__ + ".py"):
+        raise RuntimeError("C11_RESERVATION_IMPORT_ORIGIN_MISMATCH: " + module.__name__)
+    print(module.__name__, sha256(path.read_bytes()).hexdigest())
+'
+    if ! reservation_packaged=$(docker run --rm --pull never --network none --read-only \
+        --cap-drop ALL --security-opt=no-new-privileges --entrypoint python "$image" -I -B -c \
+        "import sys; sys.path[:0] = ['/opt/c11_owned_modules', '/opt/c11_worker']
+$reservation_import_check" /opt); then
+        printf '%s\n' '### Account reservation package imports' \
+            '- Step: import the real owner/worker sources from the exact immutable image.' \
+            '- Case: operational_writer_reservation, binding, exact_symbol.' \
+            '- Expected: correct packaged origins and three byte digests; actual: import or origin check failed, see first traceback above.' \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    reservation_pythonpath="$d/..:$d/source/c11_owned_modules:$d/source/c11_worker"
+    if ! reservation_host=$(PYTHONPATH="$reservation_pythonpath" python3 -P -B -c "$reservation_import_check" "$d/source") \
+            || [ "$reservation_host" != "$reservation_packaged" ]; then
+        printf '%s\n' '### Account reservation package imports' \
+            '- Step: compare the host test imports to the already verified image sources.' \
+            '- Case: operational_writer_reservation, binding, exact_symbol.' \
+            '- Expected: exact origin and same three byte digests; actual: host import, origin or byte mismatch, see first traceback above.' \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    printf '%s\n' 'C11_ACCOUNT_RESERVATION_HOST_IMPORTS_MATCH_IMMUTABLE_IMAGE'
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_account_start_reservation.py
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1
