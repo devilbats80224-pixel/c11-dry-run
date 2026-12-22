@@ -1,5 +1,6 @@
 """Native LA paper order under a fresh isolated wallet.."""
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
 from math import isclose
 from types import SimpleNamespace as N
 from unittest.mock import patch
@@ -15,9 +16,31 @@ from test_nov01_la_native_primary import END, LISTING, PAIR, SYMBOL, RECENT, loa
 TIERS=((0,5000,25,.02,0),(5000,10000,20,.025,25),(10000,20000,10,.05,275),
        (20000,50000,5,.1,1275),(50000,100000,4,.125,2525),(100000,250000,3,.1667,6695),
        (250000,2500000,2,.25,27520),(2500000,5000000,1,.5,652520))
-# Same quantity in both wallets solely because the verified quote cap binds.
+# Frozen historical capped controls; neither is overwritten by candidate proof.
 ISOLATED=(4870.4,56.4284544,.05793,5.,.05446)
 SAME_WALLET=(4870.4,56.4284544,.05793,5.,.05446)
+
+
+def prospective_isolated_la(facts):
+    """Separate public fixture arithmetic from the candidate sizing function."""
+    d = lambda value: Decimal(str(value))
+    price, tick, step = map(d, (facts.price, facts.meta['tick'], facts.meta['lot']))
+    assert not facts.incumbent and not facts.reduce_to_half  # No book/half modifier.
+    assert (price,tick,step)==(d('.05793'),d('.00001'),d('.1'))
+    wallet, free = map(d,(facts.wallet,facts.free))
+    eligible = max(d(tier['maxNotional']) for tier in facts.tiers if tier['maxLeverage']>=5)
+    reserve = d('1.05') + tick/price
+    cash = min(wallet/3,free)/reserve*5
+    venue = min(eligible,d(facts.meta['maxqty'])*price)
+    pre = min(cash,venue)
+    lot = lambda notional: (notional/price/step).to_integral_value(rounding=ROUND_DOWN)*step
+    old_q = lot(min(pre,d(facts.q5)*d('.01'),d(facts.q1h)*d('.0025')))
+    assert (old_q,old_q*price/5)==tuple(map(d,ISOLATED[:2]))
+    new_q = lot(pre)
+    assert new_q*price>=d(facts.meta['minnotional']) and new_q>=d(facts.meta['minqty'])
+    assert new_q*price/5 <= free
+    assert (new_q,new_q*price/5)==(d('27395.8'),d('317.4077388'))
+    return (float(new_q),float(new_q*price/5),*ISOLATED[2:])
 
 
 def enter_la(bot,store,ready,*,isolated=True):
@@ -126,23 +149,32 @@ def enter_la(bot,store,ready,*,isolated=True):
             print('C11_LA_NATIVE_PRIMARY_PLAN_FACTS', facts.wallet,facts.free,facts.q5,facts.q1h,
                   facts.structure40,facts.reduce_to_half,
                   [(p.pair,p.mark,p.stop()) for p in facts.incumbent],flush=True)
-            want=(1000.,1000.) if isolated else (966.89705549,916.92393549)
+            want=(1000.,1000.) if isolated else tuple(map(float,bot._ci_prospective_wallet['before_la']))
             assert all(isclose(n,w,abs_tol=.000001) for n,w in zip((facts.wallet,facts.free),want)), (
                 'C11_NOV01_LA_WALLET_BASIS_MISMATCH',facts.wallet,facts.free,want)
-            expected=ISOLATED if isolated else SAME_WALLET
+            if isolated:
+                expected=prospective_isolated_la(facts)
+            else:
+                from nov01_rsr_same_wallet import prospective_reference
+                prospective,reason=prospective_reference(facts)
+                assert reason=='PROSPECTIVE_PLAN' and prospective is not None
+                assert tuple(map(float,prospective[2:]))==SAME_WALLET[2:]
+                bot._ci_prospective_wallet['la']=prospective
+                expected=tuple(map(float,prospective))
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
     finally:
         ADMISSION.reset(token)
     assert called, ('C11_LA_NATIVE_PRIMARY_ORDER_REFUSED',trace.get('reason'))
     current={t.pair:t for t in Trade.get_open_trades()}
-    assert set(current)==({PAIR} if isolated else {PAIR,'RED/USDT:USDT'})
+    has_red=not isolated and bot._ci_prospective_wallet['red'] is not None
+    assert set(current)==({PAIR,'RED/USDT:USDT'} if has_red else {PAIR})
     opened=current[PAIR]
     actual=(opened.amount,opened.stake_amount,opened.open_rate,opened.leverage,opened.initial_stop_loss)
     assert (actual[0],*actual[2:])==(expected[0],*expected[2:]) and isclose(actual[1],expected[1],abs_tol=1e-10), ('C11_LA_NATIVE_PRIMARY_ARCHIVE_DIVERGENCE','expected',expected,'actual',actual)
     (order,)=opened.orders
     receipt=bot.entry_journal.paper_buy_receipt(PAIR,END,order.order_id)
     assert order.status=='closed' and receipt is not None and receipt[:3]==(.05793,)*3
-    assert Order.session.query(Order).count()==(1 if isolated else 10)
+    assert Order.session.query(Order).count()==(1 if isolated else 9+has_red)
     assert bot.slots.active.get(SYMBOL)==((0 if isolated else 1),END), ('C11_LA_NATIVE_SLOT_DIVERGENCE',bot.slots.active)
     print('C11_NOV01_LA_NATIVE_PRIMARY_FILLED_PERSISTED',END,actual,'isolated_blank_wallet' if isolated else 'historical_same_wallet',flush=True)
     return opened

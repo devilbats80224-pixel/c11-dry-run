@@ -167,8 +167,7 @@ class StandalonePolicy:
                 try:
                     self.candles.update_entry_hour(bot,candidate.symbol,end)
                 except INPUT_ERRORS+(sqlite3.Error,) as error:
-                    # The prior closed hour is sizing evidence, not a primary
-                    # signal input. entry_facts independently checks it.
+                    # Optional quote-volume diagnostics do not affect sizing.
                     log_evidence_error('C11_ENTRY_HOUR_CONTEXT_ERROR', pair, end, error)
             stage = 'NATIVE_EVIDENCE_SCOPE_ERROR'
             if late and handoff.validated_expiry(pair,candidate,end)!=expiry:
@@ -198,24 +197,23 @@ class StandalonePolicy:
                 return unavailable_order_fact('ENTRY_FACTS_CLOCK_UNAVAILABLE')
             before = (end-1)//QUARTER*QUARTER
             structure = self.bars.range(symbol, MINUTE, before-QUARTER, end, now)
-            m5 = self.bars.range(symbol, FIVE, end-FIVE, end, now)
-            hour = end//HOUR*HOUR
-            h1 = self.bars.range(symbol, HOUR, hour-HOUR, hour, now)
             if not structure:
                 return unavailable_order_fact('ENTRY_FACTS_STRUCTURE_UNAVAILABLE')
-            if not m5:
-                return unavailable_order_fact('ENTRY_FACTS_CURRENT_5M_UNAVAILABLE')
-            hour_quote = h1[0].quote if h1 else None
-            if hour_quote is None and now >= end + MINUTE:
-                # Ordinary entries keep the direct venue-hour path. A valid
-                # late handoff does not make a second request here: reuse only
-                # the exact prior closed hour's admitted causal minute basis.
-                from closed_minute_basis import project_closed_minutes
-                quarters = project_closed_minutes(self.bars, symbol, QUARTER, hour-HOUR, hour, now)
-                if quarters:
-                    hour_quote = math.fsum(row.quote for row in quarters)
-            if hour_quote is None:
-                return unavailable_order_fact('ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
+            # These quote-only windows may be observed but cannot veto sizing.
+            five_quote, hour_quote = None, None
+            try:
+                m5 = self.bars.range(symbol, FIVE, end-FIVE, end, now)
+                hour = end//HOUR*HOUR
+                h1 = self.bars.range(symbol, HOUR, hour-HOUR, hour, now)
+                five_quote = m5[0].quote if m5 else None
+                hour_quote = h1[0].quote if h1 else None
+                if hour_quote is None and now >= end + MINUTE:
+                    from closed_minute_basis import project_closed_minutes
+                    quarters = project_closed_minutes(self.bars, symbol, QUARTER, hour-HOUR, hour, now)
+                    if quarters:
+                        hour_quote = math.fsum(row.quote for row in quarters)
+            except INPUT_ERRORS + (sqlite3.Error,):
+                pass
             close = structure[-1].close
             # Archived entry uses the same-E close as the basis for STRUCT40.
             # The simulated execution quote is independent of that signal basis.
@@ -239,7 +237,7 @@ class StandalonePolicy:
             bot._entry_open_clock = clock
             wallet = bot.wallets.get_total_stake_amount()
             free = bot.wallets.get_available_stake_amount()
-            return EntryFacts(pair, symbol, end, clock.signal_close, wallet, free, m5[0].quote,
+            return EntryFacts(pair, symbol, end, clock.signal_close, wallet, free, five_quote,
                               hour_quote, meta, tiers, tuple(positions), rule == 'STRUCT40', half, True)
         except INPUT_ERRORS:
             return unavailable_order_fact('ENTRY_FACTS_EVIDENCE_ERROR')

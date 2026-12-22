@@ -24,10 +24,16 @@ def continue_rsr_exit(bot,store):
     from freqtrade.persistence import Order,Trade
 
     before={t.pair:t for t in Trade.get_open_trades()}
-    assert set(before)=={PAIR,'Q/USDT:USDT','RED/USDT:USDT'}
+    from nov01_rsr_same_wallet import realized_reference
+    state=bot._ci_prospective_wallet
+    has_red=state['red'] is not None
+    red_set={'RED/USDT:USDT'} if has_red else set()
+    red_slots={'REDUSDT':(0,START)} if has_red else {}
+    assert set(before)=={PAIR,'Q/USDT:USDT'}|red_set
     held=before[PAIR]
     trade_id=held.id
-    assert held.amount==715999. and bot.entry_journal.owns(held)
+    expected_qty=state['rsr'][0]
+    assert held.amount==float(expected_qty) and bot.entry_journal.owns(held)
     assert bot.policy.facts.campaign_entry(held)==(ENTERED,held.amount)
     minute={e:ClosedBar(t,e,*map(float,x)) for t,e,*x in kline_day(*load('1m',DAY),SYMBOL,'1m',DAY)
             if START<e<=EXIT_CLOSE}
@@ -108,13 +114,15 @@ def continue_rsr_exit(bot,store):
         assert len(sells)==1 and reads==['opening','proxy_bid','native_paper_fill_book_proxy'],reads
         sell=sells[0]
         actual=(closed.is_open,closed.exit_reason,closed.close_rate,sell.order_type,sell.status,sell.safe_filled)
-        assert actual==(False,WHY,PRICE,'market','closed',715999.), ('C11_RSR_EXIT_SQLITE_DIVERGENCE',actual)
-        assert isclose(closed.close_profit_abs,17.51118754,abs_tol=.00000001)
+        assert actual==(False,WHY,PRICE,'market','closed',float(expected_qty)), ('C11_RSR_EXIT_SQLITE_DIVERGENCE',actual)
+        assert realized_reference(715999,.00153,PRICE)==type(expected_qty)('17.51118754')
+        state['rsr_net']=realized_reference(expected_qty,.00153,PRICE)
+        assert isclose(closed.close_profit_abs,float(state['rsr_net']),abs_tol=.00000001)
         assert bot.entry_journal.settled_route(closed,closed.orders)==(EXIT_CLOSE,WHY)
         assert bot.policy.reconcile_restart(bot), 'C11_RSR_EXIT_SLOT_RECONCILE_FAILED'
-        assert bot.slots.active=={'QUSDT':(1,1793496900000),'REDUSDT':(0,START)}
-        assert not bot.slots.slots.tags and Order.session.query(Order).count()==6
-        assert {t.pair for t in Trade.get_open_trades()}=={'Q/USDT:USDT','RED/USDT:USDT'}
+        assert bot.slots.active==({'QUSDT':(1,1793496900000)}|red_slots)
+        assert bot.slots.slots.tags==state['red_expected_tag'] and Order.session.query(Order).count()==5+has_red
+        assert {t.pair for t in Trade.get_open_trades()}=={'Q/USDT:USDT'}|red_set
         print('C11_RSR_SAME_NATIVE_WALLET_ARMED_TRAIL_EXIT_PERSISTED',
               EXIT_CLOSE,actual,closed.close_profit_abs,'historical_threshold_proxy',flush=True)
     finally:

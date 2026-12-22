@@ -304,7 +304,10 @@ class PaperBot(C11PaperRecoveryRunner):
                 or not self.observed_ranked(candidate)):
             return None,None
         self._entry_generation=(pair,candidate.generation)
-        self.policy.candles.update_entry_hour(self,offer.symbol,offer.end)
+        try:
+            self.policy.candles.update_entry_hour(self,offer.symbol,offer.end)
+        except INPUT_ERRORS + (sqlite3.Error,) as error:
+            log_evidence_error('C11_NW5_ENTRY_HOUR_CONTEXT_ERROR',pair,offer.end,error)
         features=dict(scope=Scope(offer.symbol,offer.end),valid_until_ms=offer.end+MINUTE)
         facts=self.policy.entry_facts(self,pair,features)
         clock = self._entry_open_clock
@@ -323,8 +326,7 @@ class PaperBot(C11PaperRecoveryRunner):
         try:
             self.policy.candles.update_entry_hour(self,offer.symbol,offer.end)
         except INPUT_ERRORS+(sqlite3.Error,) as error:
-            # Refresh failure does not invalidate original already closed
-            # sizing evidence. entry_facts independently proves availability.
+            # Optional quote-volume diagnostics do not affect sizing.
             log_evidence_error('C11_SWEEP_ENTRY_HOUR_CONTEXT_ERROR',pair,offer.end,error)
         features = {'scope': Scope(offer.symbol,offer.end),'valid_until_ms':offer.end+MINUTE}
         facts = self.policy.entry_facts(self,pair,features)

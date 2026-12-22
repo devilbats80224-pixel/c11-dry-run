@@ -90,7 +90,7 @@ jobs:
   macos-native-signature:
     if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 8
     outputs:
       merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
@@ -486,6 +486,7 @@ jobs:
       pull-requests: read
     outputs:
       archived_sha: ${{ steps.proof.outputs.archived_sha }}
+      archive_mode: ${{ steps.proof.outputs.archive_mode }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -498,6 +499,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/c11-archive-proof.log"
           if ! { python3 -B hosted_worker/test_c11_archival_reuse.py &&
+            python3 -B hosted_worker/test_c11_fresh_modeled_receipt.py &&
             python3 -B hosted_worker/c11_archival_reuse.py "$GITHUB_SHA"; } >"$log" 2>&1; then
             {
               echo '### Archived market coverage unavailable for this PR'
@@ -555,10 +557,25 @@ jobs:
           REPLAY_CASE: ${{ matrix.case }}
           C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
           C11_ARCHIVED_MARKET_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
+          ARCHIVE_MODE: ${{ needs.archival-market-proof.outputs.archive_mode }}
+          C11_FRESH_MODELED_RECEIPTS: ${{ runner.temp }}/c11-current-modeled
         run: |
           test "$GITHUB_SHA" = "$C11_ARCHIVED_MARKET_SHA"
           test -n "$C11_LAUNCH_SNAPSHOT"
+          case "$ARCHIVE_MODE" in
+            reuse) ;;
+            fresh-modeled) export C11_FRESH_MODELED_SHA="$GITHUB_SHA" ;;
+            *) exit 64 ;;
+          esac
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
+      - name: Save exact fresh modeled partition receipt
+        if: needs.archival-market-proof.outputs.archive_mode == 'fresh-modeled' && contains(fromJSON('["cached-blank","pinned-remote-stale","auto-stale","prepared-return","early-roster-return","mixed-blank","mixed-unusable","warm-terminal-gap"]'), matrix.case)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-fresh-modeled-${{ github.run_attempt }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/c11-current-modeled/*.json
+          retention-days: 2
+          if-no-files-found: error
       - name: Prove restart handling for a durable simulated fill before acknowledgement
         if: ${{ matrix.case == 'warm' }}
         env:
@@ -578,6 +595,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Read fresh modeled partition receipts from this exact attempt
+        if: needs.archival-market-proof.outputs.archive_mode == 'fresh-modeled'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: c11-fresh-modeled-${{ github.run_attempt }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/c11-fresh-modeled
       - name: Require every independently run ARM64 case
         id: verified
         env:
@@ -589,8 +613,20 @@ jobs:
           SMOKE_SHA: ${{ needs.build-image.outputs.startup_sha }}
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
           ARCHIVED_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
+          ARCHIVE_MODE: ${{ needs.archival-market-proof.outputs.archive_mode }}
         run: |
-          if ! (test "$ARCHIVED_SHA" = "$GITHUB_SHA" &&
+          verify_archive_scope() {
+            test "$ARCHIVED_SHA" = "$GITHUB_SHA" || return 1
+            case "$ARCHIVE_MODE" in
+              reuse) ;;
+              fresh-modeled)
+                test -z "$REUSE_SHA" && test "$CASE_RESULT" = success &&
+                python3 -I -B hosted_worker/c11_fresh_modeled_receipt.py verify "$GITHUB_SHA" "$RUNNER_TEMP/c11-fresh-modeled" "$GITHUB_RUN_ATTEMPT"
+                ;;
+              *) return 1 ;;
+            esac
+          }
+          if ! (verify_archive_scope &&
                 if [ -n "$REUSE_SHA" ]; then test "$PACKAGED_RESULT" = skipped; else test "$PACKAGED_RESULT" = success; fi &&
                 python3 -B hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"); then
             {

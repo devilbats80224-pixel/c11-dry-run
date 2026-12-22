@@ -133,9 +133,9 @@ fresh, fresh_reason = sized_using_real_closed_hour(have_hour=True,failed_refresh
 cached, cached_reason = sized_using_real_closed_hour(have_hour=True,failed_refresh=True)
 assert fresh is not None and fresh.quantity>0 and cached==fresh and fresh_reason is cached_reason is None, (
     f'C11_CACHED_EXACT_HOUR_MUST_KEEP_ORIGINAL_NATIVE_PLAN expected={fresh} actual={cached} {fresh_reason} {cached_reason}')
-assert sized_using_real_closed_hour(have_hour=False,failed_refresh=True)==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE'), (
-    'C11_MISSING_PRIOR_HOUR_MUST_NOT_FABRICATE_SIZE')
-print('C11_PACKAGED_HOUR_ERROR_PRESERVES_ORIGINAL_CACHED_SIZE_AND_REJECTS_UNKNOWN_SIZE')
+assert sized_using_real_closed_hour(have_hour=False,failed_refresh=True)==(fresh,None), (
+    'C11_MISSING_QUOTE_ONLY_HOUR_MUST_NOT_CHANGE_NATIVE_SIZE')
+print('C11_PACKAGED_MISSING_QUOTE_ONLY_HOUR_PRESERVES_NATIVE_SIZE')
 
 
 def probe_sweep_hour(*,already_closed=False,error=None):
@@ -175,6 +175,33 @@ assert probe_sweep_hour(already_closed=True,error=Refused('C11_PUBLIC_KLINE_RESP
 assert probe_sweep_hour(error=Refused('C11_PUBLIC_KLINE_RESPONSE'))==(
     False,False,[(SYMBOL,E)])
 print('C11_PACKAGED_SWEEP_USES_ORIGINAL_CLOSED_HOUR_FOR_SIZING')
+
+
+def packaged_nw5_quote_transport_failure(*, scope_current, close_current):
+    from native_worker import PaperBot
+    from nw5_entry import Nw5Offer
+
+    offer = Nw5Offer(SYMBOL, E-300000, E, 2., True)
+    candidate = N(symbol=SYMBOL, generation=17, expires_ns=9999999)
+    bot = N(entry_journal=N(pending_nw5=offer),
+            feed=N(candidate=lambda _:candidate), observed_ranked=lambda _:scope_current)
+    accepted = N()
+    def unusable_quote(*_):
+        raise Refused('C11_PUBLIC_KLINE_RESPONSE')
+    def entry_facts(owner, pair, features):
+        assert pair == PAIR and features['scope'].end_ms == E
+        owner._entry_open_clock = N(signal_close=2. if close_current else 3.)
+        return accepted
+    bot.policy = N(candles=N(update_entry_hour=unusable_quote), entry_facts=entry_facts)
+    with patch('time.time_ns',return_value=(E+1000)*1000000), \
+         patch('time.monotonic_ns',return_value=1), patch('native_worker.log_evidence_error'):
+        got,features = PaperBot.nw5_inputs(bot,PAIR)
+    return got is accepted and bool(features)
+
+
+assert packaged_nw5_quote_transport_failure(scope_current=True, close_current=True)
+assert not packaged_nw5_quote_transport_failure(scope_current=False, close_current=True)
+assert not packaged_nw5_quote_transport_failure(scope_current=True, close_current=False)
 
 # AKE 2026-11-01 03:15 Taiwan, earliest original sweep in the approved
 # final partial-fee / early-half / book-cap archive. FIELDS.json SHA256:
@@ -329,7 +356,8 @@ def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
             if facts is None:
                 return reason[0]
             assert facts.structure40 and facts.reduce_to_half and features['scope'].end_ms==E
-            assert (facts.q5,facts.q1h)==(162222.363751,6690715.795853)
+            assert facts.q5==162222.363751
+            assert facts.q1h==(None if failed_refresh and not cached else 6690715.795853)
             plan=paper_entry(facts,slots=journal,buffered_liquidation=archived_buffered_liquidation)
             assert plan.quantity==64981. and math.isclose(plan.stake,151.145806,abs_tol=1e-9), (
                 f'C11_AKE_APPROVED_ARCHIVE_SIZE_MISMATCH expected=(64981,151.145806) actual={plan}')
@@ -343,7 +371,7 @@ def exact_ake_sweep_plan(*, cached=False, failed_refresh=False):
 
 ake_order=exact_ake_sweep_plan()
 assert exact_ake_sweep_plan(cached=True,failed_refresh=True)==ake_order
-assert exact_ake_sweep_plan(failed_refresh=True)=='ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE'
+assert exact_ake_sweep_plan(failed_refresh=True)==ake_order
 print('C11_APPROVED_ARCHIVE_AKE_SWEEP_NATIVE_ORDER_PLAN_MATCHES')
 from pathlib import Path
 if Path('/c11-history-public').is_dir():
@@ -400,7 +428,7 @@ assert magic_hour==(2370.,None), (
     'C11_LATE_MAGIC_EXACT_CLOSED_HOUR_PROJECTION_NOT_USED',
     'expected 2370 quote from already admitted prior-hour minutes', 'actual', magic_hour)
 assert late_closed_minute_prior_hour_case('native')==(4567.,None)
-assert late_closed_minute_prior_hour_case('missing')==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
-assert late_closed_minute_prior_hour_case('future')==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
-assert late_closed_minute_prior_hour_case('complete',late=False)==(None,'ENTRY_FACTS_PRIOR_HOUR_UNAVAILABLE')
+assert late_closed_minute_prior_hour_case('missing')==(None,None)
+assert late_closed_minute_prior_hour_case('future')==(None,None)
+assert late_closed_minute_prior_hour_case('complete',late=False)==(None,None)
 print('C11_RETAINED_LATE_ENTRY_PRIOR_HOUR_FROM_EXACT_ADMITTED_MINUTES')

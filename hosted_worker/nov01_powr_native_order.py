@@ -119,23 +119,32 @@ def enter_powr(bot,store,ready,*,isolated=True):
             print('C11_POWR_NATIVE_PRIMARY_PLAN_FACTS', facts.wallet,facts.free,facts.q5,facts.q1h,
                   facts.structure40,facts.reduce_to_half,
                   [(p.pair,p.mark,p.stop()) for p in facts.incumbent],flush=True)
-            want=(1000.,1000.) if isolated else (902.74470759,852.77158759)
+            want=(1000.,1000.) if isolated else tuple(map(float,bot._ci_prospective_wallet['before_powr']))
             assert all(isclose(n,w,abs_tol=.000001) for n,w in zip((facts.wallet,facts.free),want)), (
                 'C11_NOV01_POWR_WALLET_BASIS_MISMATCH',facts.wallet,facts.free,want)
-            expected=ISOLATED if isolated else SAME_WALLET
+            if isolated:
+                expected=ISOLATED
+            else:
+                from nov01_rsr_same_wallet import prospective_reference
+                prospective,reason=prospective_reference(facts)
+                assert reason=='PROSPECTIVE_PLAN' and prospective is not None
+                assert tuple(map(float,prospective[2:]))==SAME_WALLET[2:]
+                bot._ci_prospective_wallet['powr']=prospective
+                expected=tuple(map(float,prospective))
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
     finally:
         ADMISSION.reset(token)
     assert called, ('C11_POWR_NATIVE_PRIMARY_ORDER_REFUSED',trace.get('reason'))
     current={t.pair:t for t in Trade.get_open_trades()}
-    assert set(current)==({PAIR} if isolated else {PAIR,'RED/USDT:USDT'})
+    has_red=not isolated and bot._ci_prospective_wallet['red'] is not None
+    assert set(current)==({PAIR,'RED/USDT:USDT'} if has_red else {PAIR})
     opened=current[PAIR]
     actual=(opened.amount,opened.stake_amount,opened.open_rate,opened.leverage,opened.initial_stop_loss)
     assert (actual[0],*actual[2:])==(expected[0],*expected[2:]) and isclose(actual[1],expected[1],abs_tol=1e-10), ('C11_POWR_NATIVE_PRIMARY_ARCHIVE_DIVERGENCE','expected',expected,'actual',actual)
     (order,)=opened.orders
     receipt=bot.entry_journal.paper_buy_receipt(PAIR,END,order.order_id)
     assert order.status=='closed' and receipt is not None and receipt[:3]==(.06264,)*3
-    assert Order.session.query(Order).count()==(1 if isolated else 8)
+    assert Order.session.query(Order).count()==(1 if isolated else 7+has_red)
     assert bot.slots.active.get(SYMBOL)==((0 if isolated else 1),END), ('C11_POWR_NATIVE_SLOT_DIVERGENCE',bot.slots.active)
     print('C11_NOV01_POWR_NATIVE_PRIMARY_FILLED_PERSISTED',END,actual,'isolated_blank_wallet' if isolated else 'historical_same_wallet',flush=True)
     return opened

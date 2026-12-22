@@ -1,5 +1,6 @@
 """Compare archived RSR sizing and native ledger on the existing Q wallet."""
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 from math import isclose
 from types import SimpleNamespace as N
 from unittest.mock import patch
@@ -16,6 +17,64 @@ TIERS=((0,5000,75,.01,0),(5000,10000,50,.015,25),(10000,25000,25,.02,75),
        (250000,500000,4,.125,13950),(500000,1000000,3,.1667,34800),
        (1000000,7500000,2,.25,118100),(7500000,12500000,1,.5,1993100))
 EXPECTED=(715999.,219.095694,.00153,5.,.001439)
+
+
+def prospective_reference(facts):
+    """Independent Decimal reference for the replay's original wallet and book-risk rules."""
+    def d(x):
+        return Decimal(str(x))
+
+    px, tick, lot = map(d, (facts.price,facts.meta['tick'],facts.meta['lot']))
+    wallet, free = map(d, (facts.wallet,facts.free))
+    if not facts.atr_entry_source_known or len(facts.incumbent)>=3 or free<=0:
+        return None, 'INPUT_OR_MARGIN'
+    floor = (px*d('.94')/tick).to_integral_value(rounding=ROUND_CEILING)*tick
+    fee, factor = d('.0005'), d('1.05')+tick/px
+    bracket = max(d(tier['maxNotional']) for tier in facts.tiers if tier['maxLeverage']>=5)
+    cap_qty = d(facts.meta['maxqty'])
+    venue_max = d(facts.meta['maxcost'])
+    # These fixture cases never depend on the native minimum-stake upward reserve.
+    min_qty = max(lot,d(facts.meta['minqty']))
+    min_notional = d(facts.meta['minnotional'])
+    def lots(q):
+        return max(d(0),(q/lot).to_integral_value(rounding=ROUND_DOWN)*lot)
+    def pnl(p, price):
+        q,entry,funding=map(d,(p.quantity,p.entry,p.funding))
+        return (q*(price-entry)-fee*q*(price+entry)+funding).quantize(d('.00000001'))
+    def stop(p):
+        mark = d(p.mark)
+        return max([d(p.initial_stop),*(x for x in (d(p.passed_stage),
+                   d(p.atr_published) if p.atr_armed else d(0)) if 0<x<mark)])
+    marks=[pnl(p,d(p.mark)) for p in facts.incumbent]
+    if len(marks)==2 and all(n<0 for n in marks):
+        return None, 'TWO_LOSING_INCUMBENTS'
+    bonus=bool(facts.structure40 and facts.incumbent
+               and all(pnl(p,stop(p))>=0 for p in facts.incumbent))
+    budget=wallet*d('1.2') if bonus else wallet
+
+    def capacity(balance, maximum):
+        notional=min(min(budget/3,balance)/factor*5,bracket,maximum*px,venue_max)
+        # Venue feasibility also includes the strategy wallet simulation reserve.
+        return lots(notional/px)
+    q=capacity(free,cap_qty)
+    if facts.reduce_to_half and q>0:
+        q=capacity(min(free,q*px/10),cap_qty)
+    if len(marks)==2 and q>0:
+        nav=wallet+sum(marks)
+        losses=sum(max(d(0),(d(p.mark)-stop(p))*(1-fee))*d(p.quantity) for p in facts.incumbent)
+        unit=(px-floor)+(px+floor)*fee
+        residual=d('.20')*nav-losses
+        limited=lots(min(q,residual/unit))
+        if limited<q:
+            q=capacity(free,min(cap_qty,limited))
+    if q<min_qty or q*px<min_notional or q*px/5>free:
+        return None,'ORIGINAL_BOOK_OR_EXCHANGE_FLOOR'
+    return (q,q*px/5,px,d(5),floor),'PROSPECTIVE_PLAN'
+
+
+def realized_reference(quantity,entry,exit_price, funding='0'):
+    q, entry, exit_price, funding = map(lambda v:Decimal(str(v)),(quantity,entry,exit_price,funding))
+    return (q*(exit_price-entry)-q*(entry+exit_price)*Decimal('.0005')+funding).quantize(Decimal('.00000001'))
 
 
 def enter_rsr(bot,store):
@@ -105,6 +164,13 @@ def enter_rsr(bot,store):
                   [(p.pair,p.mark,p.stop()) for p in facts.incumbent],flush=True)
             assert isclose(facts.wallet,974.23798665,abs_tol=.000001) and isclose(
                 facts.free,665.05403465,abs_tol=.000001)
+            proposed,reason=prospective_reference(facts)
+            assert reason=='PROSPECTIVE_PLAN' and tuple(map(float,proposed))==(1010096.,309.089376,.00153,5.,.001439)
+            assert facts.q5==109547.862454 and facts.q1h==1056282.38205
+            historical_quantity=(Decimal(str(facts.q5)) * Decimal('.01') / Decimal(str(facts.price))).to_integral_value(rounding=ROUND_DOWN)
+            assert historical_quantity==Decimal(str(EXPECTED[0]))
+            assert Decimal(str(EXPECTED[1]))==historical_quantity*Decimal(str(facts.price))/5
+            bot._ci_prospective_wallet = dict(rsr=proposed, realized_before_rsr=Decimal('974.23798665'))
             called=bot.execute_entry(PAIR,bot.wallets.get_trade_stake_amount(PAIR,3),enter_tag=tag)
     finally:
         ADMISSION.reset(token)
@@ -113,7 +179,9 @@ def enter_rsr(bot,store):
     assert set(current)=={PAIR,'Q/USDT:USDT'}
     opened=current[PAIR]
     actual=(opened.amount,opened.stake_amount,opened.open_rate,opened.leverage,opened.initial_stop_loss)
-    assert actual==EXPECTED, ('C11_RSR_NATIVE_PRIMARY_ARCHIVE_DIVERGENCE','expected',EXPECTED,'actual',actual)
+    expected=tuple(map(float,bot._ci_prospective_wallet['rsr']))
+    assert (actual[0],*actual[2:])==(expected[0],*expected[2:]) and isclose(actual[1],expected[1],abs_tol=1e-10), (
+        'C11_RSR_NATIVE_PRIMARY_PROSPECTIVE_DIVERGENCE','expected',expected,'actual',actual)
     (order,)=opened.orders
     receipt=bot.entry_journal.paper_buy_receipt(PAIR,END,order.order_id)
     assert order.status=='closed' and receipt is not None and receipt[:3]==(.00153,)*3

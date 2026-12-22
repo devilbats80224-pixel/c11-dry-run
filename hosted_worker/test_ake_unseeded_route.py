@@ -315,7 +315,8 @@ def execute_discovered_buy(store, offer, now):
                 from native_wallet_entry_evidence import export_entries, export_closes
                 Trade.session.remove()
                 entries = export_entries(journal, Trade.get_trades().all())
-                assert len(entries["events"]) == 6, "C11_NATIVE_ENTRY_EXPORT_COUNT"
+                held_red = bot._ci_prospective_wallet['red'] is not None
+                assert len(entries["events"]) == 5 + held_red, "C11_NATIVE_ENTRY_EXPORT_COUNT"
                 with journal.db:
                     journal.db.execute("SAVEPOINT c11_export_negative")
                     journal.db.execute("UPDATE c11_paper_buy_receipt SET fill_price=fill_price*2")

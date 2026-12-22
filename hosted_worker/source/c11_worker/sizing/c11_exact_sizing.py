@@ -12,7 +12,8 @@ def size_entry(wallet,free,price,leverage,q5,q1h,maxqty,step,tick,minnotional,br
  try:
   plan=obj.prepare(pair='BATCH/USDT:USDT',E_ms=0,side='long',realized_wallet=wallet,available_margin=free,pending_margin=0,
     requested_margin=requested,leverage=leverage,entry_price=price,quote_volume_5m=q5,quote_volume_1h=q1h,
-    market_max_quantity=maxqty,quantity_step=step,price_tick=tick,min_notional=minnotional,eligible_notional_bracket=bracket,tier_quality='BUNDLED_STATIC_PROXY')
+    market_max_quantity=maxqty,quantity_step=step,price_tick=tick,min_notional=minnotional,eligible_notional_bracket=bracket,tier_quality='BUNDLED_STATIC_PROXY',
+    enforce_quote_volume_cap=False)
  except (ValueError,ArithmeticError):return 0.,0.
  resolved=float(plan['resolved_margin']);maxallowed=min(maxstake,free)
  # Native Wallets.validate_stake_amount(initial entry) branches, no position adjustment.
@@ -45,8 +46,8 @@ def fixed5_plan(pair,wallet,free,price,q5,q1h,meta,tiers):
     if any(k not in meta for k in required):raise InputUnknown('MARKET_METADATA_MISSING')
     if math.isnan(meta['maxcost']) or meta['maxcost']<=0:raise InputUnknown('MAXCOST_INVALID')
     if not (meta['minnotional']>=0 and meta['maxqty']>0 and 0<=meta['minqty']<=meta['maxqty']):raise InputUnknown('MARKET_LIMITS_INVALID')
-    vals=[wallet,free,price,q5,q1h,meta['lot'],meta['tick'],meta['minnotional'],meta['maxqty'],meta['minqty']]
-    if not all(math.isfinite(x) for x in vals) or min(wallet,free,q5,q1h)<0 or min(price,meta['lot'],meta['tick'])<=0:raise InputUnknown('SIZING_INPUT_UNKNOWN')
+    vals=[wallet,free,price,meta['lot'],meta['tick'],meta['minnotional'],meta['maxqty'],meta['minqty']]
+    if not all(math.isfinite(x) for x in vals) or min(wallet,free)<0 or min(price,meta['lot'],meta['tick'])<=0:raise InputUnknown('SIZING_INPUT_UNKNOWN')
     bracket=max(allow)
     # Exact older native validation reserve; .06 is its stake validation parameter,
     # NOT the position hard7 stop and NOT a risk-distance size scaler.

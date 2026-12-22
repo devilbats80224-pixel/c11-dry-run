@@ -50,8 +50,8 @@ class EntryFacts:
     price: float
     wallet: float
     free: float
-    q5: float
-    q1h: float
+    q5: float | None
+    q1h: float | None
     meta: dict
     tiers: tuple
     incumbent: tuple[PositionFacts, ...]

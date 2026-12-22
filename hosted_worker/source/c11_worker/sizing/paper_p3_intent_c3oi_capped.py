@@ -37,7 +37,7 @@ class PaperP3Intents:
                 pending_margin, requested_margin, leverage, entry_price,
                 quote_volume_5m, quote_volume_1h, market_max_quantity,
                 quantity_step, price_tick, min_notional, eligible_notional_bracket,
-                tier_quality, preview=False):
+                tier_quality, preview=False, enforce_quote_volume_cap=True):
         if not pair or side != 'long' or isinstance(E_ms, bool) or not isinstance(E_ms, int) or E_ms % 60_000:
             raise IntentError('ENTRY_IDENTITY_INVALID')
         key = pair, E_ms, side
@@ -66,7 +66,7 @@ class PaperP3Intents:
                       market_max_quantity=market_max_quantity, quantity_step=quantity_step,
                       price_tick=price_tick,
                       min_notional=min_notional, eligible_notional_bracket=eligible_notional_bracket,
-                      tier_quality=tier_quality)
+                      tier_quality=tier_quality, enforce_quote_volume_cap=enforce_quote_volume_cap)
         plan = plan_p3(**{k:v for k,v in inputs.items() if k != 'price_tick'})
         if not preview:
             self._pending[key] = {'inputs': inputs, 'plan': plan}
