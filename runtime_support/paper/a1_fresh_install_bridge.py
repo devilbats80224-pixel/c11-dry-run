@@ -13,6 +13,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 
 from .a1_supervisor_runtime import _call, _listing, _read_installed
 from .oi20_publication_gate import PATH as PUBLIC_RELATIVE, VOLUME, fresh_a1_header
@@ -159,29 +160,34 @@ def mount_scope(path):
         raise
 
 
-def _review_operational_enrollment(writer_fd, read_protected_stage):
-    """Collect enrollment evidence behind the canonical exclusive writer.
+def _review_operational_enrollment(state_fd, read_protected_stage):
+    """Use a fresh canonical writer OFD retained through the whole callback.
 
-    Internal only. The owner controller must call with the installed state FD
-    and independently verified stage reader. No current CLI selects it, and
-    the callback cannot supply activation consent to this bridge. The caller
-    keeps the existing approved lifecycle scope; this function only reviews it.
+    Never borrow or unlock the caller's prior writer descriptor. Closing our
+    private description releases only this review lease.
     """
-    opened=os.fstat(writer_fd)
-    if not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1:
-        raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_SCOPE_REFUSED")
+    name="c11-paper.writer.lock"
+    fd=os.open(name,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=state_fd)
     try:
-        fcntl.flock(writer_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_ACTIVE") from exc
-    try:
-        record=read_protected_stage()
-        if (not os.path.samestat(opened,os.fstat(writer_fd))
-                or type(record) is not dict or record.get("activation_authorized") is not False):
+        opened=os.fstat(fd)
+        def same():
+            return (stat.S_ISREG(opened.st_mode) and opened.st_nlink==1
+                    and os.path.samestat(opened,os.fstat(fd))
+                    and os.path.samestat(opened,os.stat(name,dir_fd=state_fd,follow_symlinks=False)))
+        if not same():
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_SCOPE_REFUSED")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_ACTIVE") from exc
+        if not same():
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_WRITER_SCOPE_REFUSED")
+        record=read_protected_stage(fd)
+        if (not same() or type(record) is not dict or record.get("activation_authorized") is not False):
             raise PermissionError("PAPER_OWNER_ENROLLMENT_REVIEW_REFUSED")
         return record
     finally:
-        fcntl.flock(writer_fd,fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def _build_stopped_owner_enrollment(*, state_fd, authority_fd, registry_account_fd,
@@ -196,7 +202,9 @@ def _build_stopped_owner_enrollment(*, state_fd, authority_fd, registry_account_
     if os.geteuid()!=0:
         raise PermissionError("PAPER_OWNER_ENROLLMENT_OWNER_REFUSED")
 
-    def read():
+    def read(lease_fd):
+        if not os.path.samestat(os.fstat(lease_fd),os.fstat(writer_fd)):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_FD_REFUSED")
         control=os.fstat(authority_fd)
         reservation=os.fstat(reservation_fd)
         writer=os.fstat(writer_fd)
@@ -209,7 +217,7 @@ def _build_stopped_owner_enrollment(*, state_fd, authority_fd, registry_account_
                           reservation=reservation,writer=writer,
                           registry_account=os.fstat(registry_account_fd))
 
-    return _review_operational_enrollment(writer_fd,read)
+    return _review_operational_enrollment(state_fd,read)
 
 
 def _attach_verified_restore(observed,state_fd):
@@ -259,7 +267,9 @@ def _issue_stopped_owner_review(*, predecessor_cid, state_fd, writer_fd,
             raise PermissionError("PAPER_OWNER_ENROLLMENT_PREDECESSOR_NOT_STOPPED")
         return native
 
-    def read():
+    def read(lease_fd):
+        if not os.path.samestat(os.fstat(lease_fd),os.fstat(writer_fd)):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_FD_REFUSED")
         before=stopped()
         installed=_read_installed()
         if (installed.worker_image!=before["Image"]
@@ -281,13 +291,146 @@ def _issue_stopped_owner_review(*, predecessor_cid, state_fd, writer_fd,
             review_directory_fd=review_directory_fd,policy_directory_fd=policy_directory_fd,
             observed=observed|dict(predecessor_profile_sha=installed.profile_sha256),now_ms=now_ms)
 
-    return _review_operational_enrollment(writer_fd,read)
+    return _review_operational_enrollment(state_fd,read)
+
+
+def prepare_operational_enrollment(epoch):
+    """Existing owner command: read-only sealed enrollment preflight.
+
+    Epoch is only a selector into root-owned preapproval. This validates a
+    stopped original and the already installed same-inode account registry;
+    it never writes a review, runs a container, installs or switches profiles.
+    """
+    from contextlib import ExitStack
+    from .a1_owner_enrollment_plan import _read_fixed_owner_record, _verify_owner_review
+    from .a1_supervisor_runtime import INSTALL_PATH, DIR_FLAGS
+    if os.geteuid()!=0 or type(epoch) is not str or not re.fullmatch(r"[0-9a-f]{32}",epoch):
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_OWNER_REFUSED")
+    with ExitStack() as close:
+        def opened(name,flags,*,relative=None):
+            fd=os.open(name,flags,dir_fd=relative)
+            close.callback(os.close,fd)
+            return fd
+        root=opened(INSTALL_PATH,DIR_FLAGS)
+        owner_dir=opened("operational-owner-reviews",DIR_FLAGS,relative=root)
+        owner_stat=os.fstat(owner_dir)
+        if (owner_stat.st_uid,owner_stat.st_gid,stat.S_IMODE(owner_stat.st_mode))!=(0,0,0o700):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_CUSTODY_REFUSED")
+        policy=opened(epoch,DIR_FLAGS,relative=owner_dir)
+        approved=_read_fixed_owner_record(policy,"approved-operational-release.json")
+        review=dict(approved,purpose="C11_SAME_ACCOUNT_OWNER_ENROLLMENT_REVIEW_V1")
+        _verify_owner_review(review,{k:v for k,v in review.items()
+                             if k not in ("purpose","issued_ms","expires_ms")},time.time_ns()//1_000_000)
+        old=approved.get("previous_cid")
+        if (approved.get("epoch")!=epoch or approved.get("purpose")!="C11_PROTECTED_OPERATIVE_RELEASE_REVIEW_V1"
+                or type(old) is not str or not re.fullmatch(r"[a-f0-9]{64}",old)):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_POLICY_MISMATCH")
+        original=_listing(_call(("inspect","--type","container",old)),DENIED)
+        installed=_read_installed()
+        if (original.get("Id")!=old or original["Image"]!=installed.worker_image
+                or original["Image"]!=approved.get("previous_image")
+                or original["State"]["Running"] is not False or original["State"]["Status"]!="exited"
+                or original["State"]["Pid"]!=0 or original["HostConfig"]["RestartPolicy"]["Name"]!="no"
+                or original["Config"]["User"]!="1000:2000"
+                or sha256(installed.profile_json).hexdigest()!=installed.profile_sha256
+                or installed.profile_sha256!=approved.get("predecessor_profile_sha")):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_PREDECESSOR_NOT_STOPPED")
+        ep=opened(EPOCHS,DIR_FLAGS)
+        unit=opened(epoch,DIR_FLAGS,relative=ep)
+        state=opened("state",DIR_FLAGS,relative=unit)
+        control=opened("control",DIR_FLAGS,relative=unit)
+        state_id=os.fstat(state)
+        registry=opened("operational-account-holds",DIR_FLAGS,relative=root)
+        account=opened(f"{state_id.st_dev:x}-{state_id.st_ino:x}",DIR_FLAGS,relative=registry)
+        reader=os.O_RDONLY|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK
+        writer=opened("c11-paper.writer.lock",reader,relative=state)
+        reserve=opened("account-transition.lock",reader,relative=control)
+        plan=_build_stopped_owner_enrollment(state_fd=state,authority_fd=control,
+                    registry_account_fd=account,reservation_fd=reserve,writer_fd=writer)
+        if plan["sha"]!=approved.get("account_sha"):
+            raise PermissionError("PAPER_OWNER_ENROLLMENT_POLICY_MISMATCH")
+        return dict(scope="PAPER_OWNER_ENROLLMENT_MATCHED",stage_pin=plan["sha"],
+                    activation_authorized=False)
+
+
+def backup_operational_enrollment(epoch, owner_input, owner_output):
+    """Existing protected owner entry, recovery evidence only; never starts."""
+    from contextlib import ExitStack
+    import tempfile
+    from .a1_owner_backup_exchange import build_archive,exchange_pair
+    from .a1_owner_enrollment_plan import _read_fixed_owner_record
+    from .a1_supervisor_runtime import INSTALL_PATH, DIR_FLAGS
+    # Rejects missing installation/enrollment, active predecessor, malformed
+    # epoch and any unreviewed account before opening the backup sender.
+    initial=prepare_operational_enrollment(epoch)
+    with ExitStack() as resources:
+        def opened(name,*,relative=None):
+            fd=os.open(name,DIR_FLAGS,dir_fd=relative)
+            resources.callback(os.close,fd)
+            return fd
+        root=opened(INSTALL_PATH)
+        reviews=opened("operational-owner-reviews",relative=root)
+        review=opened(epoch,relative=reviews)
+        policy=_read_fixed_owner_record(review,"approved-operational-release.json")
+        target=_read_fixed_owner_record(review,"approved-external-backup.json")
+        if (set(target)!={"schema","epoch","volume_uuid","account_sha"}
+                or target["schema"]!="C11_OWNER_EXTERNAL_BACKUP_APPROVAL_V1" or target["epoch"]!=epoch
+                or target["account_sha"]!=initial["stage_pin"]
+                or type(target["volume_uuid"]) is not str or not re.fullmatch(
+                    r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}",target["volume_uuid"])):
+            raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_REFUSED")
+        stage=opened("backup-stage",relative=review)
+        stage_stat=os.fstat(stage)
+        if stage_stat.st_uid!=0 or stat.S_IMODE(stage_stat.st_mode)!=0o700:
+            raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_REFUSED")
+        units=opened(EPOCHS)
+        unit=opened(epoch,relative=units)
+        state=opened("state",relative=unit)
+        source=EPOCHS/epoch/"state"
+        def stopped():
+            cid=policy["previous_cid"]
+            d=_listing(_call(("inspect","--type","container",cid)),DENIED)
+            if (d.get("Id")!=cid or d["Image"]!=policy["previous_image"] or
+                    d["State"]["Running"] is not False or d["State"]["Pid"]!=0
+                    or d["State"]["Status"]!="exited" or d["HostConfig"]["RestartPolicy"]["Name"]!="no"):
+                raise PermissionError("PAPER_OWNER_BACKUP_PREDECESSOR_NOT_STOPPED")
+            return d
+        def under(lease_fd):
+            before=stopped()
+            if not os.path.samestat(os.fstat(state),source.lstat()):
+                raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_REFUSED")
+            with tempfile.TemporaryDirectory(prefix="paper-proof-",dir=f"/proc/self/fd/{stage}") as scratch:
+                archive,custody=build_archive(source,scratch,epoch=epoch,lease_fd=lease_fd)
+                def external(received):
+                    # The existing owner authority independently places this
+                    # fixed, protected confirmation after the actual restore.
+                    evidence=_read_fixed_owner_record(review,"verified-external-restore.json")
+                    if (set(evidence)!={"schema","epoch","archive_sha","external_restore_sha"}
+                            or evidence["schema"]!="C11_OWNER_EXTERNAL_RESTORE_CONFIRMED_V1"
+                            or evidence["epoch"]!=epoch or evidence["archive_sha"]!=custody["archive_sha"]):
+                        raise PermissionError("PAPER_OWNER_BACKUP_RESTORE_UNCONFIRMED")
+                    return evidence["external_restore_sha"]
+                proof=exchange_pair(archive,custody,owner_input=owner_input,owner_output=owner_output,
+                                    protected_volume_uuid=target["volume_uuid"],verify_custody=external)
+                if before!=stopped() or not os.path.samestat(os.fstat(state),source.lstat()):
+                    raise PermissionError("PAPER_OWNER_BACKUP_SCOPE_DRIFT")
+                return proof
+        return _review_operational_enrollment(state,under)
 
 
 def main(argv):
     try:
         if os.geteuid()!=0:
             raise ValueError(DENIED)
+        if len(argv)==2 and argv[0]=="--backup-operational-enrollment":
+            if sys.stdin.isatty() or sys.stdout.isatty():
+                raise PermissionError("PAPER_OWNER_BACKUP_CHANNEL_REFUSED")
+            result=backup_operational_enrollment(argv[1],sys.stdin.buffer,sys.stdout.buffer)
+            print(json.dumps(result,sort_keys=True),file=sys.stderr)
+            return 0
+        if len(argv)==2 and argv[0]=="--verify-operational-enrollment":
+            print(json.dumps(prepare_operational_enrollment(argv[1]),sort_keys=True))
+            return 0
         if argv==["--allocate-empty-dirs"]:
             outer=ROOT.lstat()
             parent=EPOCHS.lstat()

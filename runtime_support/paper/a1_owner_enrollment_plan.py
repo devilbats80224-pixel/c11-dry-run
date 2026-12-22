@@ -70,7 +70,14 @@ def _canonical(row):
     return json.dumps(row,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
 
 
-def checked_owner_review(directory_fd, *, actual, now_ms, _owner=0):
+def checked_owner_review(directory_fd, *, actual, now_ms):
+    import os
+    if os.geteuid()!=0:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_OWNER_REFUSED")
+    return _checked_owner_review(directory_fd,actual=actual,now_ms=now_ms,_owner=0)
+
+
+def _checked_owner_review(directory_fd, *, actual, now_ms, _owner):
     """Non-activating owner review for current observed data and release evidence.
 
     `actual` must come from the protected artifact verifier and the kernel
@@ -128,8 +135,12 @@ def _publish_review_once(directory_fd,body,*,owner=0):
     finally:os.close(fd)
 
 
-def issue_review_from_stopped_owner(*, review_directory_fd, policy_directory_fd,
-                                    observed, now_ms, _owner=0):
+def issue_review_from_stopped_owner(*, review_directory_fd, policy_directory_fd, observed, now_ms):
+    return _issue_record(review_directory_fd=review_directory_fd,
+                         policy_directory_fd=policy_directory_fd,observed=observed,now_ms=now_ms,_owner=0)
+
+
+def _issue_record(*, review_directory_fd, policy_directory_fd, observed, now_ms, _owner):
     """Cutover review issuance; only callable inside a trusted stopped fence.
 
     The separate release/rollback approval must already exist in the owner
@@ -157,4 +168,4 @@ def issue_review_from_stopped_owner(*, review_directory_fd, policy_directory_fd,
                 issued_ms=now_ms,expires_ms=policy["expires_ms"])
     _verify_owner_review(issued,observed,now_ms)  # reject before creating any record
     _publish_review_once(review_directory_fd,_canonical(issued),owner=_owner)
-    return checked_owner_review(review_directory_fd,actual=observed,now_ms=now_ms,_owner=_owner)
+    return _checked_owner_review(review_directory_fd,actual=observed,now_ms=now_ms,_owner=_owner)

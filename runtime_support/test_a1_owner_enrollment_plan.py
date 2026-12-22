@@ -41,22 +41,30 @@ class InstallFence(unittest.TestCase):
         import tempfile
         from runtime_support.paper.a1_fresh_install_bridge import _review_operational_enrollment
         with tempfile.TemporaryDirectory() as tmp:
-            p=__import__('pathlib').Path(tmp)/'writer'
+            from pathlib import Path
+            import os
+            p=Path(tmp)/'c11-paper.writer.lock'
             p.touch(mode=0o600)
-            with p.open('r+b') as old, p.open('r+b') as writer:
-                fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                with self.assertRaisesRegex(PermissionError,'PAPER_OWNER_ENROLLMENT_WRITER_ACTIVE'):
-                    _review_operational_enrollment(writer.fileno(), lambda: self.fail('active writer was not fenced'))
-                fcntl.flock(old,fcntl.LOCK_UN)
-                with self.assertRaisesRegex(PermissionError,'PAPER_OWNER_ENROLLMENT_REVIEW_REFUSED'):
-                    _review_operational_enrollment(writer.fileno(), lambda: False)
-                def verified():
+            state_fd=os.open(tmp,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                with p.open('r+b') as old, p.open('r+b') as competitor:
+                    fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(PermissionError,'PAPER_OWNER_ENROLLMENT_WRITER_ACTIVE'):
+                        _review_operational_enrollment(state_fd, lambda _fd: self.fail('active writer was not fenced'))
                     with self.assertRaises(BlockingIOError):
-                        fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    return {'activation_authorized':False,'scope':'isolated_fixture'}
-                self.assertEqual(_review_operational_enrollment(writer.fileno(),verified),
-                                 {'activation_authorized':False,'scope':'isolated_fixture'})
-                fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        fcntl.flock(competitor,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    fcntl.flock(old,fcntl.LOCK_UN)
+                    with self.assertRaisesRegex(PermissionError,'PAPER_OWNER_ENROLLMENT_REVIEW_REFUSED'):
+                        _review_operational_enrollment(state_fd, lambda _fd: False)
+                    def verified(lease):
+                        self.assertTrue(os.path.samestat(os.fstat(lease),p.stat()))
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        return {'activation_authorized':False,'scope':'isolated_fixture'}
+                    self.assertEqual(_review_operational_enrollment(state_fd,verified),
+                                     {'activation_authorized':False,'scope':'isolated_fixture'})
+                    fcntl.flock(old,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            finally:os.close(state_fd)
 
     def test_installer_reads_exact_named_descriptors_under_fence(self):
         from contextlib import ExitStack
@@ -133,7 +141,7 @@ class OwnerReview(unittest.TestCase):
         import os
         from pathlib import Path
         import tempfile
-        from runtime_support.paper.a1_owner_enrollment_plan import checked_owner_review,_canonical
+        from runtime_support.paper.a1_owner_enrollment_plan import _checked_owner_review as checked_owner_review,_canonical
         key='operational-enrollment-review.json'
         actual=dict(source='a'*40,epoch='1'*32,release_proof_sha='b'*64,
                     base_image='sha256:'+'c'*64,previous_image='sha256:'+'d'*64,
@@ -162,7 +170,7 @@ class OwnerReview(unittest.TestCase):
         from pathlib import Path
         import tempfile
         from unittest.mock import patch
-        from runtime_support.paper.a1_owner_enrollment_plan import _canonical, checked_owner_review
+        from runtime_support.paper.a1_owner_enrollment_plan import _canonical, _checked_owner_review as checked_owner_review
         from runtime_support.paper.a1_supervisor_overlay import stage_owner_reviewed_overlay
         source="runtime_support.paper.a1_owner_enrollment_plan.checked_owner_review"
         owner_plan=Plan();owner_plan.setUp();account=build_plan(**owner_plan.args)
@@ -207,7 +215,7 @@ class OwnerReview(unittest.TestCase):
         import os
         from pathlib import Path
         import tempfile
-        from runtime_support.paper.a1_owner_enrollment_plan import issue_review_from_stopped_owner, _canonical
+        from runtime_support.paper.a1_owner_enrollment_plan import _issue_record as issue_review_from_stopped_owner, _canonical
         facts=dict(source='a'*40,epoch='1'*32,release_proof_sha='2'*64,
                    base_image='sha256:'+'3'*64,previous_image='sha256:'+'4'*64,
                    previous_cid='5'*64,account_sha='f'*64,backup_restore_sha='6'*64,
@@ -269,5 +277,24 @@ class OwnerReview(unittest.TestCase):
                     for rows in ([active],[good,active],[good,good|dict(Image='sha256:'+'2'*64)]):
                         with self.assertRaises(PermissionError):execute(rows)
                 finally:os.close(d)
+
+    def test_existing_cli_selects_only_fixed_nonactivating_review(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import patch
+        from runtime_support.paper import a1_fresh_install_bridge as actual
+        scope="1"*32
+        with patch.object(actual.os,'geteuid',return_value=0), \
+             patch.object(actual,'prepare_operational_enrollment',return_value={
+                'scope':'PAPER_OWNER_ENROLLMENT_MATCHED','activation_authorized':False}) as prepare, \
+             patch.object(actual,'_call',side_effect=AssertionError('normal Docker dispatch touched')), \
+             redirect_stdout(io.StringIO()) as result:
+            self.assertEqual(actual.main(['--verify-operational-enrollment',scope]),0)
+            prepare.assert_called_once_with(scope)
+            self.assertFalse(json.loads(result.getvalue())['activation_authorized'])
+        with patch.object(actual.os,'geteuid',return_value=1000), \
+             patch.object(actual.os,'open',side_effect=AssertionError('protected path accessed')):
+            with self.assertRaisesRegex(PermissionError,'PAPER_OWNER_ENROLLMENT_OWNER_REFUSED'):
+                actual.prepare_operational_enrollment(scope)
 
 if __name__=='__main__':unittest.main()
