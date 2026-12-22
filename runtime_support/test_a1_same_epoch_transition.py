@@ -62,6 +62,14 @@ class Maintenance(unittest.TestCase):
                         with self.assertRaises(BlockingIOError):
                             fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     return dict(only=active['s']['cid'],account=A,writer=True)
+                def publish(lease,s,proof):
+                    self.assertEqual((os.fstat(lease).st_dev,os.fstat(lease).st_ino),(rs.st_dev,rs.st_ino))
+                    with reserve.open('rb') as ordinary:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(ordinary,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                    self.assertFalse(active)
+                    self.assertEqual(proof['restore_sha'],('d' if s==candidate else 'c')*64)
+                    return s['cid']
                 def start(s, proof):
                     self.assertEqual(s,candidate if not (p/f'{E}.1.rollback-intent.json').exists() else rollback)
                     with reserve.open('rb') as ordinary:
@@ -80,7 +88,7 @@ class Maintenance(unittest.TestCase):
                           epoch=E,attempt=1,account=A,old=old,candidate=candidate,rollback=rollback,
                           observe=observed,stop=stop,protect=protect,start=start,
                           verify_native=lambda s,_:s==rollback or outcome=='candidate',
-                          verify_custody=lambda *_:outcome!='unverified')
+                          verify_custody=lambda *_:outcome!='unverified',publish_selected=publish)
                 try:
                     with self.assertRaises(PermissionError):
                         controlled_maintenance(**(args|dict(rollback=rollback|dict(strategy_sha='b'*64))))

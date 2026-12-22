@@ -46,7 +46,7 @@ def _checkpoint(proof, account):
 
 def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservation, epoch, attempt,
                            account, old, candidate, rollback, observe, stop,
-                           protect, start, verify_native, verify_custody):
+                           protect, start, verify_native, verify_custody, publish_selected=None):
     """In-test controller. Actual owner proofs and callbacks are mandatory.
 
     Only a uniquely pledged installed launcher may let selected Worker take
@@ -85,10 +85,20 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
         proof=protect(old)
         _checkpoint(proof,account)
         _record(journal_fd,epoch,attempt,"prepared",proof)
+        def start_selected(subject, snapshot):
+            if publish_selected is not None:
+                # The selected publisher receives the exact fresh reservation
+                # OFD that this controller retains through the native ACK.
+                stamp=publish_selected(reservation_fd,subject,snapshot)
+                need(type(stamp) is str and re.fullmatch(r"[0-9a-f]{64}",stamp))
+                _record(journal_fd,epoch,attempt,
+                        "candidate-published" if subject==candidate else "rollback-published",stamp)
+            start(subject,snapshot)
+
         _record(journal_fd,epoch,attempt,"candidate-intent",candidate)
         started=False
         try:
-            start(candidate,proof)
+            start_selected(candidate,proof)
             started=True
         except (OSError, TimeoutError):
             # Launch transport failure is not authority to infer its result.
@@ -109,7 +119,7 @@ def controlled_maintenance(*, journal_fd, reservation_dir_fd, expected_reservati
         need(verify_custody(old,candidate,rollback) is True and observe()==quiescent)
         _record(journal_fd,epoch,attempt,"rollback-verified-current",post)
         _record(journal_fd,epoch,attempt,"rollback-intent",rollback)
-        start(rollback,post)
+        start_selected(rollback,post)
         need(observe()==dict(only=rollback["cid"],account=account,writer=True)
              and verify_native(rollback,post) is True)
         _record(journal_fd,epoch,attempt,"rollback-native",rollback)

@@ -27,7 +27,7 @@ BOOT_FIELDS = frozenset(('epoch','role','install_sha','reservation_sha','scope_d
                          'image','prior_cid','cid','backup_sha','bootproof_sha','nonce','runtime','catalog',
                          'control','state','writer','ledger','journal','held_count'))
 DENIED = 'C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED'
-FILENAME = 'operational-selected.json'
+FILENAME = 'operational-selected.{}.json'
 HEX = re.compile(r'[a-f0-9]{64}', re.ASCII)
 ID_FIELDS = ('control', 'state', 'reservation', 'writer', 'ledger', 'journal')
 HASH_FIELDS = ('install_sha', 'reservation_sha', 'runtime', 'catalog', 'old_image', 'image',
@@ -162,17 +162,20 @@ def read_current():
                   scope_digest=trust['scope_digest'])
     root=os.open(CONTROL,FLAGS|os.O_DIRECTORY)
     try:
-        def read_file():
-            fd=os.open(FILENAME,FLAGS,dir_fd=root)
+        def read_file(name,cap):
+            fd=os.open(name,FLAGS,dir_fd=root)
             try:
-                a=_owned_file(root,fd,FILENAME,19000)
-                blob=os.pread(fd,19001,0)
-                b=_owned_file(root,fd,FILENAME,19000)
+                a=_owned_file(root,fd,name,cap)
+                blob=os.pread(fd,cap+1,0)
+                b=_owned_file(root,fd,name,cap)
                 require((a.st_size,a.st_mtime_ns,a.st_ctime_ns)==(len(blob),b.st_mtime_ns,b.st_ctime_ns))
                 return blob
             finally:
                 os.close(fd)
-        raw=read_file()
+        pointer=read_file(HOLD,65)
+        require(re.fullmatch(rb'[a-f0-9]{64}\n',pointer) is not None)
+        name=FILENAME.format(pointer[:-1].decode('ascii'))
+        raw=read_file(name,19000)
         outer=load(raw,19000)
         require(type(outer) is dict and set(outer)=={'grant','signature','boot','boot_signature'} and canonical(outer)==raw
                 and all(type(x) is str and re.fullmatch(r'(?:[a-f0-9]{2})+',x) for x in outer.values()))
@@ -183,7 +186,8 @@ def read_current():
         grant_sha=sha256(body).hexdigest()
         verify_boot(boot,boot_sig,policy=policy,row=row,grant_sha=grant_sha)
         _mount(root,row)
-        require(read_file()==raw and install['public_mount']==row['publication'])
+        require(pointer==(grant_sha+'\n').encode() and read_file(HOLD,65)==pointer
+                and read_file(name,19000)==raw and install['public_mount']==row['publication'])
         # The enrolled standing role's ledger and scope are not ambient grants.
         from one_shot import native_ledger_binding
         require(trust['ledger_digest']==native_ledger_binding())

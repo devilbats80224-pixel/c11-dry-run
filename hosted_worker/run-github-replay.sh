@@ -508,6 +508,7 @@ $reservation_import_check" /opt); then
     PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_same_epoch_transition.py
     PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_rollback_baseline.py
     PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_daemon_inventory.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_selected_capsule.py
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1
