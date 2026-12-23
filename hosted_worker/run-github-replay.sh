@@ -516,7 +516,14 @@ $reservation_import_check" /opt); then
         fixture_test_name=$test_name
         set --
         case "$test_name" in
-          test_operational_namespace_boundary.py|test_owner_volume_backing_lifecycle.py)
+          test_operational_namespace_boundary.py)
+            python3 -I -B "$d/$test_name" "$image" "$out" || exit $?
+            # Synthetic host owner only; the sealed PID 1 remains 1000:2000,
+            # networkless, read-only and without added container capabilities.
+            sudo -n -- /usr/bin/python3 -I -B "$d/$test_name" "$image" "$out" --owner-witness
+            exit $?
+            ;;
+          test_owner_volume_backing_lifecycle.py)
             python3 -I -B "$d/$test_name" "$image" "$out"
             exit $?
             ;;
