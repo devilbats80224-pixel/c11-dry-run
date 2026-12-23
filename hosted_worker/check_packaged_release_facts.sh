@@ -11,6 +11,22 @@ out=$(cd "$out" && pwd -P)
 probe="$d/test_packaged_release_facts.py"
 prodpins="$d/source/c11_worker/c11_v4_pin.py"
 facts="$d/source/c11_worker/release_facts.py"
+# Receipt and exact pre-build census are retained with every test case.
+run=$(python3 -I -B -c 'import uuid; print(uuid.uuid4().hex)')
+printf '%s\n' "$run" > "$out/test-run-id"
+docker image ls -a -q --no-trunc > "$out/preexisting-image-ids"
+finish() {
+    status=$1
+    trap - 0 HUP INT TERM
+    if ! python3 -I -B "$d/cleanup_disposable_release_images.py" "$out" "$run"; then
+        if [ "$status" = 0 ]; then status=1; fi
+    fi
+    exit "$status"
+}
+trap 'finish $?' 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 probe_image() {
     docker run --rm --pull never --network none --read-only --user 1000:2000 --cap-drop ALL \
@@ -62,7 +78,9 @@ for c in complete unreadable-as-runtime-user missing-route tampered; do
     if [ "$c" != complete ]; then
         cp "$tool/install_release_facts.Dockerfile" "$p/context/Dockerfile"
     fi
+    : > "$p/image-build-started"
     DOCKER_BUILDKIT=0 docker build --pull=false --network none \
+        --label "com.pokadot.c11.test-run=$run" \
         --build-arg "C11_BASE_IMAGE=$image" --iidfile "$p/image.iid" \
         "$p/context"
     probe_image "$c" "$(cat "$p/image.iid")" "$expected"
