@@ -710,7 +710,7 @@ jobs:
           FROZEN_RESULT: ${{ needs.frozen-history-inputs.result }}
           C11_FRESH_FULL_GRAPH: ${{ needs.archival-market-proof.outputs.fresh_full_graph }}
           C11_BUILDER_IMAGE: ${{ needs.build-image.outputs.image }}
-          C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
+          C11_FRESH_FULL_PROOF_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
           GH_TOKEN: ${{ github.token }}
         run: |
           verify_archive_scope() {

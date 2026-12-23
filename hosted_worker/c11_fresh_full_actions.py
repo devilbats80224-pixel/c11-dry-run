@@ -104,9 +104,9 @@ def identity():
     return exact,parent,head,tree
 
 
-def staged_binding():
+def staged_binding(snapshot_env):
     exact,base,head,tree=identity()
-    manifest=os.environ['C11_LAUNCH_SNAPSHOT'].split(':')
+    manifest=os.environ[snapshot_env].split(':')
     need(len(manifest)==2 and manifest[0]==exact and SHA64.fullmatch(manifest[1]),'C11_FRESH_FULL_BUILD_MANIFEST')
     return BuildBinding(exact,tree,base,int(os.environ['GITHUB_RUN_ID']),int(os.environ['GITHUB_RUN_ATTEMPT']),
                         os.environ['C11_BUILDER_IMAGE'],manifest[1],os.environ['C11_FRESH_FULL_GRAPH']),head
@@ -134,13 +134,13 @@ def main():
              'C11_FRESH_FULL_WRONG_IMAGE')
         emit(BUILDER,{'merge':exact,'tree':tree,'image':image,'launch_manifest':manifest})
     elif mode=='matrix':
-        case=sys.argv[2]; b,_=staged_binding()
+        case=sys.argv[2]; b,_=staged_binding('C11_LAUNCH_SNAPSHOT')
         need(case in CASE_FILES,'C11_FRESH_FULL_WRONG_CASE')
         root=Path(os.environ['C11_FRESH_FULL_PRESEED'])
         for name in CASE_FILES[case]:verified_frozen_input(root,name)
         emit(MATRIX,{'case':case,'build':b.checked()})
     elif mode=='verify':
-        b,head=staged_binding()
+        b,head=staged_binding('C11_FRESH_FULL_PROOF_SNAPSHOT')
         need(approved_a1_graph(b.base,b.merge)==b.graph,'C11_FRESH_FULL_GRAPH_CHANGED')
         emit(PASS,verify_actions(binding=b,head=head))
     else:raise ValueError('C11_FRESH_FULL_BAD_COMMAND')

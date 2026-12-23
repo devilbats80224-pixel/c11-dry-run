@@ -116,6 +116,22 @@ class FreshFullContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'BUILDER_OUTPUT_MISMATCH'):
                 a.verify_actions(binding=b,head=head,api=data.__getitem__,read=read)
 
+    def test_only_proof_rollup_uses_its_separate_manifest_input(self):
+        import os
+        import c11_fresh_full_actions as a
+        b=self.binding(); head='8'*40
+        env={'GITHUB_RUN_ID':str(b.run),'GITHUB_RUN_ATTEMPT':str(b.attempt),
+             'C11_BUILDER_IMAGE':b.image,'C11_FRESH_FULL_GRAPH':b.graph}
+        with patch.object(a,'identity',return_value=(b.merge,b.base,head,b.tree)), patch.dict(os.environ,env,clear=True):
+            with patch.dict(os.environ,{'C11_LAUNCH_SNAPSHOT':f'{b.merge}:{b.launch_manifest}'}):
+                self.assertEqual(a.staged_binding('C11_LAUNCH_SNAPSHOT'),(b,head))
+                with self.assertRaises(KeyError):
+                    a.staged_binding('C11_FRESH_FULL_PROOF_SNAPSHOT')
+            with patch.dict(os.environ,{'C11_FRESH_FULL_PROOF_SNAPSHOT':f'{b.merge}:{b.launch_manifest}'}):
+                self.assertEqual(a.staged_binding('C11_FRESH_FULL_PROOF_SNAPSHOT'),(b,head))
+                with self.assertRaises(KeyError):
+                    a.staged_binding('C11_LAUNCH_SNAPSHOT')
+
     def test_actual_shallow_git_merge_requires_two_layers(self):
         import os
         import c11_fresh_full_actions as a
@@ -148,6 +164,8 @@ class FreshFullContract(unittest.TestCase):
         flow=(Path(__file__).resolve().parent.parent/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn('needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof, frozen-history-inputs]',flow)
         self.assertIn('test "$FROZEN_RESULT" = success',flow)
+        self.assertEqual(flow.count('C11_FRESH_FULL_PROOF_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}'),1)
+        self.assertEqual(flow.count('C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}'),3)
         self.assertIn("fetch-depth: ${{ needs.archival-market-proof.outputs.archive_mode == 'fresh-full' && 2 || 1 }}",flow)
         seed=flow.split('  frozen-history-inputs:\n')[1].split('  packaged-proof:\n')[0]
         self.assertIn('fetch-depth: 2',seed)
