@@ -185,7 +185,6 @@ def select(*, recover=False):
     from .a1_supervisor_runtime import _call
     from .a1_ordinary_docker_access import (disjoint_public_paper_digest,ordinary_snapshot,
                                              require_ordinary_daemon,require_private_paper_custody)
-    from .a1_independent_restore_review import _source_read
 
     with change.release_serialization() as (root, lease), ExitStack() as close:
         receipt, plan = small_approval(root, POLICY)
@@ -290,10 +289,9 @@ def select(*, recover=False):
                     and keys.get("CATALOG_SHA") == new["profile"]["catalog"]
                     and "AUTH_SHA" in keys and keys["AUTH_SHA"] is None
                     and not any(k.startswith("OPERATIONAL_") or k == "ACCOUNT_RESERVATION_SHA" for k in keys))
-            held = _source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
-            slots = _source_read(state_path/"intents.sqlite")[1]["active_slots"]
-            require(held == slots)
-            require(verify_quiescent_archive(state, archive, plan) == held)
+            # Native files are checked byte-for-byte and the exact external
+            # restore attests their logical state. Never open the old WAL here.
+            verify_quiescent_archive(state, archive, plan)
             require(ordinary_snapshot(pins,daemon) == st)
 
         if recover:
@@ -327,7 +325,6 @@ def make_final_archive(root, verify_lease):
     from .a1_supervisor_runtime import _call
     from .a1_ordinary_docker_access import (disjoint_public_paper_digest,ordinary_snapshot,
                                              require_ordinary_daemon,require_private_paper_custody)
-    from .a1_independent_restore_review import _source_read
 
     plan_bytes, plan = small_approval(root, "ordinary-retirement-approval.json")
     require(set(plan) == {"schema", "epoch", "old_cid", "installed_sha", "daemon_pins", "owner_daemon",
@@ -395,8 +392,6 @@ def make_final_archive(root, verify_lease):
             return snapshot
 
         before=observe()
-        held=_source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
-        require(held==_source_read(state_path/"intents.sqlite")[1]["active_slots"])
         return seal_final_archive(source,dest,lambda:require(observe()==before))
 
 
@@ -431,6 +426,9 @@ def seal_final_archive(source,dest,recheck):
             os.fsync(copy.fileno())
             copy.seek(0)
             result,size=_file_digest(copy)
+            copy.seek(0)
+            from .a1_ordinary_external_restore import verify_fenced_critical_copy
+            held=verify_fenced_critical_copy(copy,Path("/proc/self/fd")/str(dest))
         recheck()
         require(not change._named_exists(dest,"old-final.tar"))
         os.rename(temp,"old-final.tar",src_dir_fd=dest,dst_dir_fd=dest)
@@ -438,7 +436,7 @@ def seal_final_archive(source,dest,recheck):
         fd=os.open("old-final.tar",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dest)
         with os.fdopen(fd,"rb") as file:
             require(_file_digest(file)==(result,size))
-        return dict(archive_sha=result,bytes=size,file_count=len(entries),writer_fenced=True,activation_authorized=False)
+        return dict(archive_sha=result,bytes=size,file_count=len(entries),writer_fenced=True,held=held,activation_authorized=False)
     finally:
         try:
             os.unlink(temp,dir_fd=dest)

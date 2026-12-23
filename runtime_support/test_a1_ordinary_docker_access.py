@@ -27,7 +27,16 @@ class OrdinaryDockerIdentity(unittest.TestCase):
 
 
 class MigrationResume(unittest.TestCase):
+    def test_actual_interruption_before_live_rename_closes_existing_legacy_gate(self):
+        self._case("before-retirement")
+
     def test_actual_rename_interruption_denies_and_resumes_exact_bytes(self):
+        self._case("after-retirement")
+
+    def test_actual_new_live_before_custody_remains_refused(self):
+        self._case("after-new-live")
+
+    def _case(self,phase):
         from contextlib import contextmanager, ExitStack
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -68,18 +77,20 @@ class MigrationResume(unittest.TestCase):
             self.assertEqual(m.effective_package(fd,fence),(previous[0],None))
             sync=os.fsync
             def fault(d):
-                # First durable fixed-path rename is the only injected fault;
-                # no fake package hashes or manually fabricated intent.
-                if d==fd and not (home/m.LIVE).exists() and (home/m.NEXT).exists():
-                    raise OSError("post-retirement fsync")
+                # Inject only at actual fixed-file phase publication.
+                live,nxt,journal=(home/m.LIVE).exists(),(home/m.NEXT).exists(),(home/m.INTENT).exists()
+                if d==fd and journal and ((phase=="before-retirement" and live and nxt) or
+                        (phase=="after-retirement" and not live and nxt) or
+                        (phase=="after-new-live" and live and not nxt and not (home/m.CURRENT).exists())):
+                    raise OSError("migration phase fsync")
                 return sync(d)
             with patch("sys.argv",[str(home/m.NEXT)]),patch.object(m.os,"fsync",fault):
-                with self.assertRaisesRegex(OSError,"post-retirement"):
+                with self.assertRaisesRegex(OSError,"migration phase"):
                     m.migrate()
-            self.assertIsNone(package(fd,m.LIVE))
+            self.assertEqual(package(fd,m.LIVE),{"before-retirement":previous,"after-retirement":None,"after-new-live":successor}[phase])
             with self.assertRaises(FileNotFoundError):m.require_terminal_entry(fd)
             with self.assertRaises(PermissionError):m.effective_package(fd,fence)
-            with patch("sys.argv",[str(home/m.NEXT)]):
+            with patch("sys.argv",[str(home/(m.NEXT if (home/m.NEXT).exists() else m.LIVE))]):
                 self.assertEqual(m.migrate(resume=True)["package_sha"],successor[0])
             self.assertEqual(m.effective_package(fd,fence),(successor[0],POLICY))
             self.assertEqual(package(fd,"ordinary-owner.previous."+previous[0]+".pyz"),previous)
@@ -164,3 +175,43 @@ class LivePaperSnapshot(unittest.TestCase):
             self.assertEqual(len(seen),3)
             with sqlite3.connect(i) as db:db.execute("INSERT INTO intents VALUES(NULL,'entry')")
             with self.assertRaises(PermissionError):d.live_paper_quiescence(root,reobserve,**kwargs)
+
+
+class FencedArchiveCopy(unittest.TestCase):
+    def test_actual_clean_closed_wal_copy_keeps_original_and_denies_pending(self):
+        from contextlib import closing
+        from io import BytesIO
+        from pathlib import Path
+        import sqlite3, tarfile
+        from tempfile import TemporaryDirectory
+        from runtime_support.paper.a1_ordinary_external_restore import verify_fenced_critical_copy,NAMES
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            t=root/"trades.c11.paper.sqlite"
+            i=root/"intents.sqlite"
+            with closing(sqlite3.connect(t)) as db:
+                db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE trades(is_open INT);"
+                                 "INSERT INTO trades VALUES(1); CREATE TABLE orders(ft_is_open INT);")
+            with closing(sqlite3.connect(i)) as db:
+                db.executescript("CREATE TABLE intents(ref,kind); CREATE TABLE c11_paper_buy_precommit(id);"
+                                 "CREATE TABLE c11_route_exit(ref); CREATE TABLE c11_slot_claim(close_ms);"
+                                 "INSERT INTO c11_slot_claim VALUES(NULL);")
+            self.assertEqual(t.read_bytes()[18:20],b"\x02\x02")
+            self.assertFalse(t.with_name(t.name+"-wal").exists())
+            def archive():
+                f=BytesIO()
+                with tarfile.open(fileobj=f,mode="w") as tf:
+                    for n in sorted(NAMES):
+                        value=(root/n).read_bytes() if n in (t.name,i.name) else b"fixture"
+                        x=tarfile.TarInfo(n);x.size=len(value);x.uid=1000;x.gid=2000;x.mode=0o600
+                        tf.addfile(x,BytesIO(value))
+                f.seek(0);return f
+            before=t.read_bytes()
+            self.assertEqual(verify_fenced_critical_copy(archive(),root),1)
+            self.assertEqual(t.read_bytes(),before)
+            self.assertFalse(t.with_name(t.name+"-wal").exists())
+            self.assertEqual({p.name for p in root.iterdir()},{t.name,i.name})
+            with closing(sqlite3.connect(i)) as db:
+                db.execute("INSERT INTO intents VALUES(NULL,'entry')");db.commit()
+            with self.assertRaises(PermissionError):
+                verify_fenced_critical_copy(archive(),root)

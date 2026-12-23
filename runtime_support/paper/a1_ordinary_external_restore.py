@@ -68,3 +68,45 @@ def verify_external_final_archive(destination_fd, *, approved_mount, approved_uu
     require(_verify_external_directory(destination_fd,approved_mount,approved_uuid)==(root,ident))
     return dict(schema="C11_ORDINARY_OWNER_INDEPENDENT_FINAL_RESTORE_V1",epoch=epoch,archive_sha=archive_sha,
                 device_uuid=approved_uuid,files=pinned,database_count=db_count,**totals)
+
+
+def verify_fenced_critical_copy(stream, scratch_root):
+    """Verify a private copy of the fenced TAR; original SQLite is never opened."""
+    try:
+        return _verify_fenced_critical_copy(stream,scratch_root)
+    except (sqlite3.Error,tarfile.TarError):
+        require(False)
+
+
+def _verify_fenced_critical_copy(stream,scratch_root):
+    critical={"trades.c11.paper.sqlite","intents.sqlite"}
+    with tarfile.open(fileobj=stream,mode="r:") as archive,tempfile.TemporaryDirectory(
+            prefix=".fenced-critical-copy-",dir=scratch_root) as tmp:
+        view=Path(tmp)
+        members=archive.getmembers()
+        names={n.name for n in members}
+        require(len(members)==len(names) and names in (NAMES,NAMES|SIDECARS))
+        for item in members:
+            if item.name not in critical|SIDECARS:
+                continue
+            require(item.isreg() and (item.uid,item.gid,item.mode)==(1000,2000,0o600) and 0<=item.size<=2**30)
+            p=view/item.name
+            fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            with os.fdopen(fd,"wb") as dest,archive.extractfile(item) as src:
+                length=0
+                for block in iter(lambda:src.read(1024*1024),b""):
+                    length+=len(block);dest.write(block)
+                require(length==item.size)
+                dest.flush();os.fsync(dest.fileno())
+        from .a1_ordinary_docker_access import live_paper_quiescence
+        # The restored writer-free copy may legitimately have no SQLite WAL
+        # sidecars after an orderly last close. SQLite can recover/read only
+        # this disposable copy; neither mount nor file resolves to the source.
+        for leaf in critical:
+            with closing(sqlite3.connect((view/leaf).as_uri()+"?mode=rw",uri=True,timeout=.3)) as db:
+                require(db.execute("PRAGMA quick_check(1)").fetchone()==("ok",))
+                if db.execute("PRAGMA journal_mode").fetchone()==("wal",):
+                    require(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]==0)
+                    require(db.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",))
+        result=live_paper_quiescence(view,lambda:None,owner=os.geteuid(),group=os.getegid())
+        return result["held"]
