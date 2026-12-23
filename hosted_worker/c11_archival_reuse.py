@@ -544,6 +544,29 @@ OPERATIONAL_PREDECESSOR_SCOPE = {
 }
 
 
+# Only the reviewed ordinary first-capture startup code. All dated runner
+# inputs remain exact and the complete historical import-closure check still
+# runs. Neither a touched fixture nor reachable historical code is waived.
+ORDINARY_INITIAL_CAPTURE_SCOPE = {
+    'hosted_worker/source/c11_worker/docker_c11_intake.py': (
+        '74e4f16d496e0e76286935fcf3163f32fa9bb22e2beb9eede6319b7512e67586',
+        '271de03b0f031957a5b6e355aeeefd23bf16a64566777f605caf104ba85bafd8'),
+    'hosted_worker/source/c11_worker/docker_observer.py': (
+        '6a207f43b5bb40a1d0df51a26b98da1d4a26ee9e51f6462fc0fabfa936b418d4',
+        'c2959cd7b29b53de837eef794aee72dc7c9712e8f073d810615a7f8a58f2b641'),
+    'hosted_worker/source/c11_worker/v4_entry.py': (
+        '8e38c299a4e334c5901977c5fe8ab8c94c2f7ae44169f2945e7b6877c9482290',
+        '672d4c689373271e91c3cca100a5cb837baf596bfe04f3c8a55fe10a985f3097'),
+}
+
+
+def ordinary_initial_capture_transition(base, exact, changed, show):
+    relevant=set(changed)&ORDINARY_INITIAL_CAPTURE_SCOPE.keys()
+    return relevant==ORDINARY_INITIAL_CAPTURE_SCOPE.keys() and all(
+        (sha256(show(base,path)).hexdigest(),sha256(show(exact,path)).hexdigest())==pair
+        for path,pair in ORDINARY_INITIAL_CAPTURE_SCOPE.items())
+
+
 def operational_predecessor_transition(base, exact, changed, show):
     if base != OPERATIONAL_PREDECESSOR_BASE or set(changed) != set(OPERATIONAL_PREDECESSOR_SCOPE):
         return False
@@ -594,8 +617,9 @@ def verify_scope(base,exact,*,fresh_modeled=False):
                                                  sha256(show(exact,path)).hexdigest())
                      for path in changed), 'ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH')
     startup_exact = not fresh_modeled and operational_predecessor_transition(base,exact,changed,show)
+    ordinary_startup = not fresh_modeled and ordinary_initial_capture_transition(base,exact,changed,show)
     for path in sorted(set(changed)-ALLOWED):
-        if fresh_modeled or startup_exact:
+        if fresh_modeled or startup_exact or (ordinary_startup and path in ORDINARY_INITIAL_CAPTURE_SCOPE):
             continue
         if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
             # Current protected main already contains the signed fresh

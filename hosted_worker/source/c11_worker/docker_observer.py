@@ -145,12 +145,27 @@ class DockerObserver(ObserverHost):
              'C11_DOCKER_OBSERVER_DECISION_CLOCK')
         return super().reply(req)
 
+class FirstCaptureLeaseExpired(Refused):
+    """Only emitted by the observer's exact post-lease check."""
+    def __init__(self, generation):
+        super().__init__('C11_DOCKER_OBSERVER_CAPTURE_EXPIRED')
+        self.generation=generation
+
+
+class NewCaptureGenerationPending(Refused):
+    """A previously declined generation must never reach a second capture."""
+    def __init__(self):
+        super().__init__('C11_DOCKER_NEW_GENERATION_PENDING')
+
+
 class CaptureBridge(LoopbackBridge):
     """Feed sets a single classifier snapshot before invoking the original bridge."""
     def __init__(self,publication,observer,binding,classification):
         super().__init__(publication,observer,binding)
         self.classification=classification
         self.db_held=False
+        self.first_retry_after=None
+        self.initial_capture_retry_allowed=False
 
     def receive(self,timeout):
         req=self.pending
@@ -158,9 +173,13 @@ class CaptureBridge(LoopbackBridge):
             started=self.obs.mono()
             try:
                 frame=super().receive(timeout)
+                if self.first_retry_after is not None and frame['generation']<=self.first_retry_after:
+                    raise NewCaptureGenerationPending()
                 self.obs.capture(frame,self.classification(),started)
                 self.db_held=False
                 return frame
+            except NewCaptureGenerationPending:
+                raise
             except (Refused,OSError,ValueError,KeyError,sqlite3.Error) as e:
                 if isinstance(e,sqlite3.Error):
                     self.db_held=True
@@ -171,6 +190,11 @@ class CaptureBridge(LoopbackBridge):
                     self.db_held=True
                 if self.db_held:
                     raise Refused('C11_DOCKER_OBSERVER_STORE_UNAVAILABLE') from e
+                if (self.initial_capture_retry_allowed is True and type(e) is Refused and
+                        str(e)=='C11_DOCKER_OBSERVER_CAPTURE_EXPIRED'
+                        and 'frame' in locals() and type(frame.get('generation')) is int
+                        and frame['generation']>0):
+                    raise FirstCaptureLeaseExpired(frame['generation']) from e
                 raise
         # Historical facts remain untouched; do not emit a current proof while
         # the capture path is in an unknown database state.
