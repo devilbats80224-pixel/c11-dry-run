@@ -100,7 +100,11 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
             status.write('ARCHIVE_LINEAGE_ALLOWED')
             if history_startup is not None:history_startup.precheck()
             with intake(mount_identity,scope['generation_floor'],scope['publication_binding']) as (feed,obs):
-                first=feed.read()
+                if type(one_shot) is SupervisorPaperOneShot:
+                    from docker_c11_intake import first_supervisor_observation
+                    first=first_supervisor_observation(feed)
+                else:
+                    first=feed.read()
                 need(bool(first),'C11_NO_FRESH_CLASSIFIED_OBSERVATION')
                 status.write('PUBLICATION_AND_CLASSIFIER_READY')
                 phase('NATIVE_CONFIG')

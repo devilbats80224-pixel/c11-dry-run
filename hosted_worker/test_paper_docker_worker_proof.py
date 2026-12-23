@@ -104,6 +104,84 @@ class DockerWorkerProofTest(TestCase):
             check.assert_called_once_with(pin,release_stage.RUNTIME_SHA,1000)
 
 
+class InitialOrdinaryPublicationExpiry(TestCase):
+    def test_genuine_new_generation_only_and_bounded(self):
+        from types import SimpleNamespace
+        from docker_observer import CaptureBridge,FirstCaptureLeaseExpired,NewCaptureGenerationPending
+        from docker_c11_intake import first_supervisor_observation
+        from bridge_protocol import Refused
+        for scenario in ('fresh','same','new-expired','bad-proof','old-expired'):
+            with self.subTest(scenario=scenario):
+                bridge=CaptureBridge.__new__(CaptureBridge)
+                bridge.first_retry_after=None
+                bridge.initial_capture_retry_allowed=False
+                tick=[0]
+                calls=[]
+                feed=SimpleNamespace(pipe=bridge,generation_floor=22)
+                def read():
+                    calls.append(bridge.first_retry_after)
+                    if len(calls)==1:raise FirstCaptureLeaseExpired(22)
+                    if scenario=='same':raise NewCaptureGenerationPending()
+                    if scenario=='new-expired':raise FirstCaptureLeaseExpired(23)
+                    if scenario=='bad-proof':raise Refused('C11_DOCKER_PUBLICATION_INVALID')
+                    if len(calls)==2:
+                        if scenario=='old-expired':raise Refused('C11_DOCKER_EXPIRED')
+                        raise NewCaptureGenerationPending()
+                    feed.generation_floor=23
+                    return ('new verified only',)
+                feed.read=read
+                def pause(s):tick[0]+=s
+                if scenario in ('fresh','old-expired'):
+                    self.assertEqual(first_supervisor_observation(feed,monotonic=lambda:tick[0],pause=pause),
+                                     ('new verified only',))
+                    self.assertEqual(calls,[None,22,22])
+                elif scenario=='same':
+                    with self.assertRaisesRegex(Refused,'C11_DOCKER_INITIAL_CAPTURE_RETRY_EXPIRED'):
+                        first_supervisor_observation(feed,monotonic=lambda:tick[0],pause=pause)
+                    self.assertEqual(tick[0],65)
+                else:
+                    with self.assertRaises(Refused):
+                        first_supervisor_observation(feed,monotonic=lambda:tick[0],pause=pause)
+                    self.assertEqual(calls,[None,22])
+                self.assertIsNone(bridge.first_retry_after)
+                self.assertIs(bridge.initial_capture_retry_allowed,False)
+
+    def test_same_generation_does_not_touch_observer_or_durable_history(self):
+        from unittest.mock import Mock
+        from docker_observer import CaptureBridge,LoopbackBridge,NewCaptureGenerationPending
+        bridge=CaptureBridge.__new__(CaptureBridge)
+        bridge.ready=True
+        bridge.pending={'op':'READ_C11_V2'}
+        bridge.first_retry_after=22
+        bridge.obs=Mock()
+        bridge.classification=lambda:None
+        bridge.db_held=False
+        with patch.object(LoopbackBridge,'receive',return_value={'generation':22}),self.assertRaises(
+                NewCaptureGenerationPending):
+            bridge.receive(2)
+        bridge.obs.capture.assert_not_called()
+        bridge.obs.unavailable.assert_not_called()
+
+    def test_observer_real_refusal_type_carries_only_generation(self):
+        from unittest.mock import Mock
+        from bridge_protocol import Refused
+        from docker_observer import CaptureBridge,FirstCaptureLeaseExpired,LoopbackBridge
+        bridge=CaptureBridge.__new__(CaptureBridge)
+        bridge.ready=True
+        bridge.pending={'op':'READ_C11_V2'}
+        bridge.first_retry_after=None
+        bridge.initial_capture_retry_allowed=True
+        bridge.obs=Mock()
+        bridge.classification=lambda:None
+        bridge.db_held=False
+        bridge.obs.capture.side_effect=Refused('C11_DOCKER_OBSERVER_CAPTURE_EXPIRED')
+        with patch.object(LoopbackBridge,'receive',return_value={'generation':23}):
+            with self.assertRaises(FirstCaptureLeaseExpired) as caught:
+                bridge.receive(2)
+        self.assertEqual(caught.exception.generation,23)
+        bridge.obs.unavailable.assert_called_once_with('INPUT_UNAVAILABLE')
+
+
 if __name__=='__main__':
     from unittest import main
     main()
