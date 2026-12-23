@@ -516,15 +516,31 @@ OPERATIONAL_PREDECESSOR_BASE = 'd6ad6ca653ea25acb6cb3275e655f247ce0a6b05'
 OPERATIONAL_PREDECESSOR_SCOPE = {
     'hosted_worker/source/c11/paper_runtime.py': (
         '70d60fd0f297978ab4c94ed203082df8be63329a87797b4ecd94f449ede18143',
-        'a8a9a067a0cbf0bd6552b7917acc8323b0b9fe3671f6154960102a1d4060bc79'),
+        'fdcd89010fca15279784b56da22d81378ef6649252b90ecff40825b6d9664668'),
+    'hosted_worker/source/c11_owned_modules/one_shot.py': (
+        'dc43317a4b48470020797d819176ec740f0db3b41b673581653899e6683a4f73',
+        '293e4df536577e6249b5442c436f0e3f13a2dc3a36fe3546aab63ccfe703f7b6'),
     'hosted_worker/source/c11_owned_modules/operational_predecessor.py': (
-        None, '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
-    'hosted_worker/source/c11_owned_modules/operational_writer_transfer.py': (
-        None, '485fb56c0dc25e16b45cfae898c283f7299d82c22b4fd7058ff56b7357d4758e'),
-    'hosted_worker/source/c11_owned_modules/operational_writer_transport_receipt.py': (
-        None, 'cf090e457004a1652cb9b522b6cfdd92dbbf76fddf82e72e646e0fa5ba66f7f7'),
+        None,
+        '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
+    'hosted_worker/source/c11_owned_modules/operational_selected_grant.py': (
+        None,
+        '2ee126087b78dd707da1b8381ec07197f8b86bb496873d474b75d77ca9fdae9c'),
     'hosted_worker/source/c11_owned_modules/operational_writer_reservation.py': (
-        None, '5aad8c7eb4226147ea57fd60689305e60ff02c5b01c102e35b6dc831b0311e69'),
+        None,
+        '5aad8c7eb4226147ea57fd60689305e60ff02c5b01c102e35b6dc831b0311e69'),
+    'hosted_worker/source/c11_owned_modules/operational_writer_transfer.py': (
+        None,
+        '485fb56c0dc25e16b45cfae898c283f7299d82c22b4fd7058ff56b7357d4758e'),
+    'hosted_worker/source/c11_owned_modules/operational_writer_transport_receipt.py': (
+        None,
+        'cf090e457004a1652cb9b522b6cfdd92dbbf76fddf82e72e646e0fa5ba66f7f7'),
+    'hosted_worker/source/c11_owned_modules/release_stage.py': (
+        'b7bde49fda51553fa22edcb25cd7cceef6ebc3476c4478fd9d8f040bbc58fbac',
+        '2cc8227ba325f1c5eec94d6cb5161a2857b5a2f47fca5a52edd27199abd3d236'),
+    'hosted_worker/source/c11_worker/v4_entry.py': (
+        '448a1bdeb85a65796ef750dcf944357008ea48b4b9aea336d59a7e61b92e31a6',
+        '8e38c299a4e334c5901977c5fe8ab8c94c2f7ae44169f2945e7b6877c9482290'),
 }
 
 
