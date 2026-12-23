@@ -21,6 +21,8 @@ from .a1_rollback_source_build import SOURCE_ROOT,build as materialize
 
 BASE='sha256:1bb9a6b11a4dae39444331aa324b139dcd635f6a1c586ce9ecccac17994edc0c'
 PREPARED='002fd0a569094afef11b4ae6b14722e616598aaff20b4ed8734b5934f10cb820'
+FIXTURE='566dcb2865792e8f7ffdab8e0b223fb273ba303ecd8c3710fd10c7e66fac9b6a'
+WARM='078ac05c01d6fd2b1aed5910adf21e7f99ed9c13f86c626edf61adbec5341f9c'
 ENTRY=['python','-B','/opt/c11_owned_modules/release_stage.py']
 
 
@@ -75,8 +77,11 @@ def raw_config(tar_path,image):
         return config
 
 
-def prepare(checkout,reviewed,scratch,seed,cold):
+def prepare(checkout,reviewed,scratch,seed,cold,seed_envelope,warm_envelope):
     require(not scratch.exists() and seed.is_dir() and cold.is_dir())
+    require(seed_envelope.is_file() and not seed_envelope.is_symlink()
+            and warm_envelope.is_file() and not warm_envelope.is_symlink()
+            and _hashed(seed_envelope)==FIXTURE and _hashed(warm_envelope)==WARM)
     scratch.mkdir(mode=0o700,parents=False)
     old,derived=scratch/'old-git',scratch/'reviewed-git'
     materialize(checkout,reviewed,old,original=True)
@@ -93,6 +98,7 @@ def prepare(checkout,reviewed,scratch,seed,cold):
              'archive_recipe_sha256':_hashed(old/'hosted_worker/stage_archive_cache.py'),
              'selected_source_manifest_sha256':_hashed(derived/'rollback-source.json'),
              'frozen_checkpoint_sha256':PREPARED,'base_image':BASE,
+             'public_fixture_envelope_sha256':FIXTURE,'public_warm_envelope_sha256':WARM,
              'image_recipe_sha256':_hashed(selected_stage/'Dockerfile')}
     return result,selected_stage
 
@@ -136,11 +142,14 @@ def main():
     parser.add_argument('new_scratch',type=Path)
     parser.add_argument('existing_verified_seeds',type=Path)
     parser.add_argument('existing_verified_cold',type=Path)
+    parser.add_argument('--verified-seed-envelope',type=Path,required=True)
+    parser.add_argument('--verified-warm-envelope',type=Path,required=True)
     parser.add_argument('--artifact-dir',type=Path)
     args=parser.parse_args()
     require(re.fullmatch(r'[a-f0-9]{40}',args.reviewed_exact_sha))
     proof,stage=prepare(args.checkout,args.reviewed_exact_sha,args.new_scratch,
-                        args.existing_verified_seeds,args.existing_verified_cold)
+                        args.existing_verified_seeds,args.existing_verified_cold,
+                        args.verified_seed_envelope,args.verified_warm_envelope)
     if args.artifact_dir is not None:
         proof=package(stage,args.new_scratch,args.artifact_dir,proof)
     print(_canonical(proof).decode().strip())

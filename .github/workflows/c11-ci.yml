@@ -496,7 +496,9 @@ jobs:
           log="$RUNNER_TEMP/selected-rollback-recipe.log"
           if ! python3 -P -B -m runtime_support.paper.a1_rollback_artifact_build "$PWD" "$(git rev-parse HEAD)" \
               "$RUNNER_TEMP/c11-selected-rollback-work" "$RUNNER_TEMP/c11-worker/fixture/jct" \
-              "$RUNNER_TEMP/c11-worker/warm/baked_catalog" --artifact-dir "$RUNNER_TEMP/c11-selected-rollback-disabled" >"$log" 2>&1; then
+              "$RUNNER_TEMP/c11-worker/warm/baked_catalog" --verified-seed-envelope "$RUNNER_TEMP/c11-worker/input.tgz" \
+              --verified-warm-envelope "$RUNNER_TEMP/c11-worker/warm-input.tgz" \
+              --artifact-dir "$RUNNER_TEMP/c11-selected-rollback-disabled" >"$log" 2>&1; then
             {
               echo '### C11 exact disabled rollback archive'
               echo 'Step: regenerate all 248 incumbent files and build the exact reviewed disabled rollback OCI.'

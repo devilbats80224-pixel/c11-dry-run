@@ -16,7 +16,7 @@ CHILD = r"""
 import fcntl,os,socket,struct,json,sys
 from pathlib import Path
 from unittest.mock import patch
-sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules']
+sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules','/opt/c11_worker']
 from operational_writer_transfer import _receive, receive_verified_writer
 from paper_runtime import PaperState, _exclusive_fdinfo
 from operational_selected_grant import _bound_cgroup
@@ -66,7 +66,8 @@ s.close()
 
 
 def docker(*args):
-    return subprocess.check_output(('docker',*args), text=True, timeout=15).strip()
+    return subprocess.check_output(('docker',*args),text=True,timeout=15,
+                                   stderr=subprocess.STDOUT if args[0]=='logs' else None).strip()
 
 
 def probe(image, scratch):
@@ -90,7 +91,13 @@ def probe(image, scratch):
             raise AssertionError('C11_OPERATIONAL_NAMESPACE_UNBOUND_FIXTURE')
         try:
             docker('start',cid)
-            with listener.accept()[0] as child:
+            try:
+                child=listener.accept()[0]
+            except TimeoutError as exc:
+                # This is the exact isolated child, not service-wide logs.
+                diagnostic=docker('logs','--tail','20',cid)
+                raise AssertionError('C11_OPERATIONAL_NAMESPACE_EXPECTED_PID1_CONNECTION: '+diagnostic) from exc
+            with child:
                 child.settimeout(4)
                 sender,uid,gid=struct.unpack('3i',child.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                 assert uid==os.getuid() and gid==os.getgid() and sender>1

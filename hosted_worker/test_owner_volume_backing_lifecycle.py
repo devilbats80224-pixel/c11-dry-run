@@ -12,6 +12,25 @@ def docker(*args):
     return subprocess.check_output(('docker',*args),text=True,timeout=45).strip()
 
 
+
+def verify_stopped_mounts(cids,vol_name,slot,call=docker):
+    # Docker CLI can print an abbreviated/container display name for stop.
+    # The exact authenticated CID, PID and mount come from inspect, not text.
+    call('stop','--time','2',cids[0])
+    _assert_stopped_mounts(cids,vol_name,slot,json.loads(call('inspect',*cids)))
+
+
+def _assert_stopped_mounts(cids,vol_name,slot,rows):
+    assert type(rows) is list and len(rows)==2,'C11_VOLUME_LIFECYCLE_EXACT_CONTAINER_PAIR'
+    for info,cid,expected in zip(rows,cids,('exited','created')):
+        state=info['State']
+        assert (info['Id'],state['Status'],state['Running'],state['Pid'])==(cid,expected,False,0),(
+                'C11_VOLUME_LIFECYCLE_STOP_STATE',expected,state['Status'],state['Running'],state['Pid'])
+        mount,=info['Mounts']
+        assert (mount['Name'],mount['Source'],mount['Destination'],mount['RW'])==(vol_name,slot,'/c11-paper',True),(
+                'C11_VOLUME_LIFECYCLE_STOP_MOUNT',expected,mount['Destination'],mount['RW'])
+
+
 def check(image,scratch):
     if sys.platform!='linux' or not re.fullmatch(r'sha256:[a-f0-9]{64}',image):
         raise AssertionError('C11_VOLUME_LIFECYCLE_BAD_RUNTIME')
@@ -54,13 +73,17 @@ print(json.dumps({'same_inode':os.path.samestat(x,y),'empty_stub':not any(b.iter
                     '--entrypoint','python',image,'-I','-B','-c',child))
             docker('start',containers[0])
             assert projection()==dict(same_inode=True,empty_stub=False,fixture_present=True)
-            assert docker('stop','--time','2',containers[0])==containers[0]
-            stopped,created=json.loads(docker('inspect',*containers))
-            for info,expected in ((stopped,'exited'),(created,'created')):
-                assert info['State']['Status']==expected and info['State']['Pid']==0
-                mount,=info['Mounts']
-                assert (mount['Name'],mount['Source'],mount['Destination'],mount['RW'])==(name,slot,'/c11-paper',True)
-            assert projection()==dict(same_inode=False,empty_stub=True,fixture_present=False)
+            live_rows=json.loads(docker('inspect',*containers))
+            try:
+                _assert_stopped_mounts(containers,name,slot,live_rows)
+            except AssertionError as exc:
+                assert exc.args[0][0]=='C11_VOLUME_LIFECYCLE_STOP_STATE'
+            else:
+                raise AssertionError('C11_VOLUME_LIFECYCLE_RUNNING_WRITER_ACCEPTED_AS_STOPPED')
+            verify_stopped_mounts(containers,name,slot)
+            observed=projection()
+            assert observed==dict(same_inode=False,empty_stub=True,fixture_present=False),(
+                    'C11_VOLUME_LIFECYCLE_EXPECTED_EMPTY_UNMOUNTED_STUB',observed)
             assert witness.read_text()=='sterile-paper-bind-fixture\n'
             print('C11_OWNER_VOLUME_BACKING_LIFECYCLE',json.dumps({
                 'running_named_volume_binds_canonical_inode':True,'stopped_source_is_empty_unmounted_stub':True,
