@@ -214,7 +214,7 @@ class FreshFullContract(unittest.TestCase):
                 continue
             exact=candidate
             break
-        self.assertIsNotNone(exact,'exact reviewed six-file diagnostic and fresh-full contract must exist')
+        self.assertIsNotNone(exact,'exact reviewed six-file diagnostic, mandatory version record and fresh-full contract must exist')
         self.assertRegex(graph,m.SHA64)
         self.assertEqual(archive.select_archive_mode(base,exact),('fresh-full',graph))
         with self.assertRaisesRegex(ValueError,'PROTECTED_BASE'):
@@ -241,6 +241,22 @@ class FreshFullContract(unittest.TestCase):
             return data
         with patch.object(archive,'run',side_effect=changed_leaf):
             with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+        def changed_record(*args):
+            data=original(*args)
+            if args==('git','show',exact+':'+m.NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD):
+                return data+b'\n# altered version record\n'
+            return data
+        with patch.object(archive,'run',side_effect=changed_record):
+            with self.assertRaisesRegex(ValueError,'VERSION_RECORD'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+        def adjacent_record(*args):
+            data=original(*args)
+            if args[:4]==('git','diff','--name-only','-z') and args[4:]==(base,exact):
+                return data+b'docs/version-records/unreviewed.md\0'
+            return data
+        with patch.object(archive,'run',side_effect=adjacent_record):
+            with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
                 m.approved_native_entry_diagnostic_graph(base,exact)
 
 

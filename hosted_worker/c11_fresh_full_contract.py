@@ -221,6 +221,8 @@ NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES = frozenset((
     'hosted_worker/c11_archival_reuse.py',
     'hosted_worker/test_c11_fresh_full_contract.py',
 ))
+NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD = 'docs/version-records/a1-native-entry-refusal-detail.md'
+NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD_SHA = '5bc95da1d96145f4145595b2e93ec241d8d2009aac451ca39fe88948c8064729'
 FRESH_FULL_BASES = (NATIVE_ENTRY_DIAGNOSTIC_BASE, A1_DIAGNOSTIC_BASE)
 
 
@@ -230,8 +232,11 @@ def approved_native_entry_diagnostic_graph(base, exact):
          'C11_FRESH_FULL_PROTECTED_BASE_MISMATCH')
     show = lambda revision,path: run('git','show',revision+':'+path)
     changed = set(run('git','diff','--name-only','-z',base,exact).decode().split('\0')[:-1])
-    need(changed == set(NATIVE_ENTRY_DIAGNOSTIC_SCOPE) | NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES,
+    need(changed == (set(NATIVE_ENTRY_DIAGNOSTIC_SCOPE) | NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES
+                     | {NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD}),
          'C11_FRESH_FULL_NATIVE_DETAIL_CHANGED_PATHS_MISMATCH')
+    need(sha256(show(exact,NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD)).hexdigest()
+         == NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD_SHA, 'C11_FRESH_FULL_NATIVE_DETAIL_VERSION_RECORD_MISMATCH')
     need(all(tuple(sha256(show(rev,p)).hexdigest() for rev in (base,exact))
              == NATIVE_ENTRY_DIAGNOSTIC_SCOPE[p] for p in NATIVE_ENTRY_DIAGNOSTIC_SCOPE),
          'C11_FRESH_FULL_NATIVE_DETAIL_LEAF_DIGEST_MISMATCH')
