@@ -15,6 +15,8 @@ from . import a1_ordinary_release_selection as change
 POLICY = "ordinary-release-review.json"
 NEXT = "ordinary-next-installed.json"
 FENCE = "ordinary-active-entry.json"
+ENTRY_PENDING = "ordinary-entry-enrollment-intent.json"
+ENTRY_COMMITTED = "ordinary-entry-enrollment-committed.json"
 ARCHIVES = "ordinary-retirement"
 HEX32 = re.compile(r"[0-9a-f]{32}", re.ASCII)
 EPOCHS = Path("/data/trading/c11-supervisor-fresh/epochs")
@@ -52,9 +54,30 @@ def small_approval(fd, name):
     return raw, body
 
 
+def entry_terminal_body(pending, fence):
+    return dict(schema="C11_ORDINARY_OWNER_ENTRY_COMMITTED_V1",
+                pending_sha=change.digest(pending[0]), pending_inode=list(pending[1][:2]),
+                fence_sha=change.digest(fence[0]), fence_inode=list(fence[1][:2]))
+
+
+def require_terminal_entry(install_fd):
+    pending=change._read(install_fd,ENTRY_PENDING)
+    fence=change._read(install_fd,FENCE)
+    terminal=change._read(install_fd,ENTRY_COMMITTED)
+    require(terminal[0]==change.canonical(entry_terminal_body(pending,fence)))
+    # The enrollment writer may have exposed its terminal name but been
+    # interrupted on the final directory sync. No use before re-certifying it.
+    os.fsync(install_fd)
+    for name, observed in ((ENTRY_PENDING,pending),(FENCE,fence),(ENTRY_COMMITTED,terminal)):
+        require(change._read(install_fd,name)==observed)
+    return fence[0]
+
+
 def instance_record(install_fd, expected_sha=None):
-    raw, row = small_approval(install_fd, FENCE)
+    raw=require_terminal_entry(install_fd)
+    row=json.loads(raw)
     require((expected_sha is None or change.digest(raw) == expected_sha)
+            and type(row) is dict and change.canonical(row)==raw
             and set(row) == {"schema", "package_path", "package_sha"})
     require(row["schema"] == "C11_ORDINARY_EXCLUSIVE_OWNER_ENTRY_V1" and change.is_hex(row["package_sha"]))
     # Operational launchers are installed only at the fixed root control path.

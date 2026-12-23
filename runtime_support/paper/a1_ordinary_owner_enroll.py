@@ -9,12 +9,13 @@ import subprocess
 import sys
 
 from . import a1_ordinary_release_selection as change
-from .a1_ordinary_owner_install import FENCE, exact_owner_directory, require_no_legacy_launch_entry, small_approval
+from .a1_ordinary_owner_install import (FENCE, ENTRY_PENDING, ENTRY_COMMITTED, entry_terminal_body,
+    exact_owner_directory, require_no_legacy_launch_entry, require_terminal_entry, small_approval)
 from .a1_fresh_install_bridge import ROOT
 from .a1_supervisor_runtime import _call
 
 PLAN = "ordinary-entry-enrollment-review.json"
-PENDING = "ordinary-entry-enrollment-intent.json"
+PENDING = ENTRY_PENDING
 PACKAGE = "ordinary-owner.pyz"
 STAGED = "ordinary-owner.staged.pyz"
 RETIRED = ".ordinary-retired-launchers"
@@ -152,6 +153,24 @@ def check_resume_custody(record, review_sha, observed, active, archived, wanted)
     return legacy_exact(active,archived,wanted,record["original_aliases"])
 
 
+def finalize_entry(root, pending, record, *, resume, verify_final):
+    try:
+        change._write_new(root,FENCE,record)
+    except FileExistsError:
+        require(resume and change._read(root,FENCE)[0]==record)
+    os.fsync(root)
+    require(verify_final() is None)
+    fence=change._read(root,FENCE)
+    intent=change._read(root,PENDING)
+    require(fence[0]==record and intent[0]==change.canonical(pending))
+    terminal=change.canonical(entry_terminal_body(intent,fence))
+    try:
+        change._write_new(root,ENTRY_COMMITTED,terminal)
+    except FileExistsError:
+        require(resume and change._read(root,ENTRY_COMMITTED)[0]==terminal)
+    require(require_terminal_entry(root)==record)
+
+
 def enroll(*, resume):
     """Existing root owner provisions exactly one new normal launcher package."""
     require(os.geteuid()==0)
@@ -181,7 +200,7 @@ def enroll(*, resume):
             pending=small_approval(home,PENDING)[1]
             require(change._named_exists(home,change.LOCK))
         else:
-            require(not any(change._named_exists(home,n) for n in (FENCE,PENDING,PACKAGE,change.LOCK)))
+            require(not any(change._named_exists(home,n) for n in (FENCE,PENDING,ENTRY_COMMITTED,PACKAGE,change.LOCK)))
             require(Path(sys.argv[0])==change.INSTALL/STAGED)
             _root_program(home,STAGED,plan["package_sha"],(0o444,))
             live=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
@@ -256,15 +275,15 @@ def enroll(*, resume):
                     _root_program(root,PACKAGE,plan["package_sha"],(0o444,))
                     record=change.canonical({"schema":"C11_ORDINARY_EXCLUSIVE_OWNER_ENTRY_V1",
                                             "package_path":str(change.INSTALL/PACKAGE),"package_sha":plan["package_sha"]})
-                    try:
-                        change._write_new(root,FENCE,record)
-                    except FileExistsError:
-                        require(resume and change._read(root,FENCE)[0]==record)
-                    os.fsync(root)
-                    check()
-                    require(change._read(root,FENCE)[0]==record and incumbent_observation(plan)==original)
-                    # Preserve immutable intent as audit after the enrolled
-                    # record is durable. It never grants a launch or profile swap.
+                    def verify_final():
+                        check()
+                        require(incumbent_observation(plan)==original
+                                and not check_resume_custody(pending,review_sha,original,live,saved,plan["legacy_hashes"])
+                                and legacy_scheduler_snapshot()==plan["legacy_scheduler_sha"]
+                                and change._read(root,change.PROFILE)[0]==old)
+                    finalize_entry(root,pending,record,resume=resume,verify_final=verify_final)
+                    # The fixed pending and terminal receipts remain immutable
+                    # audit; no future ordinary upgrade repeats enrollment.
                     return dict(legacy_archived=len(plan["legacy_hashes"]),incumbent_unchanged=True,
                                 activation_authorized=False)
                 finally:
@@ -280,6 +299,6 @@ def main(argv):
         require(argv in ([],["--resume"]))
         print(json.dumps(enroll(resume=bool(argv)),sort_keys=True))
         return 0
-    except (OSError,RuntimeError,ValueError,TypeError,KeyError):
+    except (OSError,RuntimeError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
         print(change.DENIED,file=sys.stderr)
         return 2

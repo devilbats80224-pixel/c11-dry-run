@@ -286,6 +286,48 @@ class OrdinarySelection(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 enroll.legacy_scheduler_snapshot()
 
+    def test_interrupted_enrollment_fence_is_not_usable_until_exact_resume(self):
+        from runtime_support.paper import a1_ordinary_owner_install as install
+        from runtime_support.paper import a1_ordinary_owner_enroll as enroll
+        with tempfile.TemporaryDirectory() as d:
+            root=os.open(d,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                def read(fd,name):
+                    c=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
+                    with os.fdopen(c,"rb") as f:
+                        return f.read(),m._identity(os.fstat(f.fileno()))
+                @contextmanager
+                def lease():
+                    yield root,lambda:None
+                pending={"proof":"synthetic"}
+                fence=b"owner fence"
+                m._write_new(root,install.ENTRY_PENDING,m.canonical(pending))
+                sync=os.fsync
+                def interrupt(fd):
+                    if fd==root and m._named_exists(root,install.FENCE):
+                        raise OSError("post-FENCE directory fsync interrupted")
+                    sync(fd)
+                with patch.object(m,"_read",read):
+                    with patch.object(enroll.os,"fsync",interrupt), self.assertRaisesRegex(OSError,"post-FENCE"):
+                        enroll.finalize_entry(root,pending,fence,resume=False,
+                                              verify_final=lambda:self.fail("sync must occur before final proof"))
+                    self.assertEqual(read(root,install.FENCE)[0],fence)
+                    with self.assertRaises(FileNotFoundError):install.require_terminal_entry(root)
+                    with patch.object(m,"release_serialization",lease):
+                        self.assertEqual(m.guarded_entry(lambda _:self.fail("unfinished owner entry reached launch"),[]),2)
+                    with self.assertRaises(PermissionError):
+                        enroll.finalize_entry(root,pending,b"other",resume=True,
+                                              verify_final=lambda:self.fail("foreign fence reached proof"))
+                    calls=[]
+                    enroll.finalize_entry(root,pending,fence,resume=True,verify_final=lambda:calls.append(True))
+                    self.assertEqual(calls,[True])
+                    self.assertEqual(install.require_terminal_entry(root),fence)
+                    m._write_new(root,"same-bytes",fence)
+                    os.replace("same-bytes",install.FENCE,src_dir_fd=root,dst_dir_fd=root)
+                    with self.assertRaises(PermissionError):install.require_terminal_entry(root)
+            finally:
+                os.close(root)
+
     def test_busy_real_ofd_and_no_profile_replacement(self):
         # Real kernel flock over two separately opened descriptors, with only
         # host ownership metadata replaced to model the protected installed dir.
