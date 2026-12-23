@@ -795,11 +795,11 @@ def review_protected_volume_modeled_anchor(base):
 
 def review_protected_fresh_full_anchor(anchor, tip):
     """Promote only a genuinely merged same-tree full-history run, never a PR upload."""
-    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, BuildBinding, approved_a1_graph
+    from c11_fresh_full_contract import FRESH_FULL_BASES, BuildBinding, approved_a1_graph
     from c11_fresh_full_actions import PASS, exact_job, marker, verify_actions
-    need(run('git','rev-parse',anchor+'^1').decode().strip()==A1_DIAGNOSTIC_BASE,
-         'ARCHIVE_FULL_PROMOTION_FIRST_PARENT')
-    graph=approved_a1_graph(A1_DIAGNOSTIC_BASE,anchor)
+    parent=run('git','rev-parse',anchor+'^1').decode().strip()
+    need(parent in FRESH_FULL_BASES,'ARCHIVE_FULL_PROMOTION_FIRST_PARENT')
+    graph=approved_a1_graph(parent,anchor)
     verify_scope(anchor,tip)
     proof=review_remote_base(anchor,protected_tip=tip)
     exact=proof['tested_source']; run_id=proof['baseline_run']; attempt=proof['baseline_attempt']
@@ -812,7 +812,7 @@ def review_protected_fresh_full_anchor(anchor, tip):
     _,raw=exact_job(jobs,'ARM64 full C11 Worker replay',run_id,attempt,read,head,exact)
     emitted=marker(raw,PASS)
     row=BuildBinding(**emitted['build'])
-    need(row.merge==exact and row.tree==proof['baseline_tree'] and row.base==A1_DIAGNOSTIC_BASE
+    need(row.merge==exact and row.tree==proof['baseline_tree'] and row.base==parent
          and row.run==run_id and row.attempt==attempt and row.graph==graph,
          'ARCHIVE_FULL_PROMOTION_SCOPE_MISMATCH')
     need(verify_actions(binding=row,head=head,status='completed',read=read)==emitted,
@@ -833,16 +833,17 @@ def anchor_through_protected_lineage(base, current_receipt):
     lineage=run('git','rev-list','--first-parent',base).decode('ascii').splitlines()
     need(lineage and lineage[0]==base and lineage.count(FRESH_ANCHOR)==1,
          'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
-    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
-    if A1_DIAGNOSTIC_BASE in lineage and (i:=lineage.index(A1_DIAGNOSTIC_BASE))>0:
-        successor=lineage[i-1]
-        try:
-            approved_a1_graph(A1_DIAGNOSTIC_BASE,successor)
-        except ValueError:
-            pass  # Not this reviewed transition; keep the original archive law.
-        else:
-            # Auth failures on the recognized transition must not fall back.
-            return review_protected_fresh_full_anchor(successor,base)
+    from c11_fresh_full_contract import FRESH_FULL_BASES, approved_a1_graph
+    for parent in FRESH_FULL_BASES:  # newest reviewed full run first
+        if parent in lineage and (i:=lineage.index(parent))>0:
+            successor=lineage[i-1]
+            try:
+                approved_a1_graph(parent,successor)
+            except ValueError:
+                pass  # Not this reviewed transition; keep the original archive law.
+            else:
+                # Auth failures on recognized protected evidence must not fall back.
+                return review_protected_fresh_full_anchor(successor,base)
     try:
         verify_scope(FRESH_ANCHOR,base)
     except ValueError as error:
@@ -889,11 +890,11 @@ def review_fresh_history_anchor():
 
 def select_archive_mode(base,exact):
     """Does not weaken prior reuse: the exact reviewed new workflow runs all history fresh."""
-    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
+    from c11_fresh_full_contract import FRESH_FULL_BASES, approved_a1_graph
     try:
         return archive_replay_mode(base,exact),None
     except ValueError as failure:
-        if base != A1_DIAGNOSTIC_BASE or str(failure) not in (
+        if base not in FRESH_FULL_BASES or str(failure) not in (
             'C11_DOC_FAST_ARCHIVE_FETCH_VALIDATION_CHANGED',
             'C11_DOC_FAST_ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH',
         ):
