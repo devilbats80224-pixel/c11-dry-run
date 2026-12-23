@@ -150,7 +150,7 @@ def verify_quiescent_archive(state_fd, archive_fd, approval):
     return external["held"]
 
 
-def select():
+def select(*, recover=False):
     """No CLI identities/paths, root review and current independent sources only."""
     from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
                                            _path_components, check_retired_ordinary_scope)
@@ -165,8 +165,16 @@ def select():
                         "old_fallback_sha", "final_archive_sha", "external_restore_sha", "entry_custody_sha")))
         current, identity = change._read(root, change.PROFILE)
         proposed, _ = change._read(root, NEXT)
-        require(change.digest(current) == plan["old_installed_sha"] and change.digest(proposed) == plan["next_installed_sha"])
-        old, new = change.profile_transition(current, proposed)
+        if recover:
+            interrupted = change._journal(root)
+            require(interrupted is not None and interrupted["phase"] == "INTENT"
+                    and interrupted["old_sha"] == plan["old_installed_sha"]
+                    and interrupted["new_sha"] == plan["next_installed_sha"])
+            prior, _ = change._read(root, "installed.before." + interrupted["old_sha"] + ".json")
+        else:
+            prior = current
+        require(change.digest(prior) == plan["old_installed_sha"] and change.digest(proposed) == plan["next_installed_sha"])
+        old, new = change.profile_transition(prior, proposed)
         instance_record(root, plan["entry_custody_sha"])
         require_no_legacy_launch_entry()
         require(type(plan["daemon_pins"]) is dict and all(type(k) is str and k.isascii() and k.isdigit()
@@ -227,6 +235,7 @@ def select():
             require(config["Id"] == new["worker_image"] and config["Architecture"] == "arm64" and config["Os"] == "linux"
                     and config["Config"]["User"] == "1000:2000" and config["Config"]["Entrypoint"] ==
                     ["python", "-B", "/opt/c11_owned_modules/release_stage.py"]
+                    and config["Config"].get("Cmd") in (None, [])
                     and type(config["Config"].get("Env")) is list
                     and change.digest(json.dumps(config["Config"]["Env"], separators=(",", ":")).encode())
                     == new["environment_sha256"]
@@ -258,14 +267,20 @@ def select():
             require(verify_quiescent_archive(state, archive, plan) == held)
             require(installed_snapshot(pins) == st)
 
+        if recover:
+            return change.recover_verified_profile(root, lease, expected_old_sha=plan["old_installed_sha"],
+                expected_new_sha=plan["next_installed_sha"], final_owner_verification=reobserve)
         return change.commit_verified_profile(root, lease, old=current, expected_identity=identity,
                                                candidate=proposed, final_owner_verification=reobserve)
 
 
 def main(argv):
     try:
-        require(argv == [])
-        print("PAPER_ORDINARY_PROFILE_SELECTED_NO_START", select())
+        require(argv in ([], ["--recover"]))
+        if argv:
+            print("PAPER_ORDINARY_PROFILE_RECOVERY_NO_START", select(recover=True))
+        else:
+            print("PAPER_ORDINARY_PROFILE_SELECTED_NO_START", select())
         return 0
     except (OSError, ValueError, RuntimeError, TypeError, KeyError):
         print(change.DENIED, file=sys.stderr)

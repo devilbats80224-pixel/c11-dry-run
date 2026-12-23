@@ -103,6 +103,53 @@ class OrdinarySelection(unittest.TestCase):
             finally:
                 os.close(root)
 
+    def test_post_replace_sync_failure_blocks_launch_and_exact_recovery(self):
+        @contextmanager
+        def lease():
+            yield root, lambda: None
+        def read(fd, name):
+            child=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
+            with os.fdopen(child,"rb") as stream:
+                return stream.read(),m._identity(os.fstat(stream.fileno()))
+
+        old,new,foreign=form(),form("1","2"),form("3","4")
+        for bad_config in (False, True):
+            with self.subTest(foreign=bad_config), tempfile.TemporaryDirectory() as tmp:
+                root=os.open(tmp,os.O_RDONLY|os.O_DIRECTORY)
+                try:
+                    m._write_new(root,m.PROFILE,old)
+                    _, ident=read(root,m.PROFILE)
+                    real_sync=os.fsync
+                    def fail_after_replace(fd):
+                        if fd==root and read(root,m.PROFILE)[0]==new:
+                            raise OSError("post-replace directory sync injected")
+                        return real_sync(fd)
+                    with patch.object(m,"_read",read):
+                        with patch.object(m.os,"fsync",fail_after_replace), self.assertRaisesRegex(
+                                OSError,"post-replace directory sync injected"):
+                            m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
+                                                       candidate=new,final_owner_verification=lambda:None)
+                        self.assertEqual(read(root,m.PROFILE)[0],new)
+                        self.assertEqual(m._journal(root)["phase"],"INTENT")
+                        with patch.object(m,"release_serialization",lease):
+                            self.assertEqual(m.guarded_entry(lambda _: self.fail("unresolved intent must deny"),[]),2)
+                        if bad_config:
+                            m._write_new(root,"foreign",foreign)
+                            os.replace("foreign",m.PROFILE,src_dir_fd=root,dst_dir_fd=root)
+                            with self.assertRaises(PermissionError):
+                                m.recover_verified_profile(root,lambda:None,expected_old_sha=m.digest(old),
+                                    expected_new_sha=m.digest(new),final_owner_verification=lambda:None)
+                            self.assertEqual(read(root,m.PROFILE)[0],foreign)
+                            self.assertEqual(m._journal(root)["phase"],"INTENT")
+                        else:
+                            result=m.recover_verified_profile(root,lambda:None,expected_old_sha=m.digest(old),
+                                expected_new_sha=m.digest(new),final_owner_verification=lambda:None)
+                            self.assertEqual(result,"COMMITTED")
+                            m.require_clear_selection(root)
+                            self.assertEqual(read(root,"installed.before."+m.digest(old)+".json")[0],old)
+                finally:
+                    os.close(root)
+
     def test_busy_real_ofd_and_no_profile_replacement(self):
         # Real kernel flock over two separately opened descriptors, with only
         # host ownership metadata replaced to model the protected installed dir.

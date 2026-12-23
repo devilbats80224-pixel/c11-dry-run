@@ -12,6 +12,7 @@ import stat
 INSTALL = Path("/etc/c11-paper-supervisor")
 LOCK = "ordinary-release-owner.lock"
 PROFILE = "installed.json"
+JOURNAL = "ordinary-profile-transaction.json"
 DENIED = "PAPER_ORDINARY_RELEASE_SELECTION_REFUSED"
 HX = re.compile(r"[0-9a-f]{64}", re.ASCII)
 PROFILE_FIELDS = {"schema", "installation_id", "manifest", "catalog", "public_mount", "paper_only"}
@@ -114,38 +115,141 @@ def _write_new(root, name, payload):
         os.fsync(fs.fileno())
 
 
-def commit_verified_profile(root, check, *, old, expected_identity, candidate, final_owner_verification):
-    """CAS only inside the existing owner lease and an actual suspended-workflow proof.
+def _journal(root):
+    try:
+        raw, _ = _read(root, JOURNAL)
+    except FileNotFoundError:
+        return None
+    row = json.loads(raw)
+    require(type(row) is dict and canonical(row) == raw and set(row) == {
+        "schema", "phase", "transaction", "old_sha", "new_sha", "old_inode", "new_inode", "temporary"}
+        and row["schema"] == "C11_ORDINARY_PROFILE_TRANSACTION_V1"
+        and row["phase"] in ("INTENT", "COMMITTED", "ABORTED")
+        and type(row["transaction"]) is str and re.fullmatch(r"[a-f0-9]{32}", row["transaction"])
+        and row["temporary"] == ".ordinary-profile-" + row["transaction"]
+        and all(is_hex(row[k]) for k in ("old_sha", "new_sha"))
+        and row["old_sha"] != row["new_sha"])
+    for key in ("old_inode", "new_inode"):
+        require(type(row[key]) is list and len(row[key]) == 2
+                and all(type(x) is int and x >= 0 for x in row[key]) and row[key][1] > 0)
+    require(row["old_inode"] != row["new_inode"])
+    return row
 
-    The required last verifier must recheck the elected launch-entry custody,
-    physical writer fence, exact image, quiescent archive and eligible-container
-    census from protected actual sources; this primitive establishes none itself.
-    """
+
+def _matches(current, row, prefix):
+    payload, ident = current
+    return digest(payload) == row[prefix + "_sha"] and list(ident[:2]) == row[prefix + "_inode"]
+
+
+def require_clear_selection(root):
+    row = _journal(root)
+    if row is None:
+        return
+    require(row["phase"] in ("COMMITTED", "ABORTED"))
+    require(_matches(_read(root, PROFILE), row, "new" if row["phase"] == "COMMITTED" else "old"))
+    # A previous process might have reached the final rename but not the
+    # directory sync. Re-certify durability before allowing prepare/start.
+    os.fsync(root)
+    require(_journal(root) == row)
+
+
+def _write_phase(root, row):
+    tmp = ".ordinary-journal-" + secrets.token_hex(16)
+    _write_new(root, tmp, canonical(row))
+    try:
+        os.replace(tmp, JOURNAL, src_dir_fd=root, dst_dir_fd=root)
+        os.fsync(root)
+        require(_journal(root) == row)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=root)
+        except FileNotFoundError:
+            pass
+
+
+def commit_verified_profile(root, check, *, old, expected_identity, candidate, final_owner_verification):
+    """CAS only inside the existing owner lease with actual reverified proof."""
     profile_transition(old, candidate)
     check()
+    require_clear_selection(root)
     require(_read(root, PROFILE) == (old, expected_identity))
     checkpoint = "installed.before." + digest(old) + ".json"
     try:
         _write_new(root, checkpoint, old)
     except FileExistsError:
         require(_read(root, checkpoint)[0] == old)
+    previous = _journal(root)
+    if previous is not None:
+        audit = "ordinary-profile-history." + previous["transaction"] + ".json"
+        try:
+            _write_new(root, audit, canonical(previous))
+        except FileExistsError:
+            require(_read(root, audit)[0] == canonical(previous))
     os.fsync(root)
-    temp = ".ordinary-profile-" + secrets.token_hex(16)
+    tx = secrets.token_hex(16)
+    temp = ".ordinary-profile-" + tx
     _write_new(root, temp, candidate)
+    proposed, target = _read(root, temp)
+    require(proposed == candidate)
+    intent = dict(schema="C11_ORDINARY_PROFILE_TRANSACTION_V1", phase="INTENT", transaction=tx,
+                  old_sha=digest(old), new_sha=digest(candidate), old_inode=list(expected_identity[:2]),
+                  new_inode=list(target[:2]), temporary=temp)
+    # Once the intent may be durable, it must never be cleaned up implicitly.
+    # Before this boundary we can remove only our exact unused staged file.
     try:
         require(final_owner_verification() is None)
         check()
-        require(_read(root, PROFILE) == (old, expected_identity) and _read(root, temp)[0] == candidate)
-        os.replace(temp, PROFILE, src_dir_fd=root, dst_dir_fd=root)
-        os.fsync(root)
-        check()
-        require(_read(root, PROFILE)[0] == candidate)
-    finally:
-        try:
-            os.unlink(temp, dir_fd=root)
-        except FileNotFoundError:
-            pass
+        require(_read(root, PROFILE) == (old, expected_identity) and _read(root, temp) == (candidate, target))
+    except BaseException:
+        require(_read(root, temp) == (candidate, target))
+        os.unlink(temp, dir_fd=root)
+        raise
+    _write_phase(root, intent)
+    check()
+    require(_read(root, PROFILE) == (old, expected_identity) and _read(root, temp) == (candidate, target))
+    os.replace(temp, PROFILE, src_dir_fd=root, dst_dir_fd=root)
+    os.fsync(root)
+    check()
+    require(_matches(_read(root, PROFILE), intent, "new"))
+    _write_phase(root, dict(intent, phase="COMMITTED"))
+    require_clear_selection(root)
     return digest(candidate)
+
+
+def recover_verified_profile(root, check, *, expected_old_sha, expected_new_sha, final_owner_verification):
+    """Classify one interrupted exact owner operation, never guess or revert a foreign file."""
+    check()
+    row = _journal(root)
+    require(row is not None and row["phase"] == "INTENT" and row["old_sha"] == expected_old_sha
+            and row["new_sha"] == expected_new_sha)
+    current = _read(root, PROFILE)
+    pre, post = (_matches(current, row, which) for which in ("old", "new"))
+    require(pre is not post)
+    checkpoint, _ = _read(root, "installed.before." + row["old_sha"] + ".json")
+    require(digest(checkpoint) == row["old_sha"])
+    require(final_owner_verification() is None)
+    check()
+    require(_journal(root) == row and _read(root, PROFILE) == current)
+    if pre:
+        raw, ident = _read(root, row["temporary"])
+        require(_matches((raw, ident), row, "new"))
+        # Publish a durable abort first. A crash can leave the exact rejected
+        # candidate file as inert evidence; it cannot become installed.
+        _write_phase(root, dict(row, phase="ABORTED"))
+    else:
+        require(not _named_exists(root, row["temporary"]))
+        os.fsync(root)
+        _write_phase(root, dict(row, phase="COMMITTED"))
+    require_clear_selection(root)
+    return "ABORTED" if pre else "COMMITTED"
+
+
+def _named_exists(root, name):
+    try:
+        os.stat(name, dir_fd=root, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def guarded_entry(operation, argv):
@@ -155,6 +259,7 @@ def guarded_entry(operation, argv):
         from .a1_ordinary_owner_install import instance_record, require_no_legacy_launch_entry
         with release_serialization() as (root, recheck):
             recheck()
+            require_clear_selection(root)
             instance_record(root)
             require_no_legacy_launch_entry()
             status = operation(argv)
