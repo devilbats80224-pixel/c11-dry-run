@@ -40,46 +40,69 @@ local=proc_instance_identity(Path('/proc/1'))
 challenge=os.urandom(32).hex()
 pins=json.loads(Path('/c11-op-test/witness-pins.json').read_text())
 s.sendall(json.dumps(dict(local=local,challenge=challenge)).encode())
-packet=json.loads(s.recv(20000))
-raw,signature,role,rs,ps,boot,bs,witness,ws=(
-    bytes.fromhex(packet[k]) for k in ('grant','signature','role','rs','ps','boot','bs','witness','ws'))
-release,policy=(bytes.fromhex(pins[k]) for k in ('release','policy'))
-now=__import__('time').time_ns()//1_000_000
-# The old native entry must still refuse this actual namespace. The visible
-# cgroup input below is for signature/structural fixture verification only.
+stage='packet'
 try:
-    verify(raw,signature,release_key=release,expected=pins['expected'],cgroup=actual_cgroup,now=now)
-except Hold:
-    pass
-else:
-    raise AssertionError('C11_OPERATIONAL_OLD_DISPATCH_AUTHORIZED_PRIVATE_CGROUP')
-grant=verify(raw,signature,release_key=release,expected=pins['expected'],
-             cgroup=json.loads(witness)['host_cgroup'],now=now)
-assert grant['cid']==selected_cid
-verify_role(role,rs,public_key=release,policy_key=policy,policy_signature=ps,
-            approved_sha=pins['role_sha'],grant=grant)
-grant_sha=sha256(raw).hexdigest()
-verify_boot(boot,bs,policy=policy,row=grant,grant_sha=grant_sha)
-args=dict(policy=policy,grant=grant,grant_sha=grant_sha,local=local,
-          expected_host=pins['host'],expected_daemon=pins['daemon'],challenge=challenge,now=now)
-assert verify_private_instance(witness,ws,**args)['cid']==selected_cid
-for change in ({'expected_host':'9'*64},{'expected_daemon':[9,9]},
-               {'challenge':'8'*64},{'now':json.loads(witness)['expires_ms']},
-               {'local':local|{'start_ticks':local['start_ticks']+1}},
-               {'local':local|{'pid_namespace':[4,1]}}):
+    packet=json.loads(s.recv(20000))
+    raw,signature,role,rs,ps,boot,bs,witness,ws=(
+        bytes.fromhex(packet[k]) for k in ('grant','signature','role','rs','ps','boot','bs','witness','ws'))
+    release,policy=(bytes.fromhex(pins[k]) for k in ('release','policy'))
+    now=__import__('time').time_ns()//1_000_000
+    # The old native entry must still refuse this actual namespace. The visible
+    # cgroup input below is for signature/structural fixture verification only.
+    stage='legacy-private-refusal'
     try:
-        verify_private_instance(witness,ws,**(args|change))
+        verify(raw,signature,release_key=release,expected=pins['expected'],cgroup=actual_cgroup,now=now)
     except Hold:
         pass
     else:
-        raise AssertionError('C11_OPERATIONAL_INSTANCE_NEGATIVE_ADMITTED')
-try:
-    verify_private_instance(witness,ws[:-1],**args)
-except Hold:
-    pass
-else:
-    raise AssertionError('C11_OPERATIONAL_INSTANCE_BAD_SIGNATURE_ADMITTED')
-s.sendall(b'authenticated-private-witness-fixture-only')
+        raise AssertionError('C11_OPERATIONAL_OLD_DISPATCH_AUTHORIZED_PRIVATE_CGROUP')
+    stage='grant'
+    grant=verify(raw,signature,release_key=release,expected=pins['expected'],
+                 cgroup=json.loads(witness)['host_cgroup'],now=now)
+    assert grant['cid']==selected_cid
+    stage='role'
+    verify_role(role,rs,public_key=release,policy_key=policy,policy_signature=ps,
+                approved_sha=pins['role_sha'],grant=grant)
+    grant_sha=sha256(raw).hexdigest()
+    stage='boot'
+    verify_boot(boot,bs,policy=policy,row=grant,grant_sha=grant_sha)
+    args=dict(policy=policy,grant=grant,grant_sha=grant_sha,local=local,
+              expected_host=pins['host'],expected_daemon=pins['daemon'],challenge=challenge,now=now)
+    stage='witness'
+    assert verify_private_instance(witness,ws,**args)['cid']==selected_cid
+    stage='negative-bindings'
+    for change in ({'expected_host':'9'*64},{'expected_daemon':[9,9]},
+                   {'challenge':'8'*64},{'now':json.loads(witness)['expires_ms']},
+                   {'local':local|{'start_ticks':local['start_ticks']+1}},
+                   {'local':local|{'pid_namespace':[4,1]}}):
+        try:
+            verify_private_instance(witness,ws,**(args|change))
+        except Hold:
+            pass
+        else:
+            raise AssertionError('C11_OPERATIONAL_INSTANCE_NEGATIVE_ADMITTED')
+    stage='negative-signature'
+    try:
+        verify_private_instance(witness,ws[:-1],**args)
+    except Hold:
+        pass
+    else:
+        raise AssertionError('C11_OPERATIONAL_INSTANCE_BAD_SIGNATURE_ADMITTED')
+    stage='ready-ack'
+    s.sendall(b'authenticated-private-witness-fixture-only')
+except Exception as exc:
+    kind=('HOLD' if isinstance(exc,Hold) else
+          'ASSERTION' if isinstance(exc,AssertionError) else
+          'SOCKET_TIMEOUT' if isinstance(exc,TimeoutError) else
+          'WIRE_FORMAT' if isinstance(exc,(ValueError,KeyError,TypeError)) else
+          'RUNTIME_ERROR')
+    diagnostic=f'C11_PRIVATE_WITNESS_CHILD_FAILED {stage} {kind}'
+    print(diagnostic,file=sys.stderr,flush=True)
+    try:
+        s.sendall(diagnostic.encode('ascii'))
+    except OSError:
+        pass
+    raise SystemExit(27)
 try:
     received=receive_verified_writer(s,receipt)
 except PermissionError:
@@ -262,7 +285,20 @@ def probe(image, scratch):
                         witness=witness,ws=_sign(policy,b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-INSTANCE/V1',witness))
                     assert _kernel(sender)==(identity,host_cgroup) and not alive.poll(0)
                     child.sendall(_canon({k:v.hex() for k,v in packet.items()}))
-                    assert child.recv(128)==b'authenticated-private-witness-fixture-only'
+                    expected=b'authenticated-private-witness-fixture-only'
+                    try:
+                        ack=child.recv(128)
+                    except TimeoutError:
+                        ack=b''
+                        actual='deadline'
+                    else:
+                        actual='EOF' if not ack else 'unexpected-object'
+                    if ack!=expected:
+                        marker=rb'C11_PRIVATE_WITNESS_CHILD_FAILED (?:packet|legacy-private-refusal|grant|role|boot|witness|negative-bindings|negative-signature|ready-ack) (?:HOLD|ASSERTION|SOCKET_TIMEOUT|WIRE_FORMAT|RUNTIME_ERROR)'
+                        log=docker('logs','--tail','12',cid).encode('utf-8')
+                        hit=re.fullmatch(marker,ack) or next((m for row in log.splitlines() if (m:=re.fullmatch(marker,row))),None)
+                        failure=hit.group().decode('ascii') if hit else 'C11_PRIVATE_WITNESS_CHILD_NO_TYPED_ERROR'
+                        raise AssertionError(f'{failure}; expected=authenticated-private-witness-fixture-only; actual={actual}')
                     assert not alive.poll(0)
                 finally:
                     os.close(pidfd)
