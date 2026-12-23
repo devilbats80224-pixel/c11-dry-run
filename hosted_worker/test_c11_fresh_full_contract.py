@@ -199,6 +199,66 @@ class FreshFullContract(unittest.TestCase):
                 select_archive_mode(BASE,tested)
 
 
+    def test_native_entry_detail_exact_scope_runs_fresh_full_only(self):
+        import c11_archival_reuse as archive
+        base=m.NATIVE_ENTRY_DIAGNOSTIC_BASE
+        lineage=subprocess.check_output(['git','rev-list','--first-parent','HEAD'],text=True).splitlines()
+        self.assertIn(base,lineage)
+        # Current tested merge tree is preferred; a later protected child
+        # may instead bind the previously reviewed exact source successor.
+        exact=None
+        for candidate in lineage[:lineage.index(base)]:
+            try:
+                graph=m.approved_native_entry_diagnostic_graph(base,candidate)
+            except ValueError:
+                continue
+            exact=candidate
+            break
+        self.assertIsNotNone(exact,'exact reviewed six-file diagnostic, mandatory version record and fresh-full contract must exist')
+        self.assertRegex(graph,m.SHA64)
+        self.assertEqual(archive.select_archive_mode(base,exact),('fresh-full',graph))
+        with self.assertRaisesRegex(ValueError,'PROTECTED_BASE'):
+            m.approved_native_entry_diagnostic_graph('a'*40,exact)
+        with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
+            m.approved_native_entry_diagnostic_graph(base,base)
+        leaf=next(iter(m.NATIVE_ENTRY_DIAGNOSTIC_SCOPE))
+        with patch.dict(m.NATIVE_ENTRY_DIAGNOSTIC_SCOPE,{leaf:('1'*64,'2'*64)}):
+            with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
+                archive.select_archive_mode(base,exact)
+        original=archive.run
+        def adjacent(*args):
+            data=original(*args)
+            if args[:4]==('git','diff','--name-only','-z') and args[4:]==(base,exact):
+                return data+b'hosted_worker/source/c11_worker/runtime_facts.py\0'
+            return data
+        with patch.object(archive,'run',side_effect=adjacent):
+            with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+        def changed_leaf(*args):
+            data=original(*args)
+            if args==('git','show',exact+':'+leaf):
+                return data+b'\n# altered diagnostic leaf\n'
+            return data
+        with patch.object(archive,'run',side_effect=changed_leaf):
+            with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+        def changed_record(*args):
+            data=original(*args)
+            if args==('git','show',exact+':'+m.NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD):
+                return data+b'\n# altered version record\n'
+            return data
+        with patch.object(archive,'run',side_effect=changed_record):
+            with self.assertRaisesRegex(ValueError,'VERSION_RECORD'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+        def adjacent_record(*args):
+            data=original(*args)
+            if args[:4]==('git','diff','--name-only','-z') and args[4:]==(base,exact):
+                return data+b'docs/version-records/unreviewed.md\0'
+            return data
+        with patch.object(archive,'run',side_effect=adjacent_record):
+            with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
+                m.approved_native_entry_diagnostic_graph(base,exact)
+
 
 if __name__ == '__main__':
     unittest.main()

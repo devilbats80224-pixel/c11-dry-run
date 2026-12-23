@@ -1,14 +1,17 @@
 """Passive, exact-owner entry diagnostics. No evaluation or I/O into trade state."""
 from collections import OrderedDict
 from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+import re
 import time
 
 ACTIVE = ContextVar("c11_entry_verdict", default=None)
 PRIMARY_READ_ATTEMPT = ContextVar("c11_primary_read_attempt", default=None)
 ADMISSION = ContextVar("c11_native_admission", default=None)
 ORDER_FACT = ContextVar("c11_order_fact_first_denial", default=None)
+NATIVE_ORDER_DETAIL = ContextVar("c11_native_order_first_denial", default=None)
 DIAGNOSTIC_SINK = ContextVar("c11_entry_verdict_diagnostic_sink", default=None)
 SCHEMA = "c11-entry-verdict-v1"
 Q = 900_000
@@ -113,6 +116,25 @@ def mark_primary(reason, force=False):
         state[0] = reason
 
 ORDER_DETAIL_BY_REASON = {
+    "NATIVE_ORDER_NOT_ACCEPTED": frozenset((
+        "NATIVE_CUSTOM_STAKE_PLAN_MISSING", "NATIVE_CUSTOM_STAKE_PAIR",
+        "NATIVE_CUSTOM_STAKE_SIDE", "NATIVE_CUSTOM_STAKE_LEVERAGE",
+        "NATIVE_CUSTOM_STAKE_ROUTE", "NATIVE_CUSTOM_STAKE_RATE",
+        "NATIVE_CUSTOM_STAKE_MAXIMUM_INVALID", "NATIVE_CUSTOM_STAKE_MINIMUM",
+        "NATIVE_CUSTOM_STAKE_MAXIMUM",
+        "NATIVE_STAKE_ENGINE_ZERO", "NATIVE_STAKE_PLAN_MISSING",
+        "NATIVE_STAKE_RATE_MISMATCH", "NATIVE_STAKE_AMOUNT_MISMATCH",
+        "NATIVE_STAKE_LEVERAGE_MISMATCH", "NATIVE_STAKE_CONTRACT_PRECISION_MISMATCH",
+        "NATIVE_DISPATCH_CANDIDATE_MISSING", "NATIVE_DISPATCH_RANK_UNVERIFIED",
+        "NATIVE_DISPATCH_GENERATION_MISMATCH", "NATIVE_DISPATCH_CLOCK_MISSING",
+        "NATIVE_DISPATCH_PLAN_MISSING", "NATIVE_DISPATCH_CLOCK_PLAN_MISMATCH",
+        "NATIVE_DISPATCH_OBSERVATION_MISSING", "NATIVE_DISPATCH_OBSERVATION_PAIR",
+        "NATIVE_DISPATCH_OBSERVATION_RATE", "NATIVE_DISPATCH_OBSERVATION_EXPIRED",
+        "NATIVE_CONFIRM_PLAN_MISSING", "NATIVE_CONFIRM_SIDE", "NATIVE_CONFIRM_PAIR",
+        "NATIVE_CONFIRM_RATE", "NATIVE_CONFIRM_ROUTE",
+        "NATIVE_PARENT_FALSE_BEFORE_ORDER", "NATIVE_PARENT_FALSE_ORDER_STARTED",
+        "NATIVE_PARENT_FALSE_AFTER_RESPONSE", "NATIVE_RESPONSE_ZERO_FILL",
+    )),
     "ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE": frozenset((
         "PRIMARY_DIRECT_INPUT_UNAVAILABLE", "PRIMARY_RECEIPT_BINDING_MISMATCH",
         "PRIMARY_RECEIPT_NOT_CURRENT", "PRIMARY_CANDIDATE_MISSING",
@@ -173,6 +195,35 @@ def unavailable_order_fact(reason, detail=None):
         if len(state) > 1 and type(detail) is str and detail in ORDER_DETAIL_BY_REASON.get(reason, ()):
             state[1] = detail
     return None
+
+
+def mark_native_order_detail(detail):
+    """Passive first false boundary during one exact, scoped primary native call."""
+    state = NATIVE_ORDER_DETAIL.get()
+    if (type(state) is list and len(state) == 1 and state[0] is None
+            and type(detail) is str and detail in ORDER_DETAIL_BY_REASON["NATIVE_ORDER_NOT_ACCEPTED"]):
+        state[0] = detail
+
+
+def observe_native_order_response(order):
+    """Match only the native expired/rejected zero-fill return shape."""
+    if NATIVE_ORDER_DETAIL.get() is None:
+        return
+    try:
+        if type(order) is not dict or order.get("status") not in ("expired", "rejected"):
+            return
+        filled = order.get("filled")
+        zero = (filled == 0) if type(filled) in (int, float) else False
+        if (type(filled) is str and len(filled) <= 64
+                and re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", filled)):
+            # Never underflow a nonzero native string to binary float zero.
+            exact = Decimal(filled)
+            zero = exact.is_finite() and exact.is_zero()
+        if zero:
+            mark_native_order_detail("NATIVE_RESPONSE_ZERO_FILL")
+    except (ValueError, TypeError, OverflowError, KeyError, InvalidOperation):
+        # This diagnostic cannot change the original native response path.
+        pass
 
 
 DETAIL_SCHEMA = "c11-entry-order-detail-v1"

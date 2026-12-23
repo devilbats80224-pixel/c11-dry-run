@@ -14,7 +14,7 @@ from freqtrade.freqtradebot import FreqtradeBot
 from freqtrade.worker import Worker
 
 from bridge_protocol import need
-from entry_verdict_receipt import ADMISSION, mark_primary, publish, unavailable_order_fact
+from entry_verdict_receipt import ADMISSION, mark_primary, publish, unavailable_order_fact, mark_native_order_detail
 from owner_wrapper import install_if_present
 from sealed_owned_scheduler import OWNED_SCHEDULER_EXPECTED_SEAL, OWNED_SCHEDULER_FACTORY
 from feature_warmup import FeatureWarmup
@@ -481,13 +481,30 @@ class PaperBot(C11PaperRecoveryRunner):
                                 and type(candidate.ratio) is Decimal and candidate.ratio.is_finite()
                                 and candidate.ratio >= Decimal('.20')
                                 and time.monotonic_ns() < candidate.expires_ns)
-        if (candidate is None or not self.observed_ranked(candidate)
-                or not valid_generation
-                or clock is None or plan is None or (clock.pair,clock.end_ms) != (pair,plan.decision_ms)
-                or held is None or held['pair'] != pair or held['rate'] != rate
-                or time.time_ns()//1_000_000 >= held['expires_ms']):
-            return rate, 0., leverage
-        return rate, stake, leverage
+        if candidate is None:
+            detail = 'NATIVE_DISPATCH_CANDIDATE_MISSING'
+        elif not self.observed_ranked(candidate):
+            detail = 'NATIVE_DISPATCH_RANK_UNVERIFIED'
+        elif not valid_generation:
+            detail = 'NATIVE_DISPATCH_GENERATION_MISMATCH'
+        elif clock is None:
+            detail = 'NATIVE_DISPATCH_CLOCK_MISSING'
+        elif plan is None:
+            detail = 'NATIVE_DISPATCH_PLAN_MISSING'
+        elif (clock.pair,clock.end_ms) != (pair,plan.decision_ms):
+            detail = 'NATIVE_DISPATCH_CLOCK_PLAN_MISMATCH'
+        elif held is None:
+            detail = 'NATIVE_DISPATCH_OBSERVATION_MISSING'
+        elif held['pair'] != pair:
+            detail = 'NATIVE_DISPATCH_OBSERVATION_PAIR'
+        elif held['rate'] != rate:
+            detail = 'NATIVE_DISPATCH_OBSERVATION_RATE'
+        elif time.time_ns()//1_000_000 >= held['expires_ms']:
+            detail = 'NATIVE_DISPATCH_OBSERVATION_EXPIRED'
+        else:
+            return rate, stake, leverage
+        mark_native_order_detail(detail)
+        return rate, 0., leverage
 
 
 class PaperWorker(Worker):

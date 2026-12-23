@@ -5,7 +5,8 @@ import math
 import sqlite3
 import time
 
-from entry_verdict_receipt import ADMISSION, ORDER_FACT, publish, publish_order_detail
+from entry_verdict_receipt import (ADMISSION, ORDER_FACT, NATIVE_ORDER_DETAIL, mark_native_order_detail,
+                                    publish, publish_order_detail)
 
 from c11_native_runner_v1 import C11PreAmountOfflineRunnerV1, SyntheticExchange
 from c11_native_rules import ceil_tick, paper_entry
@@ -258,6 +259,9 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
             with context as guard:
                 if not self.entry_journal.reserve('entry', pair, plan.decision_ms, plan.quantity):
                     return denied('ENTRY_RESERVATION_REFUSED')
+                native_detail = [None]
+                diagnostic_token = NATIVE_ORDER_DETAIL.set(
+                    native_detail if native_market and enter_tag == 'c11_primary' else None)
                 try:
                     ok = super().execute_entry(pair, plan.stake, price=price, enter_tag=enter_tag)
                 except PaperExecutionUnavailable:
@@ -270,6 +274,8 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                         raise
                     self.entry_journal.release_unsent_paper_buy(pair,plan.decision_ms,plan.quantity)
                     return denied('ENTRY_PAPER_ASK_NOT_EXECUTABLE')
+                finally:
+                    NATIVE_ORDER_DETAIL.reset(diagnostic_token)
                 if guard is not None and not ok and not guard['started']:
                     self.entry_journal.release_unsent_paper_buy(pair,plan.decision_ms,plan.quantity)
             if ok:
@@ -283,6 +289,12 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
                     self.entry_journal.acknowledge('entry', pair, plan.decision_ms, opened.orders[0].order_id)
                 self.slots.enter(facts.decision_ms, facts.symbol)
             publish(pair, order_end, 'order', 'NATIVE_ORDER_SENT' if ok else 'NATIVE_ORDER_NOT_ACCEPTED', enter_tag)
+            if not ok and native_market and enter_tag == 'c11_primary':
+                detail = native_detail[0] or (
+                    'NATIVE_PARENT_FALSE_AFTER_RESPONSE' if guard['completed'] else
+                    'NATIVE_PARENT_FALSE_ORDER_STARTED' if guard['started'] else
+                    'NATIVE_PARENT_FALSE_BEFORE_ORDER')
+                publish_order_detail(pair, order_end, 'NATIVE_ORDER_NOT_ACCEPTED', detail, enter_tag)
             return ok
         finally:
             self.strategy.entry_plan = None
@@ -292,10 +304,20 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         rate, stake, leverage = super().get_valid_enter_price_and_stake(
             pair, price, stake_amount, trade_side, entry_tag, trade, mode, leverage_)
         plan = self.strategy.entry_plan
-        if (plan is None or rate != plan.price or stake != plan.stake or leverage != 5
-                or self.exchange.amount_to_contract_precision(pair, (stake / rate) * leverage) != plan.quantity):
-            return rate, 0., leverage
-        return rate, stake, leverage
+        if plan is None:
+            detail = 'NATIVE_STAKE_PLAN_MISSING'
+        elif rate != plan.price:
+            detail = 'NATIVE_STAKE_RATE_MISMATCH'
+        elif stake != plan.stake:
+            detail = 'NATIVE_STAKE_ENGINE_ZERO' if not stake else 'NATIVE_STAKE_AMOUNT_MISMATCH'
+        elif leverage != 5:
+            detail = 'NATIVE_STAKE_LEVERAGE_MISMATCH'
+        elif self.exchange.amount_to_contract_precision(pair, (stake / rate) * leverage) != plan.quantity:
+            detail = 'NATIVE_STAKE_CONTRACT_PRECISION_MISMATCH'
+        else:
+            return rate, stake, leverage
+        mark_native_order_detail(detail)
+        return rate, 0., leverage
 
 
     def execute_trade_exit(self, trade, limit, exit_check, *, exit_tag=None, **kwargs):

@@ -192,8 +192,82 @@ A1_DIAGNOSTIC_SCOPE = {
 }
 
 
+# Exact reviewed native-entry refusal diagnostics only. The changed receipt
+# and strategy module are reachable from frozen history, so this is a
+# mandatory fresh-full build, not a historical evidence reuse exception.
+NATIVE_ENTRY_DIAGNOSTIC_BASE = '1b175b13f3e48b0af29310aa08dd934006e8a89f'
+NATIVE_ENTRY_DIAGNOSTIC_SCOPE = {
+    'hosted_worker/source/c11_owned_modules/entry_verdict_receipt.py': (
+        'eb2077bfc5e5121c1b66b3d24a9224efcd912b6e12ebde65a7250785f5a5ceed',
+        'c52cbe8e49bdde36a31b3c2cbf2863f34e267b9dd4d092cd8a06bbc1720130bd'),
+    'hosted_worker/source/c11_worker/native_worker.py': (
+        'cf3c390241715e6c011c830382ab3b39a4c79ada4ecdcb7b065ad85d862d3023',
+        'fa80760e48c66edb81d0a4fe11ca7d601ddc8138d746ebb349d9f8e61f2f9bc4'),
+    'hosted_worker/source/c11_worker/ports/c11_native_paper_runner.py': (
+        'b5fdc8db65418b3fc4cd5990e2f992ebd208b1b9ad80f88ba27eae95e46f068d',
+        'e3627b6f2a347fe3d86b64ae6abb1fcc8e3a73ec90e753603076f1c8faf06ad8'),
+    'hosted_worker/source/c11_worker/ports/c11_paper_exchange.py': (
+        '77c1018c90985d196de5121de7a104702e1b4cf80a024e28a80e054e7dda47c2',
+        '50b199159c3c2cc36e692551a22837400d2a8d0486903709c9b12705d4b653b7'),
+    'hosted_worker/source/c11_worker/strategy/C11NativePaperCandidate.py': (
+        'd16230faafa558d59746e017a58c4208c80888648ded7932826e5aa6470c4981',
+        '4ab0c1835fa7cfe2ea0b4db91f07d7a217112dc3e7d4e114221414552f475ec0'),
+    'hosted_worker/test_paper_entry_slippage.py': (
+        'a609e9cc018e587318d889876ace9dc7fb8962194c78ffa9bf2770b9276f7a2b',
+        '5cce12bf39994e7cd78a109ea392888cd65c22a6aadc8792717d97c430ac706a'),
+}
+NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES = frozenset((
+    'hosted_worker/c11_fresh_full_contract.py',
+    'hosted_worker/c11_archival_reuse.py',
+    'hosted_worker/test_c11_fresh_full_contract.py',
+))
+NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD = 'docs/version-records/a1-native-entry-refusal-detail.md'
+NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD_SHA = '5bc95da1d96145f4145595b2e93ec241d8d2009aac451ca39fe88948c8064729'
+FRESH_FULL_BASES = (NATIVE_ENTRY_DIAGNOSTIC_BASE, A1_DIAGNOSTIC_BASE)
+
+
+def approved_native_entry_diagnostic_graph(base, exact):
+    from c11_archival_reuse import ENTRY, INPUTS, checkout, describe, run
+    need(base == NATIVE_ENTRY_DIAGNOSTIC_BASE and type(exact) is str and SHA40.fullmatch(exact),
+         'C11_FRESH_FULL_PROTECTED_BASE_MISMATCH')
+    show = lambda revision,path: run('git','show',revision+':'+path)
+    changed = set(run('git','diff','--name-only','-z',base,exact).decode().split('\0')[:-1])
+    need(changed == (set(NATIVE_ENTRY_DIAGNOSTIC_SCOPE) | NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES
+                     | {NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD}),
+         'C11_FRESH_FULL_NATIVE_DETAIL_CHANGED_PATHS_MISMATCH')
+    need(sha256(show(exact,NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD)).hexdigest()
+         == NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD_SHA, 'C11_FRESH_FULL_NATIVE_DETAIL_VERSION_RECORD_MISMATCH')
+    need(all(tuple(sha256(show(rev,p)).hexdigest() for rev in (base,exact))
+             == NATIVE_ENTRY_DIAGNOSTIC_SCOPE[p] for p in NATIVE_ENTRY_DIAGNOSTIC_SCOPE),
+         'C11_FRESH_FULL_NATIVE_DETAIL_LEAF_DIGEST_MISMATCH')
+    need(all(show(base,p)==show(exact,p) for p in INPUTS + (
+        'hosted_worker/run-github-replay.sh','hosted_worker/fetch_release_fixture.py')),
+        'C11_FRESH_FULL_FIXTURE_OR_RUNNER_CHANGED')
+    old,new=checkout(base),checkout(exact)
+    leaves={'hosted_worker/source/c11_owned_modules/entry_verdict_receipt.py',
+            'hosted_worker/source/c11_worker/strategy/C11NativePaperCandidate.py'}
+    expected={root: leaves if root!='test_nov_modeled_route_trace' else set() for root in ENTRY}
+    graph={}
+    for root in ENTRY:
+        result=describe(old,new,root)
+        need(set(result['changed_direct_or_transitive_sources'])==expected[root],
+             'C11_FRESH_FULL_REACHABLE_SOURCE_MISMATCH')
+        unresolved=[]
+        for flag in result['unresolved']:
+            need(flag.startswith('ambiguous:'),'C11_FRESH_FULL_GRAPH_OPEN')
+            module=flag.split(':',1)[1]
+            a={p:v for p,v in old.items() if p.endswith('/'+module+'.py')}
+            b={p:v for p,v in new.items() if p.endswith('/'+module+'.py')}
+            need(len(a)>1 and a==b,'C11_FRESH_FULL_GRAPH_RESOLUTION_CHANGED')
+            unresolved.append(flag)
+        graph[root]={'changed':sorted(expected[root]),'unchanged_ambiguous':sorted(unresolved)}
+    return sha256(canon(graph)).hexdigest()
+
+
 def approved_a1_graph(base, exact):
-    """One reviewed source leaf tuple, not a permission to use arbitrary historical code."""
+    """Reviewed source leaf tuples, never permission for arbitrary historical code."""
+    if base == NATIVE_ENTRY_DIAGNOSTIC_BASE:
+        return approved_native_entry_diagnostic_graph(base, exact)
     from c11_archival_reuse import ENTRY, INPUTS, checkout, describe, run
     need(base == A1_DIAGNOSTIC_BASE and type(exact) is str and SHA40.fullmatch(exact),
          'C11_FRESH_FULL_PROTECTED_BASE_MISMATCH')

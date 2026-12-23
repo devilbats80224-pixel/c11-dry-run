@@ -7,6 +7,7 @@ import time
 from freqtrade.exceptions import DDosProtection, OperationalException, TemporaryError
 from freqtrade.exchange.binance import Binance
 from freqtrade.persistence import Order
+from entry_verdict_receipt import observe_native_order_response
 
 
 class PaperEntryQuoteRefused(OperationalException):
@@ -85,6 +86,8 @@ class C11PaperExchange(Binance):
             order=super().create_order(pair=pair, ordertype=ordertype, side=side, amount=amount,
                                        rate=rate, leverage=leverage, time_in_force=time_in_force,
                                        reduceOnly=reduceOnly, initial_order=initial_order)
+            if state is not None:
+                observe_native_order_response(order)
             if state is not None and state['witness'] is not None:
                 state['completed'] = True
                 # Freqtrade has not yet persisted the Trade/Order. Save the
