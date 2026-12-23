@@ -156,6 +156,85 @@ s.close()
 """
 
 
+# Inspect only package visibility in the two existing sealed-image execution
+# identities. No state mount, fixture secret, network, or alternate import.
+DEPENDENCY_PROBE = r"""
+import importlib,importlib.metadata,importlib.util,json,os,pwd,site,sys,sysconfig
+from pathlib import Path
+home=Path('/home/ftuser')
+ver=f'python{sys.version_info.major}.{sys.version_info.minor}'
+user_site=home/'.local'/'lib'/ver/'site-packages'
+owner=pwd.getpwnam('ftuser')
+assert owner.pw_dir==str(home)
+origin='missing'
+wanted=importlib.util.find_spec('cryptography')
+if wanted is not None:
+    if not wanted.origin:
+        origin='unexpected'
+    else:
+        package=Path(wanted.origin).resolve()
+        global_sites={Path(sysconfig.get_path(k)).resolve() for k in ('purelib','platlib')}
+        normal=user_site.resolve()/'cryptography'/'__init__.py'
+        origin=('user-site' if package==normal else 'global-site'
+                if package in {p/'cryptography'/'__init__.py' for p in global_sites} else 'unexpected')
+try:
+    importlib.metadata.distribution('cryptography')
+    dist=True
+except importlib.metadata.PackageNotFoundError:
+    dist=False
+first=None
+allow={'cryptography','cryptography.exceptions','cryptography.hazmat.primitives.asymmetric.ed25519',
+       'cryptography.hazmat.bindings._rust','cryptography.hazmat.bindings._rust.openssl',
+       '_cffi_backend','cffi'}
+for mod in ('cryptography','cryptography.exceptions','cryptography.hazmat.primitives.asymmetric.ed25519'):
+    try:
+        importlib.import_module(mod)
+    except ImportError as exc:
+        first=[mod,'IMPORT_ERROR',exc.name if exc.name in allow else 'other-or-unreported']
+        break
+    except (RuntimeError,OSError,AttributeError):
+        first=[mod,'DEPENDENCY_RUNTIME_ERROR','other-or-unreported']
+        break
+print(json.dumps(dict(
+    phase=first, origin=origin, distribution_visible=dist,
+    uid_is_packaged_owner=os.getuid()==owner.pw_uid, home_matches=os.getenv('HOME')==str(home),
+    site_matches=Path(site.getusersitepackages())==user_site,
+    site_enabled=site.ENABLE_USER_SITE is True, site_on_path=str(user_site) in sys.path,
+    owner_home_searchable=os.access(home,os.X_OK),
+    site_readable=os.access(user_site,os.R_OK|os.X_OK),
+    init_readable=os.access(user_site/'cryptography'/'__init__.py',os.R_OK)),sort_keys=True))
+"""
+
+
+def _report_dependency_layout(image):
+    fixed=('run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL',
+           '--security-opt=no-new-privileges')
+    cases=(('packaged-default',(),'-B'),
+           ('private-fixture',('--user',f'{os.getuid()}:{os.getgid()}','--env','HOME=/home/ftuser'),'-P'))
+    evidence={}
+    fields={'phase','origin','distribution_visible','uid_is_packaged_owner','home_matches',
+            'site_matches','site_enabled','site_on_path','owner_home_searchable','site_readable','init_readable'}
+    modules={'cryptography','cryptography.exceptions','cryptography.hazmat.primitives.asymmetric.ed25519',
+             'cryptography.hazmat.bindings._rust','cryptography.hazmat.bindings._rust.openssl',
+             '_cffi_backend','cffi','other-or-unreported'}
+    for name,identity,flag in cases:
+        flags=('-B',) if flag=='-B' else ('-P','-B')
+        try:
+            report=json.loads(docker(*fixed,*identity,'--entrypoint','python',image,*flags,'-c',DEPENDENCY_PROBE))
+            assert type(report) is dict and set(report)==fields
+            assert report['origin'] in ('missing','unexpected','user-site','global-site')
+            assert all(type(report[k]) is bool for k in fields-{'phase','origin'})
+            phase=report['phase']
+            assert phase is None or (type(phase) is list and len(phase)==3 and phase[0] in modules
+                       and phase[1] in ('IMPORT_ERROR','DEPENDENCY_RUNTIME_ERROR') and phase[2] in modules)
+        except (AssertionError,ValueError,subprocess.SubprocessError):
+            raise AssertionError(f'C11_PRIVATE_SIGNATURE_DEPENDENCY_LAYOUT {name} REPORT_REFUSED') from None
+        evidence[name]=report
+    print('C11_PRIVATE_SIGNATURE_DEPENDENCY_LAYOUT',json.dumps(evidence,sort_keys=True),flush=True)
+    assert all(entry['phase'] is None and entry['origin'] in ('user-site','global-site') for entry in evidence.values()), (
+        'C11_PRIVATE_SIGNATURE_DEPENDENCY_LAYOUT_REFUSED: expected sealed imports under both existing identities')
+
+
 def docker(*args):
     return subprocess.check_output(('docker','--host=unix:///var/run/docker.sock',*args),text=True,timeout=15,
                                    stderr=subprocess.STDOUT if args[0]=='logs' else None).strip()
@@ -212,6 +291,7 @@ def _kernel(pid):
 def probe(image, scratch):
     if sys.platform!='linux' or not re.fullmatch(r'sha256:[a-f0-9]{64}',image):
         raise AssertionError('C11_OPERATIONAL_NAMESPACE_NOT_EXACT_LINUX_IMAGE')
+    _report_dependency_layout(image)
     with tempfile.TemporaryDirectory(prefix='namespace-',dir=scratch) as tmp, \
          tempfile.TemporaryDirectory(prefix='witness-owner-',dir=scratch) as secret, \
          socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as listener:
