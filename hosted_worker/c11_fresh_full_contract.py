@@ -1,7 +1,7 @@
 """Inert full-history CI contract; requires independently bound builder and job custody."""
 from ast import literal_eval
 from dataclasses import dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -34,8 +34,8 @@ def canon(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-def verified_frozen_input(directory, name):
-    """Return immutable-release filename only after actual local bytes verify. Never fetch."""
+def verified_frozen_input(directory, name, destination=None):
+    """Verify one local seed, or copy its pinned open FD into an exclusive destination."""
     need(type(name) is str and name in INPUT_PINS, 'C11_FRESH_FULL_UNKNOWN_FIXTURE')
     need(isinstance(directory, Path) and directory.is_absolute() and directory.resolve() == directory,
          'C11_FRESH_FULL_BAD_PRESEED_DIRECTORY')
@@ -44,20 +44,53 @@ def verified_frozen_input(directory, name):
         owner = os.fstat(fd)
         need(os.path.samestat(owner, directory.lstat()) and owner.st_uid == os.getuid()
              and not owner.st_mode & 0o022, 'C11_FRESH_FULL_PRESEED_DIRECTORY_DRIFT')
-        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-                              dir_fd=fd), 'rb') as stream:
-            before = os.fstat(stream.fileno())
-            need(stat.S_ISREG(before.st_mode) and before.st_uid == owner.st_uid
-                 and before.st_nlink == 1 and not before.st_mode & 0o022
-                 and 0 < before.st_size <= 200_000_000, 'C11_FRESH_FULL_BAD_PRESEED_FILE')
-            value = file_digest(stream, 'sha256').hexdigest()
-            after = os.fstat(stream.fileno())
-        same = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        pin = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns, x.st_mode)
-        need(pin(before) == pin(after) == pin(same) and os.path.samestat(owner, directory.lstat()),
-             'C11_FRESH_FULL_PRESEED_FILE_DRIFT')
-        need(value == INPUT_PINS[name], 'C11_FRESH_FULL_PRESEED_DIGEST_MISMATCH')
-        return directory / name
+        out = None
+        created = None
+        try:
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                                  dir_fd=fd), 'rb') as stream:
+                before = os.fstat(stream.fileno())
+                need(stat.S_ISREG(before.st_mode) and before.st_uid == owner.st_uid
+                     and before.st_nlink == 1 and not before.st_mode & 0o022
+                     and 0 < before.st_size <= 200_000_000, 'C11_FRESH_FULL_BAD_PRESEED_FILE')
+                if destination is not None:
+                    need(isinstance(destination, Path) and destination.is_absolute()
+                         and destination.parent.resolve() == destination.parent,
+                         'C11_FRESH_FULL_BAD_SCRATCH_DESTINATION')
+                    out = os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                                            os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'wb')
+                    created = os.fstat(out.fileno())
+                value = sha256()
+                count = 0
+                for block in iter(lambda: stream.read(1_048_576), b''):
+                    count += len(block)
+                    need(count <= before.st_size, 'C11_FRESH_FULL_PRESEED_FILE_DRIFT')
+                    value.update(block)
+                    if out is not None:
+                        out.write(block)
+                after = os.fstat(stream.fileno())
+                same = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                pin = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns, x.st_mode)
+                need(count == before.st_size and pin(before) == pin(after) == pin(same)
+                     and os.path.samestat(owner, directory.lstat()), 'C11_FRESH_FULL_PRESEED_FILE_DRIFT')
+                need(value.hexdigest() == INPUT_PINS[name], 'C11_FRESH_FULL_PRESEED_DIGEST_MISMATCH')
+                if out is not None:
+                    out.flush()
+                    os.fchmod(out.fileno(), 0o444)
+                    os.fsync(out.fileno())
+                    need(os.path.samestat(created,destination.lstat()), 'C11_FRESH_FULL_SCRATCH_REPLACED')
+            return destination if destination is not None else directory / name
+        except BaseException:
+            if created is not None:
+                try:
+                    if os.path.samestat(created,destination.lstat()):
+                        destination.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+        finally:
+            if out is not None:
+                out.close()
     finally:
         os.close(fd)
 
@@ -171,8 +204,13 @@ def approved_a1_graph(base, exact):
     need(all(tuple(sha256(show(rev,p)).hexdigest() for rev in (base,exact)) == A1_DIAGNOSTIC_SCOPE[p]
              for p in changed), 'C11_FRESH_FULL_SOURCE_LEAF_DIGEST_MISMATCH')
     need(all(show(base,p) == show(exact,p) for p in INPUTS + (
-        'hosted_worker/fetch_release_fixture.py','hosted_worker/run-github-replay.sh',
+        'hosted_worker/run-github-replay.sh',
     )), 'C11_FRESH_FULL_FIXTURE_OR_RUNNER_CHANGED')
+    fetch = 'hosted_worker/fetch_release_fixture.py'
+    before, after = show(base,fetch),show(exact,fetch)
+    anchor=b'    if url not in REVIEWED or re.fullmatch'
+    need(before==after or (before.count(anchor)==1 and after==before.replace(anchor, FETCH_PRESEED_HOOK+anchor)),
+         'C11_FRESH_FULL_FIXTURE_OR_RUNNER_CHANGED')
     old,new = checkout(base),checkout(exact)
     receipt = 'hosted_worker/source/c11_owned_modules/entry_verdict_receipt.py'
     holding = 'hosted_worker/source/c11_worker/causal_exit_basis.py'
@@ -198,3 +236,24 @@ def approved_a1_graph(base, exact):
             unresolved.append(flag)
         graph[root]={'changed':sorted(leaves),'unchanged_ambiguous':sorted(unresolved)}
     return sha256(canon(graph)).hexdigest()
+
+
+# The only authorized fetch difference: exact workflow-only preseed ownership; no added URL.
+FETCH_PRESEED_HOOK = b'''    import os
+    seed = os.environ.get('C11_FRESH_FULL_PRESEED')
+    name = url.removeprefix(ROOT)
+    if seed is not None and name in (
+            'c11-october-primary-day-00-v1.tar', 'c11-nov-16-source-shards-v1.tar',
+            'c11-nov-16-original-oi-inputs-v1.tar'):
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from c11_fresh_full_contract import INPUT_PINS, verified_frozen_input
+            if url != ROOT+name or INPUT_PINS.get(name) != pin:
+                raise ValueError('C11_FRESH_FULL_FIXTURE_PIN_MISMATCH')
+            verified_frozen_input(Path(seed), name, target.absolute())
+            print('C11_FRESH_FULL_PRESEED_VERIFIED', name, flush=True)
+            return 0
+        except (OSError, ValueError):
+            print('C11_FRESH_FULL_PRESEED_REFUSED', name, file=sys.stderr)
+            return 1
+'''

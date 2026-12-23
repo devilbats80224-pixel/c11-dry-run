@@ -409,6 +409,7 @@ jobs:
       merge_sha: ${{ steps.exact_commit.outputs.merge_sha }}
       startup_sha: ${{ steps.local_startup.outputs.startup_sha }}
       launch_snapshot: ${{ steps.exact_commit.outputs.launch_snapshot }}
+      image: ${{ steps.exact_commit.outputs.image }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -468,6 +469,10 @@ jobs:
           manifest=$(sha256sum "$RUNNER_TEMP/c11-artifact/SHA256SUMS" | awk '{print $1}')
           printf '%s\n' "$manifest" | grep -Ex '[0-9a-f]{64}'
           echo "launch_snapshot=$exact:$manifest" >> "$GITHUB_OUTPUT"
+          image="$(cat "$RUNNER_TEMP/c11-artifact/image.iid")"
+          printf '%s\n' "$image" | grep -Ex 'sha256:[0-9a-f]{64}'
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          python3 -B hosted_worker/c11_fresh_full_actions.py builder "$RUNNER_TEMP/c11-artifact"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: c11-arm64-replay-image
@@ -531,6 +536,7 @@ jobs:
     outputs:
       archived_sha: ${{ steps.proof.outputs.archived_sha }}
       archive_mode: ${{ steps.proof.outputs.archive_mode }}
+      fresh_full_graph: ${{ steps.proof.outputs.fresh_full_graph }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -544,6 +550,7 @@ jobs:
           log="$RUNNER_TEMP/c11-archive-proof.log"
           if ! { python3 -B hosted_worker/test_c11_archival_reuse.py &&
             python3 -B hosted_worker/test_c11_fresh_modeled_receipt.py &&
+            python3 -B hosted_worker/test_c11_fresh_full_contract.py &&
             python3 -B hosted_worker/c11_archival_reuse.py "$GITHUB_SHA"; } >"$log" 2>&1; then
             {
               echo '### Archived market coverage unavailable for this PR'
@@ -556,6 +563,25 @@ jobs:
             exit 1
           fi
           cat "$log"
+  frozen-history-inputs:
+    name: C11 exact frozen-history input fanout
+    needs: archival-market-proof
+    if: needs.archival-market-proof.outputs.archive_mode == 'fresh-full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Transfer the existing three sealed fixtures once for this attempt
+        run: python3 -B hosted_worker/c11_fresh_full_actions.py seed "$RUNNER_TEMP/c11-frozen-history"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c11-fresh-full-frozen-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c11-frozen-history
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
   packaged-proof:
     name: C11 packaged Worker proof
     needs: [verified-snapshot, build-image]
@@ -578,8 +604,8 @@ jobs:
           test -n "$C11_LAUNCH_SNAPSHOT"
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-packaged-proof" build-proof "$RUNNER_TEMP/c11-artifact"
   hosted-case:
-    needs: [build-image, verified-snapshot, archival-market-proof]
-    if: needs.verified-snapshot.outputs.reused == '' && needs.archival-market-proof.result == 'success'
+    needs: [build-image, verified-snapshot, archival-market-proof, frozen-history-inputs]
+    if: ${{ !cancelled() && needs.build-image.result == 'success' && needs.verified-snapshot.result == 'success' && needs.verified-snapshot.outputs.reused == '' && needs.archival-market-proof.result == 'success' && (needs.archival-market-proof.outputs.archive_mode != 'fresh-full' || needs.frozen-history-inputs.result == 'success') }}
     name: C11 replay (${{ matrix.case }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -596,6 +622,12 @@ jobs:
         with:
           name: c11-arm64-replay-image
           path: ${{ runner.temp }}/c11-artifact
+      - name: Fan out the same attempt's frozen source assets for full history
+        if: needs.archival-market-proof.outputs.archive_mode == 'fresh-full' && contains(fromJSON('["cached-stale","cached-blank","pinned-remote-stale","auto-stale","prepared-return","early-roster-return","mixed-blank","mixed-unusable","warm-terminal-gap"]'), matrix.case)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: c11-fresh-full-frozen-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c11-frozen-history
       - name: Replay the same verified C11 artifact
         env:
           REPLAY_CASE: ${{ matrix.case }}
@@ -603,12 +635,23 @@ jobs:
           C11_ARCHIVED_MARKET_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
           ARCHIVE_MODE: ${{ needs.archival-market-proof.outputs.archive_mode }}
           C11_FRESH_MODELED_RECEIPTS: ${{ runner.temp }}/c11-current-modeled
+          C11_FRESH_FULL_GRAPH: ${{ needs.archival-market-proof.outputs.fresh_full_graph }}
+          C11_BUILDER_IMAGE: ${{ needs.build-image.outputs.image }}
         run: |
           test "$GITHUB_SHA" = "$C11_ARCHIVED_MARKET_SHA"
           test -n "$C11_LAUNCH_SNAPSHOT"
           case "$ARCHIVE_MODE" in
             reuse) ;;
             fresh-modeled) export C11_FRESH_MODELED_SHA="$GITHUB_SHA" ;;
+            fresh-full)
+              unset C11_ARCHIVED_MARKET_SHA C11_FRESH_MODELED_SHA
+              case "$REPLAY_CASE" in
+                cached-stale|cached-blank|pinned-remote-stale|auto-stale|prepared-return|early-roster-return|mixed-blank|mixed-unusable|warm-terminal-gap)
+                  export C11_FRESH_FULL_PRESEED="$RUNNER_TEMP/c11-frozen-history"
+                  python3 -B hosted_worker/c11_fresh_full_actions.py matrix "$REPLAY_CASE"
+                  ;;
+              esac
+              ;;
             *) exit 64 ;;
           esac
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-worker" "$REPLAY_CASE" "$RUNNER_TEMP/c11-artifact"
@@ -630,7 +673,10 @@ jobs:
           sh hosted_worker/run-github-replay.sh "$RUNNER_TEMP/c11-restart-worker" warm "$RUNNER_TEMP/c11-artifact"
   hosted-worker:
     name: ARM64 full C11 Worker replay
-    needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof]
+    needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof, frozen-history-inputs]
+    permissions:
+      contents: read
+      actions: read
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     outputs:
       verified_merge_sha: ${{ steps.verified.outputs.merge_sha }}
@@ -639,6 +685,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Read fresh modeled partition receipts from this exact attempt
         if: needs.archival-market-proof.outputs.archive_mode == 'fresh-modeled'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -658,6 +705,11 @@ jobs:
           BUILT_SHA: ${{ needs.build-image.outputs.merge_sha }}
           ARCHIVED_SHA: ${{ needs.archival-market-proof.outputs.archived_sha }}
           ARCHIVE_MODE: ${{ needs.archival-market-proof.outputs.archive_mode }}
+          FROZEN_RESULT: ${{ needs.frozen-history-inputs.result }}
+          C11_FRESH_FULL_GRAPH: ${{ needs.archival-market-proof.outputs.fresh_full_graph }}
+          C11_BUILDER_IMAGE: ${{ needs.build-image.outputs.image }}
+          C11_LAUNCH_SNAPSHOT: ${{ needs.build-image.outputs.launch_snapshot }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           verify_archive_scope() {
             test "$ARCHIVED_SHA" = "$GITHUB_SHA" || return 1
@@ -666,6 +718,10 @@ jobs:
               fresh-modeled)
                 test -z "$REUSE_SHA" && test "$CASE_RESULT" = success &&
                 python3 -I -B hosted_worker/c11_fresh_modeled_receipt.py verify "$GITHUB_SHA" "$RUNNER_TEMP/c11-fresh-modeled" "$GITHUB_RUN_ATTEMPT"
+                ;;
+              fresh-full)
+                test -z "$REUSE_SHA" && test "$CASE_RESULT" = success && test "$FROZEN_RESULT" = success &&
+                python3 -B hosted_worker/c11_fresh_full_actions.py verify
                 ;;
               *) return 1 ;;
             esac
