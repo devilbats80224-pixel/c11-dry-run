@@ -252,10 +252,39 @@ class OrdinarySelection(unittest.TestCase):
                     self.assertEqual(enroll.legacy_exact(one,two,wanted),{n})
                     os.rename(n,n,src_dir_fd=one,dst_dir_fd=two)
                     self.assertEqual(enroll.legacy_exact(one,two,wanted),set())
+                    original=[(archive/n).stat().st_dev,(archive/n).stat().st_ino]
+                    review="a"*64
+                    pending=dict(schema="C11_ORDINARY_OWNER_ENTRY_PREPARING_V1",review_sha=review,
+                                 incumbent=[22,99],original_aliases={n:original})
+                    self.assertEqual(enroll.check_resume_custody(pending,review,[22,99],one,two,wanted),set())
+                    for process in ([23,99],[22,100]):
+                        with self.assertRaises(PermissionError):
+                            enroll.check_resume_custody(pending,review,process,one,two,wanted)
+                        self.assertEqual((archive/n).stat().st_ino,original[1])
+                    same=archive/"foreign"
+                    same.write_bytes(b"exact")
+                    os.replace(same,archive/n)
+                    foreign_inode=(archive/n).stat().st_ino
+                    self.assertNotEqual(foreign_inode,original[1])
+                    with self.assertRaises(PermissionError):
+                        enroll.check_resume_custody(pending,review,[22,99],one,two,wanted)
+                    self.assertEqual((archive/n).stat().st_ino,foreign_inode)
                     (active/n).write_bytes(b"duplicate")
                     with self.assertRaises(PermissionError):enroll.legacy_exact(one,two,wanted)
             finally:
                 os.close(two);os.close(one)
+
+    def test_eligible_legacy_scheduled_invocation_refuses(self):
+        from types import SimpleNamespace
+        from runtime_support.paper import a1_ordinary_owner_enroll as enroll
+        def run(argv, **kwargs):
+            if argv[1] in ("list-unit-files","list-units"):
+                return SimpleNamespace(stdout=b"a1-c11-proof.service enabled\n")
+            self.assertTrue(argv[-1].endswith("proof.service"))
+            return SimpleNamespace(stdout=b"ExecStart=/protected/a1-fresh-start-295.pyz --native-supervisor-start\n")
+        with patch.object(enroll.subprocess,"run",side_effect=run):
+            with self.assertRaises(PermissionError):
+                enroll.legacy_scheduler_snapshot()
 
     def test_busy_real_ofd_and_no_profile_replacement(self):
         # Real kernel flock over two separately opened descriptors, with only

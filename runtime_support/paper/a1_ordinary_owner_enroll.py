@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 
 from . import a1_ordinary_release_selection as change
@@ -38,6 +39,59 @@ def _legacy_operation_running():
     return False
 
 
+def legacy_scheduler_snapshot():
+    """Read enrolled owner scheduler surfaces without running any service.
+
+    A root-bound review must identify the complete eligible owner launch
+    surface. This checks concrete fixed systemd/cron paths and running legacy
+    operations; it cannot identify arbitrary root-owned shell programs.
+    """
+    systemctl="/usr/bin/systemctl"
+    unit=re.compile(r"(?:[A-Za-z0-9_@.-]*)(?:c11|freqtrade|oi20|paper)(?:[A-Za-z0-9_@.-]*)[.](?:service|timer)",re.ASCII)
+    flags=(b"--native-supervisor-start",b"--prepare-native-epoch")
+    def command(args):
+        out=subprocess.run((systemctl,*args),capture_output=True,check=True,timeout=7,
+                           env={"PATH":"/usr/bin:/bin","LANG":"C"}).stdout
+        require(len(out)<=1024*1024)
+        return out
+
+    sources=(
+        command(("list-unit-files","--type=service","--type=timer","--no-legend","--no-pager")),
+        command(("list-units","--all","--type=service","--type=timer","--plain","--no-legend","--no-pager")),
+    )
+    names=set()
+    for src in sources:
+        for line in src.decode("utf-8").splitlines():
+            fields=line.split()
+            if fields and unit.fullmatch(fields[0].lower()):
+                names.add(fields[0])
+    require(len(names)<=64)
+    state={}
+    for name in sorted(names):
+        body=command(("show","--no-pager","--property=Id,UnitFileState,ActiveState,Triggers,ExecStart,ExecStartPre,ExecStartPost,ExecCondition",name))
+        require(not (b"ExecStart" in body and any(x in body for x in flags)))
+        state[name]=change.digest(body)
+    crons=[Path("/etc/crontab")]
+    sibling=Path("/etc/cron.d")
+    if sibling.is_dir():
+        crons+=sorted(sibling.iterdir())
+    require(len(crons)<=128)
+    for p in crons:
+        try:
+            fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd,"rb") as handle:
+            st=os.fstat(handle.fileno())
+            require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and 0<=st.st_size<=65536)
+            raw=handle.read(65537)
+            require(len(raw)==st.st_size and change._identity(st)==change._identity(p.lstat())
+                    and not any(x in raw for x in flags))
+            state[str(p)]=change.digest(raw)
+    require(not _legacy_operation_running())
+    return change.digest(change.canonical(state))
+
+
 def _root_program(directory,name,wanted,modes=(0o400,0o444)):
     fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory)
     with os.fdopen(fd,"rb") as file:
@@ -50,16 +104,52 @@ def _root_program(directory,name,wanted,modes=(0o400,0o444)):
         return change._identity(st)
 
 
-def legacy_exact(active,archived,wanted):
+def legacy_exact(active,archived,wanted,original=None):
     """Classify old launch aliases only; archive recovery never resumes an epoch."""
     require(type(wanted) is dict and 0<len(wanted)<=64 and all(
             type(n) is str and LEGACY.fullmatch(n) and change.is_hex(h) for n,h in wanted.items()))
     active_names={n for n in os.listdir(active) if LEGACY.fullmatch(n)}
     stored_names=set(os.listdir(archived))
     require(active_names.isdisjoint(stored_names) and active_names|stored_names==set(wanted))
+    if original is not None:
+        require(type(original) is dict and set(original)==set(wanted))
     for name in sorted(wanted):
-        _root_program(active if name in active_names else archived,name,wanted[name])
+        identity=_root_program(active if name in active_names else archived,name,wanted[name])
+        if original is not None:
+            require(type(original[name]) is list and len(original[name])==2
+                    and all(type(x) is int and x>0 for x in original[name])
+                    and list(identity[:2])==original[name])
     return active_names
+
+
+def incumbent_observation(plan):
+    def inspect():
+        item,=json.loads(_call(("inspect","--type","container",plan["running_cid"])))
+        require(item["Id"]==plan["running_cid"] and item["Image"]==plan["running_image"]
+                and item["State"]["Running"] is True and type(item["State"]["Pid"]) is int
+                and item["State"]["Pid"]>1 and item["RestartCount"]==0
+                and item["HostConfig"]["RestartPolicy"]["Name"]=="no")
+        return item["State"]["Pid"]
+    pid=inspect()
+    p=Path("/proc")/str(pid)/"stat"
+    def started():
+        fields=p.read_text().rsplit(") ",1)
+        require(len(fields)==2 and fields[0].split(" ",1)[0]==str(pid))
+        ticks=int(fields[1].split()[19])
+        require(ticks>0)
+        return ticks
+    ticks=started()
+    require(inspect()==pid and started()==ticks)
+    return [pid,ticks]
+
+
+def check_resume_custody(record, review_sha, observed, active, archived, wanted):
+    require(type(record) is dict and set(record)=={"schema","review_sha","incumbent","original_aliases"}
+            and record["schema"]=="C11_ORDINARY_OWNER_ENTRY_PREPARING_V1"
+            and record["review_sha"]==review_sha and record["incumbent"]==observed
+            and type(record["incumbent"]) is list and len(record["incumbent"])==2
+            and all(type(x) is int and x>0 for x in record["incumbent"]))
+    return legacy_exact(active,archived,wanted,record["original_aliases"])
 
 
 def enroll(*, resume):
@@ -70,11 +160,11 @@ def enroll(*, resume):
         exact_owner_directory(home)
         raw,plan=small_approval(home,PLAN)
         require(set(plan)=={"schema","package_sha","installed_sha","running_cid","running_image",
-                            "legacy_hashes","recovery_evidence_sha"} and plan["schema"]=="C11_ORDINARY_OWNER_ENTRY_ENROLLMENT_V1"
-            and all(change.is_hex(plan[k]) for k in ("package_sha","installed_sha","running_cid","recovery_evidence_sha"))
+                            "legacy_hashes","recovery_evidence_sha","legacy_scheduler_sha"} and plan["schema"]=="C11_ORDINARY_OWNER_ENTRY_ENROLLMENT_V1"
+            and all(change.is_hex(plan[k]) for k in ("package_sha","installed_sha","running_cid","recovery_evidence_sha","legacy_scheduler_sha"))
             and type(plan["running_image"]) is str and plan["running_image"].startswith("sha256:")
             and change.is_hex(plan["running_image"][7:]))
-        pending={"schema":"C11_ORDINARY_OWNER_ENTRY_PREPARING_V1","review_sha":change.digest(raw)}
+        review_sha=change.digest(raw)
         old,_=change._read(home,change.PROFILE)
         require(change.digest(old)==plan["installed_sha"])
         old_body=json.loads(old)
@@ -86,14 +176,30 @@ def enroll(*, resume):
                 and body["old_image"]==old_body["worker_image"] and body["old_profile_sha"]==old_body["profile_sha256"]
                 and all(change.is_hex(body[k]) for k in ("prestop_restore_sha","old_fresh_proof_sha"))
                 and body["activation_authorized"] is False)
+        require(legacy_scheduler_snapshot()==plan["legacy_scheduler_sha"])
         if resume:
-            require(small_approval(home,PENDING)[1]==pending and change._named_exists(home,change.LOCK))
+            pending=small_approval(home,PENDING)[1]
+            require(change._named_exists(home,change.LOCK))
         else:
             require(not any(change._named_exists(home,n) for n in (FENCE,PENDING,PACKAGE,change.LOCK)))
             require(Path(sys.argv[0])==change.INSTALL/STAGED)
             _root_program(home,STAGED,plan["package_sha"],(0o444,))
-            # Root-owned directory and exclusive creation serialize bootstrap
-            # before normal launch packages can recognize an enrolled guard.
+            live=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            try:
+                exact_owner_directory(live)
+                wanted=plan["legacy_hashes"]
+                require(type(wanted) is dict and 0<len(wanted)<=64 and all(
+                        type(n) is str and LEGACY.fullmatch(n) and change.is_hex(h) for n,h in wanted.items()))
+                active={n for n in os.listdir(live) if LEGACY.fullmatch(n)}
+                require(active==set(wanted) and not change._named_exists(live,RETIRED)
+                        and not _legacy_operation_running())
+                original_aliases={n:list(_root_program(live,n,wanted[n])[:2]) for n in sorted(active)}
+                pending=dict(schema="C11_ORDINARY_OWNER_ENTRY_PREPARING_V1",review_sha=review_sha,
+                             incumbent=incumbent_observation(plan),original_aliases=original_aliases)
+            finally:
+                os.close(live)
+            # Exact original process and physical aliases must be durable
+            # before the first rename. Crash before PENDING safely refuses.
             holder=os.open(change.LOCK,os.O_RDONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o400,dir_fd=home)
             try:
                 os.fchmod(holder,0o400);os.fsync(holder)
@@ -109,37 +215,40 @@ def enroll(*, resume):
             _root_program(root,current,plan["package_sha"],(0o444,))
             if current==PACKAGE:
                 require(not change._named_exists(root,STAGED))
+            original=incumbent_observation(plan)
+            require(pending.get("review_sha")==review_sha and pending.get("incumbent")==original
+                    and legacy_scheduler_snapshot()==plan["legacy_scheduler_sha"])
             live=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
             try:
                 exact_owner_directory(live)
-                try:
+                if not change._named_exists(live,RETIRED):
+                    wanted=plan["legacy_hashes"]
+                    require({n for n in os.listdir(live) if LEGACY.fullmatch(n)}==set(wanted)
+                            and {n:list(_root_program(live,n,wanted[n])[:2]) for n in wanted}==pending["original_aliases"])
                     os.mkdir(RETIRED,0o700,dir_fd=live)
                     os.fsync(live)
-                except FileExistsError:
+                else:
                     require(resume)
                 saved=os.open(RETIRED,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=live)
                 try:
                     exact_owner_directory(saved)
-                    active=legacy_exact(live,saved,plan["legacy_hashes"])
+                    active=check_resume_custody(pending,review_sha,original,live,saved,plan["legacy_hashes"])
                     require(not _legacy_operation_running())
-                    def observed():
-                        item,=json.loads(_call(("inspect","--type","container",plan["running_cid"])))
-                        require(item["Id"]==plan["running_cid"] and item["Image"]==plan["running_image"]
-                                and item["State"]["Running"] is True and item["State"]["Pid"]>1
-                                and item["RestartCount"]==0 and item["HostConfig"]["RestartPolicy"]["Name"]=="no")
-                        return item["State"]["Pid"],item["RestartCount"]
-                    original=observed()
                     for n in sorted(active):
                         check()
                         id0=_root_program(live,n,plan["legacy_hashes"][n])
-                        require(not change._named_exists(saved,n) and not _legacy_operation_running())
+                        require(list(id0[:2])==pending["original_aliases"][n]
+                                and not change._named_exists(saved,n) and not _legacy_operation_running()
+                                and incumbent_observation(plan)==original)
                         os.rename(n,n,src_dir_fd=live,dst_dir_fd=saved)
                         os.fsync(saved);os.fsync(live)
                         got=_root_program(saved,n,plan["legacy_hashes"][n])
                         require(got[:2]==id0[:2])
-                    require(not legacy_exact(live,saved,plan["legacy_hashes"]))
+                    require(not check_resume_custody(
+                        pending,review_sha,incumbent_observation(plan),live,saved,plan["legacy_hashes"]))
                     require_no_legacy_launch_entry()
-                    require(observed()==original and change._read(root,change.PROFILE)[0]==old)
+                    require(legacy_scheduler_snapshot()==plan["legacy_scheduler_sha"])
+                    require(incumbent_observation(plan)==original and change._read(root,change.PROFILE)[0]==old)
                     if current==STAGED:
                         require(not change._named_exists(root,PACKAGE))
                         os.rename(STAGED,PACKAGE,src_dir_fd=root,dst_dir_fd=root)
@@ -153,7 +262,7 @@ def enroll(*, resume):
                         require(resume and change._read(root,FENCE)[0]==record)
                     os.fsync(root)
                     check()
-                    require(change._read(root,FENCE)[0]==record and observed()==original)
+                    require(change._read(root,FENCE)[0]==record and incumbent_observation(plan)==original)
                     # Preserve immutable intent as audit after the enrolled
                     # record is durable. It never grants a launch or profile swap.
                     return dict(legacy_archived=len(plan["legacy_hashes"]),incumbent_unchanged=True,
