@@ -5,7 +5,7 @@ import math
 import sqlite3
 import time
 
-from entry_verdict_receipt import ADMISSION, ORDER_FACT, publish
+from entry_verdict_receipt import ADMISSION, ORDER_FACT, publish, publish_order_detail
 
 from c11_native_runner_v1 import C11PreAmountOfflineRunnerV1, SyntheticExchange
 from c11_native_rules import ceil_tick, paper_entry
@@ -159,9 +159,11 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         order_end = active_end
         if trace is not None and trace['pair'] == pair and trace['end'] is not None:
             order_end = trace['end']
-        def denied(reason):
+        def denied(reason, detail=None):
             if self.config.get('dry_run') is True:
                 publish(pair, order_end, 'order', reason, enter_tag)
+                if detail is not None:
+                    publish_order_detail(pair, order_end, reason, detail, enter_tag)
             return False
 
         # The parent native method's strategy callbacks can fall back to the
@@ -176,7 +178,7 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         # the next interval's state on behalf of a cached previous signal.
         if enter_tag == 'c11_primary' and order_end != active_end:
             return denied('ENTRY_CACHED_SIGNAL_NOT_CURRENT')
-        first = [None]
+        first = [None, None]
         token = ORDER_FACT.set(first if enter_tag=='c11_primary' else None)
         try:
             if enter_tag=='c11_nw5':
@@ -190,7 +192,7 @@ class C11NativePaperRunner(C11PreAmountOfflineRunnerV1):
         if facts is None or features is None or facts.pair != pair:
             return denied(first[0] or ('ENTRY_FACTS_PAIR_MISMATCH' if (
                 enter_tag=='c11_primary' and facts is not None and features is not None and facts.pair != pair)
-                else 'ENTRY_FACTS_UNAVAILABLE'))
+                else 'ENTRY_FACTS_UNAVAILABLE'), first[1])
         order_end = facts.decision_ms
         exchange = self.exchange
         native_market = type(exchange) is C11PaperExchange

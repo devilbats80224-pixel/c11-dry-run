@@ -14,7 +14,7 @@ from archived_routes import MatureState, advance_mature, contour_exit, queued_ex
 from atr_component import ATRState, ceil_tick, close_update, initial
 from bridge_protocol import Refused, need
 from causal_bars import FIVE, HOUR, MINUTE, QUARTER
-from entry_verdict_receipt import unavailable_order_fact
+from entry_verdict_receipt import HoldingBindingDiagnostics, unavailable_order_fact
 from firstproof import should_exit
 from guard_state_v2 import Guard
 from hour_stage import transport
@@ -206,6 +206,7 @@ def expired_early2_context(state,E,now,supplemental):
 
 class NativeHoldingEvidence:
     def __init__(self, weak_reader):
+        self._holding_binding_diagnostics = HoldingBindingDiagnostics()
         self.weak_reader=weak_reader
 
     def _weak(self,bot,trade,entry,E,deadline):
@@ -363,8 +364,9 @@ class NativeHoldingEvidence:
         reference=[o.order_id for o in trade.orders if o.ft_order_side=='buy']
         if len(reference)!=1:
             return None
-        binding=sha256(json.dumps([trade.id,trade.pair,reference[0],entered,qty,
-            trade.open_rate,hard,buffer,meta['tick'],supp],allow_nan=False).encode()).hexdigest()
+        binding_parts=[trade.id,trade.pair,reference[0],entered,qty,
+            trade.open_rate,hard,buffer,meta['tick'],supp]
+        binding=sha256(json.dumps(binding_parts,allow_nan=False).encode()).hexdigest()
         db=store.db
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS c11_holding '
@@ -372,8 +374,11 @@ class NativeHoldingEvidence:
         if first_open!=entered:
             binding=sha256(f'{binding}:post-fill:{first_open}'.encode()).hexdigest()
         saved=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade.id,)).fetchone()
-        if saved is not None and saved[0]!=binding:
-            return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_HOLDING_BINDING_MISMATCH')
+        if saved is not None:
+            detail=self._holding_binding_diagnostics.detail(saved[0],binding,binding_parts,
+                                                             None if first_open==entered else first_open)
+            if saved[0]!=binding:
+                return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_HOLDING_BINDING_MISMATCH', detail)
         state=Holding.restore(saved[1]) if saved else Holding.start(entered,trade.open_rate,hard)
         if not saved and first_open!=entered:
             state=replace(state, old=replace(state.old,last_E=first_open),

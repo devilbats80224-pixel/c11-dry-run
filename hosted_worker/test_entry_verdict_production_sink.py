@@ -50,6 +50,12 @@ try:
                 dict(invalid, reason="private runtime text"), dict(invalid, end_ms=end+1),
                 dict(invalid, phase="order")):
         assert not sink((json.dumps(bad)+"\n").encode())
+    reason = "ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE"
+    check = dict(schema="c11-entry-order-detail-v1", symbol="TAGLIKEUSDT", end_ms=end,
+                 observed_ms=end, reason=reason, detail="PRIMARY_DIRECT_INPUT_UNAVAILABLE")
+    for bad in (dict(check, detail="private runtime text"), dict(check, private="BLOCK_THIS"),
+                dict(check, end_ms=end+1), dict(check, reason="ENTRY_PRICE_MISMATCH")):
+        assert not sink((json.dumps(bad)+"\n").encode())
     # Call production routing with fake inputs on a disconnected fixture.
     # Each case must return before intent reservation or Exchange.create_order.
     key = "TAGLIKE/USDT:USDT"
@@ -104,5 +110,8 @@ order_expected = [("TAGLIKEUSDT", "order", stage) for stage in
                   ("ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE", "ENTRY_FACTS_ATR_UNAVAILABLE",
                    "ENTRY_FACTS_SIGNAL_CLOSE_UNAVAILABLE")]
 assert actual[2:] == order_expected, f"C11_ORDER_FACT_FIRST_DENIAL_MISSING expected={order_expected!r} actual={actual[2:]!r}"
-assert len(events) == 6, "C11_UNAPPROVED_DIAGNOSTIC_EVENT_REACHED_DOCKER"
+details = [x for x in events if x["schema"] == "c11-entry-order-detail-v1"]
+assert [(x["symbol"], x["reason"], x["detail"]) for x in details] == [
+    ("TAGLIKEUSDT", "ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE", "PRIMARY_DIRECT_INPUT_UNAVAILABLE")]
+assert len(events) == 7, "C11_UNAPPROVED_DIAGNOSTIC_EVENT_REACHED_DOCKER"
 print("C11_PACKAGED_PRODUCTION_CALLBACK_VERDICTS_SANITIZED_AND_VISIBLE")

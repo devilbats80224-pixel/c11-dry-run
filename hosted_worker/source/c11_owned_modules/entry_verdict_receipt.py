@@ -1,5 +1,7 @@
 """Passive, exact-owner entry diagnostics. No evaluation or I/O into trade state."""
+from collections import OrderedDict
 from contextvars import ContextVar
+from hashlib import sha256
 import json
 import time
 
@@ -110,12 +112,98 @@ def mark_primary(reason, force=False):
     if force or state[0] is None:
         state[0] = reason
 
-def unavailable_order_fact(reason):
+ORDER_DETAIL_BY_REASON = {
+    "ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE": frozenset((
+        "PRIMARY_DIRECT_INPUT_UNAVAILABLE", "PRIMARY_RECEIPT_BINDING_MISMATCH",
+        "PRIMARY_RECEIPT_NOT_CURRENT", "PRIMARY_CANDIDATE_MISSING",
+        "PRIMARY_RANK_UNVERIFIED", "PRIMARY_CANDIDATE_BINDING_MISMATCH",
+        "PRIMARY_RATIO_INVALID_OR_BELOW_THRESHOLD", "PRIMARY_CANDIDATE_LEASE_EXPIRED",
+    )),
+    "ENTRY_FACTS_INCUMBENT_HOLDING_BINDING_MISMATCH": frozenset((
+        "HOLDING_COMPONENT_BASELINE_UNAVAILABLE", "HOLDING_IDENTITY_CHANGED",
+        "HOLDING_ENTRY_CHANGED", "HOLDING_PROTECTION_CHANGED", "HOLDING_EPISODE_CHANGED",
+        "HOLDING_REPLAY_START_CHANGED", "HOLDING_MULTIPLE_GROUPS_CHANGED",
+        "HOLDING_UNCLASSIFIED",
+    )),
+}
+
+
+class HoldingBindingDiagnostics:
+    """Bounded in-process evidence only; no database schema or historical receipt changes."""
+    _categories = ("HOLDING_IDENTITY_CHANGED", "HOLDING_ENTRY_CHANGED",
+                   "HOLDING_PROTECTION_CHANGED", "HOLDING_EPISODE_CHANGED",
+                   "HOLDING_REPLAY_START_CHANGED")
+
+    def __init__(self):
+        self._verified = OrderedDict()
+
+    def detail(self, stored, current, parts, replay_start):
+        """Call only with the aggregate from a persisted read and its unchanged recomputation."""
+        try:
+            prior = self._verified.get(stored)
+            if stored == current and prior is not None:
+                return None
+            if stored != current and prior is None:
+                return "HOLDING_COMPONENT_BASELINE_UNAVAILABLE"
+            groups = (parts[:3], parts[3:6], parts[6:9], parts[9:], replay_start)
+            serialized = tuple(json.dumps(g, allow_nan=False).encode() for g in groups)
+            if any(len(x) > 16384 for x in serialized):
+                return "HOLDING_COMPONENT_BASELINE_UNAVAILABLE"
+            observed = tuple(sha256(b"c11-holding-diagnostic-v1:" + str(i).encode() + b":" + x).digest()
+                             for i, x in enumerate(serialized))
+            if stored == current:
+                self._verified[stored] = observed
+                self._verified.move_to_end(stored)
+                if len(self._verified) > 32:
+                    self._verified.popitem(last=False)
+                return None
+            changes = [cat for cat, a, b in zip(self._categories, prior, observed) if a != b]
+            return (changes[0] if len(changes) == 1 else
+                    "HOLDING_MULTIPLE_GROUPS_CHANGED" if changes else "HOLDING_UNCLASSIFIED")
+        except Exception:
+            # Diagnostic bookkeeping must never authorize or refuse a trade.
+            return "HOLDING_COMPONENT_BASELINE_UNAVAILABLE"
+
+
+def unavailable_order_fact(reason, detail=None):
     """Record one allowlisted first denial only for a bound native attempt."""
     state = ORDER_FACT.get()
     if state is not None and state[0] is None and type(reason) is str and reason in ORDER_FACT_REASONS:
         state[0] = reason
+        if len(state) > 1 and type(detail) is str and detail in ORDER_DETAIL_BY_REASON.get(reason, ()):
+            state[1] = detail
     return None
+
+
+DETAIL_SCHEMA = "c11-entry-order-detail-v1"
+
+
+def accepted_order_detail_event(row):
+    if type(row) is not dict or set(row) != {"schema", "symbol", "end_ms", "observed_ms", "reason", "detail"} or row["schema"] != DETAIL_SCHEMA:
+        return False
+    s, end, observed, reason, detail = (row[k] for k in ("symbol", "end_ms", "observed_ms", "reason", "detail"))
+    return (type(s) is str and s.endswith("USDT") and valid_base(s[:-4])
+            and type(end) is int and 0 < end < 2**63 and end % Q == 0
+            and type(observed) is int and 0 < observed < 2**63
+            and type(reason) is str and type(detail) is str
+            and detail in ORDER_DETAIL_BY_REASON.get(reason, ()))
+
+
+def publish_order_detail(pair, end, reason, detail, route):
+    if route != "c11_primary" or type(reason) is not str or type(detail) is not str or detail not in ORDER_DETAIL_BY_REASON.get(reason, ()):
+        return
+    key = identity(pair, end, Q)
+    if key is None:
+        return
+    try:
+        sink = DIAGNOSTIC_SINK.get()
+        if sink is not None:
+            row = dict(schema=DETAIL_SCHEMA, symbol=key[0], end_ms=key[1],
+                       observed_ms=time.time_ns() // 1_000_000, reason=reason, detail=detail)
+            sink((json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+    except Exception:
+        # A supplemental observation cannot affect the legacy denial.
+        pass
 
 
 def publish(pair, end, phase, reason, route="c11_primary"):

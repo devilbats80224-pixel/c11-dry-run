@@ -412,31 +412,41 @@ class PaperBot(C11PaperRecoveryRunner):
             # The synthetic direct runner does not use a strategy analyzed frame.
             inputs = self.primary_inputs(pair)
             if inputs is None:
-                unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+                unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE', 'PRIMARY_DIRECT_INPUT_UNAVAILABLE')
                 return None, None
             return self.policy.entry_facts(self, pair, inputs), inputs
 
         from C11NativePaperCandidate import PrimaryExecutionReceipt
         saved = trace['primary_receipt']
         now = time.time_ns()//1_000_000
+        reject = None
         if (type(saved) is not PrimaryExecutionReceipt or trace['pair'] != pair
-                or (saved.pair,saved.end)!=(pair,trace['end'])
-                or not saved.end <= now < saved.inputs['valid_until_ms']
+                or (saved.pair,saved.end)!=(pair,trace['end'])):
+            reject = 'PRIMARY_RECEIPT_BINDING_MISMATCH'
+        elif (not saved.end <= now < saved.inputs['valid_until_ms']
                 or now // 900_000 * 900_000 != saved.end):
-            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+            reject = 'PRIMARY_RECEIPT_NOT_CURRENT'
+        if reject is not None:
+            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE', reject)
             return None, None
         candidate = self.feed.candidate(pair)
-        if (candidate is None or not self.observed_ranked(candidate)
-                or (candidate.pair,candidate.symbol)!=(pair,saved.inputs['scope'].symbol)
-                or type(candidate.ratio) is not Decimal or not candidate.ratio.is_finite()
+        if candidate is None:
+            reject = 'PRIMARY_CANDIDATE_MISSING'
+        elif not self.observed_ranked(candidate):
+            reject = 'PRIMARY_RANK_UNVERIFIED'
+        elif (candidate.pair,candidate.symbol)!=(pair,saved.inputs['scope'].symbol):
+            reject = 'PRIMARY_CANDIDATE_BINDING_MISMATCH'
+        elif (type(candidate.ratio) is not Decimal or not candidate.ratio.is_finite()
                 or candidate.ratio < Decimal('.20')):
-            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+            reject = 'PRIMARY_RATIO_INVALID_OR_BELOW_THRESHOLD'
+        if reject is not None:
+            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE', reject)
             return None, None
         available = (candidate.expires_ns - time.monotonic_ns())//1_000_000
         # Use the original decision input unmodified; never reopen its window
         # on renewal or rerank, and never reacquire this already-seen frame.
         if available <= 0:
-            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE')
+            unavailable_order_fact('ENTRY_FACTS_PRIMARY_RECHECK_UNAVAILABLE', 'PRIMARY_CANDIDATE_LEASE_EXPIRED')
             return None, None
         inputs = dict(saved.inputs)
         inputs['valid_until_ms'] = min(inputs['valid_until_ms'], now+available)

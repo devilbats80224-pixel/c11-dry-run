@@ -39,6 +39,23 @@ def verified_digest(path):
 
 
 def fetch(url,pin,target):
+    import os
+    seed = os.environ.get('C11_FRESH_FULL_PRESEED')
+    name = url.removeprefix(ROOT)
+    if seed is not None and name in (
+            'c11-october-primary-day-00-v1.tar', 'c11-nov-16-source-shards-v1.tar',
+            'c11-nov-16-original-oi-inputs-v1.tar'):
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from c11_fresh_full_contract import INPUT_PINS, verified_frozen_input
+            if url != ROOT+name or INPUT_PINS.get(name) != pin:
+                raise ValueError('C11_FRESH_FULL_FIXTURE_PIN_MISMATCH')
+            verified_frozen_input(Path(seed), name, target.absolute())
+            print('C11_FRESH_FULL_PRESEED_VERIFIED', name, flush=True)
+            return 0
+        except (OSError, ValueError):
+            print('C11_FRESH_FULL_PRESEED_REFUSED', name, file=sys.stderr)
+            return 1
     if url not in REVIEWED or re.fullmatch('[a-f0-9]{64}',pin) is None:
         print('C11_FIXTURE_SOURCE_OR_PIN_UNREVIEWED',file=sys.stderr)
         return 1

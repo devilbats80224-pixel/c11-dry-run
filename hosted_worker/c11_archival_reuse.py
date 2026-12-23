@@ -769,6 +769,33 @@ def review_protected_volume_modeled_anchor(base):
                 attempt=attempt,image=image,build_job_id=builder_id,modeled=rows)
 
 
+def review_protected_fresh_full_anchor(anchor, tip):
+    """Promote only a genuinely merged same-tree full-history run, never a PR upload."""
+    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, BuildBinding, approved_a1_graph
+    from c11_fresh_full_actions import PASS, exact_job, marker, verify_actions
+    need(run('git','rev-parse',anchor+'^1').decode().strip()==A1_DIAGNOSTIC_BASE,
+         'ARCHIVE_FULL_PROMOTION_FIRST_PARENT')
+    graph=approved_a1_graph(A1_DIAGNOSTIC_BASE,anchor)
+    verify_scope(anchor,tip)
+    proof=review_remote_base(anchor,protected_tip=tip)
+    exact=proof['tested_source']; run_id=proof['baseline_run']; attempt=proof['baseline_attempt']
+    head=gh(f'actions/runs/{run_id}/attempts/{attempt}')['head_sha']
+    listed=gh(f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+    jobs=listed['jobs']
+    need(len(jobs)==listed['total_count']<=100,'ARCHIVE_FULL_PROMOTION_JOB_INVENTORY')
+    def read(job):
+        return run('gh','api','--allow-escape-sequences',API+'/actions/jobs/'+str(job)+'/logs').decode()
+    _,raw=exact_job(jobs,'ARM64 full C11 Worker replay',run_id,attempt,read,head,exact)
+    emitted=marker(raw,PASS)
+    row=BuildBinding(**emitted['build'])
+    need(row.merge==exact and row.tree==proof['baseline_tree'] and row.base==A1_DIAGNOSTIC_BASE
+         and row.run==run_id and row.attempt==attempt and row.graph==graph,
+         'ARCHIVE_FULL_PROMOTION_SCOPE_MISMATCH')
+    need(verify_actions(binding=row,head=head,status='completed',read=read)==emitted,
+         'ARCHIVE_FULL_PROMOTION_PROOF_MISMATCH')
+    return {'baseline_run':run_id,'baseline_attempt':attempt,'fresh_full_anchor':anchor}
+
+
 def anchor_through_protected_lineage(base, current_receipt):
     """Reuse fresh history only when the exact archived inputs still match."""
     if base==FRESH_ANCHOR:
@@ -782,6 +809,16 @@ def anchor_through_protected_lineage(base, current_receipt):
     lineage=run('git','rev-list','--first-parent',base).decode('ascii').splitlines()
     need(lineage and lineage[0]==base and lineage.count(FRESH_ANCHOR)==1,
          'ARCHIVE_LINEAGE_OUTSIDE_SUPPORTED_ANCHOR')
+    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
+    if A1_DIAGNOSTIC_BASE in lineage and (i:=lineage.index(A1_DIAGNOSTIC_BASE))>0:
+        successor=lineage[i-1]
+        try:
+            approved_a1_graph(A1_DIAGNOSTIC_BASE,successor)
+        except ValueError:
+            pass  # Not this reviewed transition; keep the original archive law.
+        else:
+            # Auth failures on the recognized transition must not fall back.
+            return review_protected_fresh_full_anchor(successor,base)
     try:
         verify_scope(FRESH_ANCHOR,base)
     except ValueError as error:
@@ -826,6 +863,20 @@ def review_fresh_history_anchor():
     return {'baseline_run':FRESH_RUN,'baseline_attempt':1}
 
 
+def select_archive_mode(base,exact):
+    """Does not weaken prior reuse: the exact reviewed new workflow runs all history fresh."""
+    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
+    try:
+        return archive_replay_mode(base,exact),None
+    except ValueError as failure:
+        if base != A1_DIAGNOSTIC_BASE or str(failure) not in (
+            'C11_DOC_FAST_ARCHIVE_FETCH_VALIDATION_CHANGED',
+            'C11_DOC_FAST_ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH',
+        ):
+            raise
+    return 'fresh-full',approved_a1_graph(base,exact)
+
+
 def main():
     try:
         exact=sys.argv[1]
@@ -840,7 +891,7 @@ def main():
         else:
             base=sys.argv[2]
         need(SHA.fullmatch(base) is not None,'ARCHIVE_BAD_BASE')
-        mode=archive_replay_mode(base,exact)
+        mode,graph=select_archive_mode(base,exact)
         proof=review_remote_base(base)
         anchor=anchor_through_protected_lineage(base,proof)
         prior_jobs(anchor)
@@ -848,7 +899,12 @@ def main():
         if current:
             with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as f:
                 f.write(f'archived_sha={exact}\narchive_mode={mode}\n')
-        print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'],mode)
+                if graph is not None:
+                    f.write(f'fresh_full_graph={graph}\n')
+        if mode=='fresh-full':
+            print('C11_PROTECTED_FRESH_FULL_REQUIRED',exact,graph)
+        else:
+            print('C11_PROTECTED_ARCHIVE_EVIDENCE_REBOUND',exact,anchor['baseline_run'],mode)
     except (ValueError,OSError,KeyError,IndexError,TypeError,subprocess.SubprocessError) as error:
         print('C11_NO_VALID_ARCHIVE_RECEIPTS',error,file=sys.stderr)
         return 2

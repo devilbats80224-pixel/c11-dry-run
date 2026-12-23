@@ -1,0 +1,18 @@
+# A1 diagnostics: exact fresh-full CI design (not merge evidence)
+
+The old archive classifier correctly refuses this candidate. The independently checked five C11 leaves reach October primary and its acceptance test, November continuous-primary, and November modeled paths. Preserve the existing byte/graph reuse routine for unaffected changes and the exact #296-only fresh-modeled route.
+
+## Admission and immutable fixtures
+
+1. Verify current protected main equals the candidate merge's first parent, verify same repository/main and exact synthetic merge/tree. Require the exact reviewed five before/after leaf SHA pairs and expected reachable graph; a label or candidate-generated declaration is not authority. Keep fixture/recipe/input and known import-resolution checks. Unknown source additions, graph drift, or wrong approved base fail.
+2. Single trusted hosted preseed job transfers the three already-approved immutable release tarballs once, verifying existing exact pins. Publish one attested same-run/attempt artifact. The 34 runners use known local names, verify digest and decision scope and share the staged November seed between continuous and modeled. No historical market-data query, regeneration, or HTTP fallback in fresh-full.
+3. Current runners fetch these tarballs unconditionally. Before enabling fresh-full, review a narrow host-only hook at the exact fetch boundary: open and copy only known preseeded exact bytes into each existing exclusive scratch input. Missing/wrong/tampered/alias/unknown refuses; retain the original approved path and all assertions for existing lanes. The workflow supplies one exact preseed context for only the historical matrix cases. The existing case runners remain unchanged; the narrowly checked shared fetch helper copies from a pinned FD and fails closed for these three protected source names.
+
+## Hosted exact proof
+
+- Build once in existing protected build-image. Expose its exact OCI ID in addition to the independently checked launch-manifest digest and candidate merge. Reuse the same-attempt sealed builder/fixture artifacts. No old image, reuse hit or release-focused-workflow substitution.
+- Existing 34-case ARM64 matrix and packaged proof stay required. Do not set the archived-SHA environment in fresh-full: existing authentic runner branch executes October day-zero in cached-stale, plus continuous-primary and modeled history in each of the existing eight partition cases. Preserve isolated same input/package and actual native runner assertions.
+- At required Worker rollup, bind the same-repository run/attempt and exact successful builder and nine named matrix jobs. Independently compare merge/tree/first parent, builder image ID, manifest, reviewed graph, frozen pins, unique expected actual stdout markers and trace digests. Require all 17 proof components and all existing build, matrix, packaged and formal required gates. Uploaded JSON and caller IDs alone are not evidence. The rollup obtains only exact same-run/attempt successful named job logs from Actions, normalizes timestamped stdout and validates launch image/graph/provenance against exact builder outputs.
+- For subsequent unaffected PRs, establish a protected post-merge promotion for the full result from same-repo merged PR, exact first parent, authenticated same-attempt builder and nine successful historical job logs, tested merge tree and immutable graph/fixture equivalence. Do not rely on a mutable ref, stale CI artifact, or a bare squash SHA.
+
+This branch wires the graph verifier, the one-transfer frozen fanout, the exact full receipt validator and the distinct first-parent protected promotion. Source and synthetic contract tests are not a passing hosted run. No deployment proof or authority is added.
