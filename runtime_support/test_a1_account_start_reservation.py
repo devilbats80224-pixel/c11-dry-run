@@ -193,4 +193,6 @@ def load_tests(loader, suite, pattern):
     """Extend the existing required packaged-owner regression, not the runner."""
     from runtime_support import test_a1_ordinary_release_selection
     suite.addTests(loader.loadTestsFromModule(test_a1_ordinary_release_selection))
+    from runtime_support import test_a1_ordinary_docker_access
+    suite.addTests(loader.loadTestsFromModule(test_a1_ordinary_docker_access))
     return suite

@@ -29,6 +29,7 @@ SIDECARS = {"trades.c11.paper.sqlite-wal", "trades.c11.paper.sqlite-shm"}
 PLAN = {
     "schema", "epoch", "old_cid", "old_installed_sha", "next_installed_sha", "old_fallback_sha",
     "final_archive_sha", "external_restore_sha", "daemon_pins", "owner_daemon", "entry_custody_sha", "backup_device_uuid",
+    "public_disjoint_sha",
 }
 
 
@@ -85,13 +86,16 @@ def instance_record(install_fd, expected_sha=None):
     # remains eligible. This check does not purport to constrain arbitrary root.
     expected = change.INSTALL / "ordinary-owner.pyz"
     require(row["package_path"] == str(expected) and Path(sys.argv[0]) == expected)
+    from .a1_ordinary_owner_migration import effective_package
+    package_sha, policy = effective_package(install_fd,raw)
     fd = os.open(expected, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as file:
         s = os.fstat(file.fileno())
         require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode))
                 == (0, 0, 0o444) and 0 < s.st_size <= 2 * 1024 * 1024)
-        require(change.digest(file.read(2 * 1024 * 1024 + 1)) == row["package_sha"]
+        require(change.digest(file.read(2 * 1024 * 1024 + 1)) == package_sha
                 and change._identity(s) == change._identity(expected.lstat()))
+    return policy
 
 
 def require_no_legacy_launch_entry():
@@ -176,17 +180,18 @@ def verify_quiescent_archive(state_fd, archive_fd, approval):
 
 def select(*, recover=False):
     """No CLI identities/paths, root review and current independent sources only."""
-    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+    from .a1_owner_daemon_inventory import (
                                            _path_components, check_retired_ordinary_scope)
     from .a1_supervisor_runtime import _call
-    from .a1_independent_restore_review import _source_read
+    from .a1_ordinary_docker_access import (disjoint_public_paper_digest,ordinary_snapshot,
+                                             require_ordinary_daemon,require_private_paper_custody)
 
     with change.release_serialization() as (root, lease), ExitStack() as close:
         receipt, plan = small_approval(root, POLICY)
         require(set(plan) == PLAN and plan["schema"] == "C11_ORDINARY_OWNER_RELEASE_REVIEW_V1"
                 and type(plan["epoch"]) is str and HEX32.fullmatch(plan["epoch"])
                 and all(change.is_hex(plan[k]) for k in ("old_cid", "old_installed_sha", "next_installed_sha",
-                        "old_fallback_sha", "final_archive_sha", "external_restore_sha", "entry_custody_sha")))
+                        "old_fallback_sha", "final_archive_sha", "external_restore_sha", "entry_custody_sha", "public_disjoint_sha")))
         current, identity = change._read(root, change.PROFILE)
         proposed, _ = change._read(root, NEXT)
         if recover:
@@ -235,10 +240,10 @@ def select(*, recover=False):
             require(change._read(root, POLICY)[0] == receipt
                     and change._same(ident, state_path.lstat())
                     and change._same(lock, os.stat("c11-paper.writer.lock", dir_fd=state, follow_symlinks=False)))
-            instance_record(root, plan["entry_custody_sha"])
+            access = instance_record(root, plan["entry_custody_sha"])
             require_no_legacy_launch_entry()
             daemon = plan["owner_daemon"]
-            require_fixed_cli_daemon(daemon, pins[daemon])
+            require_ordinary_daemon(daemon, pins[daemon], access)
             r, = json.loads(_call(("inspect", "--type", "container", plan["old_cid"])))
             require(r["Id"] == plan["old_cid"] and r["Image"] == old["worker_image"] and r["State"]["Running"] is False
                     and r["State"]["Status"] == "exited" and r["State"]["Pid"] == 0
@@ -248,13 +253,12 @@ def select(*, recover=False):
             roots = {p: Path("/proc") / str(p) / "root" for p in pins}
             chain = _path_components(roots[daemon], str(state_path))
             require(chain[-1] == (ident.st_dev, ident.st_ino))
-            st = installed_snapshot(pins)
+            st = ordinary_snapshot(pins,daemon)
             check_retired_ordinary_scope(st, namespace_roots=roots, state_ancestor_chain=chain,
                     protected={chain[-1]}, scoped_daemon=daemon, scoped_volume=account["Name"], predecessor=r["Id"])
-            for engine in st.values():
-                require(all(status not in ("created", "running", "restarting", "paused")
-                    for _, (status, mounts) in engine["containers"].items()
-                    if any(destination == "/c11-paper" for _, _, destination, _, _ in mounts)))
+            require_private_paper_custody(st,daemon)
+            require(disjoint_public_paper_digest(st,owner=daemon,namespace_roots=roots,state_chain=chain)
+                    ==plan["public_disjoint_sha"])
             config, = json.loads(_call(("image", "inspect", new["worker_image"])))
             require(config["Id"] == new["worker_image"] and config["Architecture"] == "arm64" and config["Os"] == "linux"
                     and config["Config"]["User"] == "1000:2000" and config["Config"]["Entrypoint"] ==
@@ -285,11 +289,10 @@ def select(*, recover=False):
                     and keys.get("CATALOG_SHA") == new["profile"]["catalog"]
                     and "AUTH_SHA" in keys and keys["AUTH_SHA"] is None
                     and not any(k.startswith("OPERATIONAL_") or k == "ACCOUNT_RESERVATION_SHA" for k in keys))
-            held = _source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
-            slots = _source_read(state_path/"intents.sqlite")[1]["active_slots"]
-            require(held == slots)
-            require(verify_quiescent_archive(state, archive, plan) == held)
-            require(installed_snapshot(pins) == st)
+            # Native files are checked byte-for-byte and the exact external
+            # restore attests their logical state. Never open the old WAL here.
+            verify_quiescent_archive(state, archive, plan)
+            require(ordinary_snapshot(pins,daemon) == st)
 
         if recover:
             return change.recover_verified_profile(root, lease, expected_old_sha=plan["old_installed_sha"],
@@ -317,17 +320,18 @@ def make_final_archive(root, verify_lease):
     This does not approve the archive, transfer any private data, or activate
     the next profile. External independent restore happens separately.
     """
-    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+    from .a1_owner_daemon_inventory import (
                                            _path_components, check_retired_ordinary_scope)
     from .a1_supervisor_runtime import _call
-    from .a1_independent_restore_review import _source_read
+    from .a1_ordinary_docker_access import (disjoint_public_paper_digest,ordinary_snapshot,
+                                             require_ordinary_daemon,require_private_paper_custody)
 
     plan_bytes, plan = small_approval(root, "ordinary-retirement-approval.json")
     require(set(plan) == {"schema", "epoch", "old_cid", "installed_sha", "daemon_pins", "owner_daemon",
-                          "entry_custody_sha"}
+                          "entry_custody_sha", "public_disjoint_sha"}
             and plan["schema"] == "C11_ORDINARY_OWNER_RETIREMENT_ARCHIVE_V1"
             and type(plan["epoch"]) is str and HEX32.fullmatch(plan["epoch"])
-            and all(change.is_hex(plan[k]) for k in ("old_cid", "installed_sha", "entry_custody_sha"))
+            and all(change.is_hex(plan[k]) for k in ("old_cid", "installed_sha", "entry_custody_sha", "public_disjoint_sha"))
             and type(plan["daemon_pins"]) is dict and all(type(k) is str and k.isascii() and k.isdigit()
                 and str(int(k)) == k and type(v) is list for k,v in plan["daemon_pins"].items())
             and type(plan["owner_daemon"]) is int)
@@ -367,7 +371,8 @@ def make_final_archive(root, verify_lease):
                     and change._read(root,change.PROFILE)[0]==installed
                     and change._same(state,state_path.lstat())
                     and change._same(lock,os.stat("c11-paper.writer.lock",dir_fd=source,follow_symlinks=False)))
-            require_fixed_cli_daemon(daemon,pins[daemon])
+            access=instance_record(root,plan["entry_custody_sha"])
+            require_ordinary_daemon(daemon,pins[daemon],access)
             old,=json.loads(_call(("inspect","--type","container",plan["old_cid"])))
             require(old["Id"]==plan["old_cid"] and old["Image"]==install["worker_image"]
                     and old["State"]["Status"]=="exited" and old["State"]["Running"] is False
@@ -378,14 +383,15 @@ def make_final_archive(root, verify_lease):
             roots={p:Path("/proc")/str(p)/"root" for p in pins}
             chain=_path_components(roots[daemon],str(state_path))
             require(chain[-1]==(state.st_dev,state.st_ino))
-            snapshot=installed_snapshot(pins)
+            snapshot=ordinary_snapshot(pins,daemon)
             check_retired_ordinary_scope(snapshot,namespace_roots=roots,state_ancestor_chain=chain,
                         protected={chain[-1]},scoped_daemon=daemon,scoped_volume=account["Name"],predecessor=old["Id"])
+            require_private_paper_custody(snapshot,daemon)
+            require(disjoint_public_paper_digest(snapshot,owner=daemon,namespace_roots=roots,state_chain=chain)
+                    ==plan["public_disjoint_sha"])
             return snapshot
 
         before=observe()
-        held=_source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
-        require(held==_source_read(state_path/"intents.sqlite")[1]["active_slots"])
         return seal_final_archive(source,dest,lambda:require(observe()==before))
 
 
@@ -420,6 +426,9 @@ def seal_final_archive(source,dest,recheck):
             os.fsync(copy.fileno())
             copy.seek(0)
             result,size=_file_digest(copy)
+            copy.seek(0)
+            from .a1_ordinary_external_restore import verify_fenced_critical_copy
+            held=verify_fenced_critical_copy(copy,Path("/proc/self/fd")/str(dest))
         recheck()
         require(not change._named_exists(dest,"old-final.tar"))
         os.rename(temp,"old-final.tar",src_dir_fd=dest,dst_dir_fd=dest)
@@ -427,7 +436,7 @@ def seal_final_archive(source,dest,recheck):
         fd=os.open("old-final.tar",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dest)
         with os.fdopen(fd,"rb") as file:
             require(_file_digest(file)==(result,size))
-        return dict(archive_sha=result,bytes=size,file_count=len(entries),writer_fenced=True,activation_authorized=False)
+        return dict(archive_sha=result,bytes=size,file_count=len(entries),writer_fenced=True,held=held,activation_authorized=False)
     finally:
         try:
             os.unlink(temp,dir_fd=dest)
