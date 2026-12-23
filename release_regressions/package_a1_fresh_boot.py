@@ -27,6 +27,8 @@ SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/paper/a1_same_epoch_transition.py',
     'runtime_support/paper/a1_ordinary_release_selection.py',
     'runtime_support/paper/a1_ordinary_owner_install.py',
+    'runtime_support/paper/a1_ordinary_owner_enroll.py',
+    'runtime_support/paper/a1_ordinary_external_restore.py',
 )}
 
 
@@ -44,6 +46,12 @@ def build(destination, supervisor=False):
                        '    from runtime_support.paper.a1_fresh_install_bridge import main\n'
                        '    from runtime_support.paper.a1_ordinary_release_selection import guarded_entry\n'
                        '    raise SystemExit(guarded_entry(main, sys.argv[2:]))\n'
+                       'if sys.argv[1:2] == ["--enroll-ordinary-owner-entry"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_enroll import main\n'
+                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       'if sys.argv[1:2] == ["--archive-ordinary-retired"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_install import archive_main\n'
+                       '    raise SystemExit(archive_main(sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--install-ordinary-release"]:\n'
                        '    from runtime_support.paper.a1_ordinary_owner_install import main\n'
                        '    raise SystemExit(main(sys.argv[2:]))\n'

@@ -26,7 +26,7 @@ NAMES = {
 SIDECARS = {"trades.c11.paper.sqlite-wal", "trades.c11.paper.sqlite-shm"}
 PLAN = {
     "schema", "epoch", "old_cid", "old_installed_sha", "next_installed_sha", "old_fallback_sha",
-    "final_archive_sha", "external_restore_sha", "daemon_pins", "owner_daemon", "entry_custody_sha",
+    "final_archive_sha", "external_restore_sha", "daemon_pins", "owner_daemon", "entry_custody_sha", "backup_device_uuid",
 }
 
 
@@ -142,6 +142,7 @@ def verify_quiescent_archive(state_fd, archive_fd, approval):
             and external["schema"] == "C11_ORDINARY_OWNER_INDEPENDENT_FINAL_RESTORE_V1"
             and external["epoch"] == approval["epoch"] and external["archive_sha"] == approval["final_archive_sha"]
             and external["files"] == verified and type(external["device_uuid"]) is str
+            and external["device_uuid"] == approval["backup_device_uuid"]
             and re.fullmatch(r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", external["device_uuid"])
             and type(external["database_count"]) is int and external["database_count"] == 7
             and all(type(external[k]) is int for k in ("held", "active_slots", "pending", "orders", "precommit", "unconfirmed_exit"))
@@ -284,4 +285,140 @@ def main(argv):
         return 0
     except (OSError, ValueError, RuntimeError, TypeError, KeyError):
         print(change.DENIED, file=sys.stderr)
+        return 2
+
+
+def make_final_archive(root, verify_lease):
+    """Build exact stopped historical-state backup in fixed root custody.
+
+    This does not approve the archive, transfer any private data, or activate
+    the next profile. External independent restore happens separately.
+    """
+    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+                                           _path_components, check_retired_ordinary_scope)
+    from .a1_supervisor_runtime import _call
+    from .a1_independent_restore_review import _source_read
+
+    plan_bytes, plan = small_approval(root, "ordinary-retirement-approval.json")
+    require(set(plan) == {"schema", "epoch", "old_cid", "installed_sha", "daemon_pins", "owner_daemon",
+                          "entry_custody_sha"}
+            and plan["schema"] == "C11_ORDINARY_OWNER_RETIREMENT_ARCHIVE_V1"
+            and type(plan["epoch"]) is str and HEX32.fullmatch(plan["epoch"])
+            and all(change.is_hex(plan[k]) for k in ("old_cid", "installed_sha", "entry_custody_sha"))
+            and type(plan["daemon_pins"]) is dict and all(type(k) is str and k.isascii() and k.isdigit()
+                and str(int(k)) == k and type(v) is list for k,v in plan["daemon_pins"].items())
+            and type(plan["owner_daemon"]) is int)
+    pins = {int(k):tuple(v) for k,v in plan["daemon_pins"].items()}
+    daemon = plan["owner_daemon"]
+    require(daemon in pins)
+    installed, _ = change._read(root, change.PROFILE)
+    require(change.digest(installed) == plan["installed_sha"])
+    install = json.loads(installed)
+    require(install["profile"]["paper_only"] is True)
+    instance_record(root, plan["entry_custody_sha"])
+    require_no_legacy_launch_entry()
+    with ExitStack() as close:
+        basedir = opened_directory(EPOCHS, close)
+        exact_owner_directory(basedir)
+        epoch = opened_directory(plan["epoch"], close, relative=basedir)
+        exact_owner_directory(epoch)
+        source = opened_directory("state", close, relative=epoch)
+        state = os.fstat(source)
+        require((state.st_uid,state.st_gid,stat.S_IMODE(state.st_mode)) == (1000,2000,0o700))
+        fd = os.open("c11-paper.writer.lock",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=source)
+        close.callback(os.close,fd)
+        lock = os.fstat(fd)
+        require(stat.S_ISREG(lock.st_mode) and (lock.st_uid,lock.st_gid,stat.S_IMODE(lock.st_mode),lock.st_nlink)
+                == (1000,2000,0o600,1))
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        destbase = opened_directory(ARCHIVES, close, relative=root)
+        exact_owner_directory(destbase)
+        dest = opened_directory(plan["epoch"],close,relative=destbase)
+        exact_owner_directory(dest)
+        require(not change._named_exists(dest,"old-final.tar"))
+        state_path = EPOCHS / plan["epoch"] / "state"
+
+        def observe():
+            verify_lease()
+            require(change._read(root,"ordinary-retirement-approval.json")[0]==plan_bytes
+                    and change._read(root,change.PROFILE)[0]==installed
+                    and change._same(state,state_path.lstat())
+                    and change._same(lock,os.stat("c11-paper.writer.lock",dir_fd=source,follow_symlinks=False)))
+            require_fixed_cli_daemon(daemon,pins[daemon])
+            old,=json.loads(_call(("inspect","--type","container",plan["old_cid"])))
+            require(old["Id"]==plan["old_cid"] and old["Image"]==install["worker_image"]
+                    and old["State"]["Status"]=="exited" and old["State"]["Running"] is False
+                    and old["State"]["Pid"]==0 and old["HostConfig"]["RestartPolicy"]["Name"]=="no"
+                    and old["Config"]["User"]=="1000:2000")
+            account,=[m for m in old["Mounts"] if m["Destination"]=="/c11-paper"]
+            require(account["Type"]=="volume" and account["RW"] is True)
+            roots={p:Path("/proc")/str(p)/"root" for p in pins}
+            chain=_path_components(roots[daemon],str(state_path))
+            require(chain[-1]==(state.st_dev,state.st_ino))
+            snapshot=installed_snapshot(pins)
+            check_retired_ordinary_scope(snapshot,namespace_roots=roots,state_ancestor_chain=chain,
+                        protected={chain[-1]},scoped_daemon=daemon,scoped_volume=account["Name"],predecessor=old["Id"])
+            return snapshot
+
+        before=observe()
+        held=_source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
+        require(held==_source_read(state_path/"intents.sqlite")[1]["active_slots"])
+        return seal_final_archive(source,dest,lambda:require(observe()==before))
+
+
+def seal_final_archive(source,dest,recheck):
+    """Internal snapshot helper; caller holds original writer and owner locks."""
+    import secrets
+    entries=set(os.listdir(source))
+    require(entries in (NAMES,NAMES|SIDECARS) and not change._named_exists(dest,"old-final.tar"))
+    frozen={}
+    for n in entries:
+        st=os.stat(n,dir_fd=source,follow_symlinks=False)
+        require(stat.S_ISREG(st.st_mode) and (st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode),st.st_nlink)
+                ==(1000,2000,0o600,1) and 0<=st.st_size<=2**30)
+        frozen[n]=change._identity(st)
+    temp=".final-archive-"+secrets.token_hex(16)
+    fd=os.open(temp,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o400,dir_fd=dest)
+    try:
+        with os.fdopen(fd,"w+b") as copy:
+            with tarfile.open(fileobj=copy,mode="w") as target:
+                for name in sorted(entries):
+                    f=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=source)
+                    with os.fdopen(f,"rb") as file:
+                        st=os.fstat(file.fileno())
+                        require(change._identity(st)==frozen[name])
+                        info=tarfile.TarInfo(name)
+                        info.size,info.uid,info.gid,info.mode=st.st_size,1000,2000,0o600
+                        target.addfile(info,file)
+                        require(change._identity(os.fstat(file.fileno()))==frozen[name])
+            require(set(os.listdir(source))==entries and all(change._identity(os.stat(n,dir_fd=source,
+                    follow_symlinks=False))==st for n,st in frozen.items()))
+            copy.flush()
+            os.fsync(copy.fileno())
+            copy.seek(0)
+            result,size=_file_digest(copy)
+        recheck()
+        require(not change._named_exists(dest,"old-final.tar"))
+        os.rename(temp,"old-final.tar",src_dir_fd=dest,dst_dir_fd=dest)
+        os.fsync(dest)
+        fd=os.open("old-final.tar",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dest)
+        with os.fdopen(fd,"rb") as file:
+            require(_file_digest(file)==(result,size))
+        return dict(archive_sha=result,bytes=size,file_count=len(entries),writer_fenced=True,activation_authorized=False)
+    finally:
+        try:
+            os.unlink(temp,dir_fd=dest)
+        except FileNotFoundError:
+            pass
+
+
+def archive_main(argv):
+    try:
+        require(argv==[])
+        with change.release_serialization() as (root,lease):
+            change.require_clear_selection(root)
+            print(json.dumps(make_final_archive(root,lease),sort_keys=True))
+        return 0
+    except (OSError,ValueError,RuntimeError,TypeError,KeyError):
+        print(change.DENIED,file=sys.stderr)
         return 2

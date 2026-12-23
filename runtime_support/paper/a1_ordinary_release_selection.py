@@ -151,6 +151,7 @@ def require_clear_selection(root):
     # directory sync. Re-certify durability before allowing prepare/start.
     os.fsync(root)
     require(_journal(root) == row)
+    require(_matches(_read(root, PROFILE), row, "new" if row["phase"] == "COMMITTED" else "old"))
 
 
 def _write_phase(root, row):
@@ -197,7 +198,6 @@ def commit_verified_profile(root, check, *, old, expected_identity, candidate, f
     # Once the intent may be durable, it must never be cleaned up implicitly.
     # Before this boundary we can remove only our exact unused staged file.
     try:
-        require(final_owner_verification() is None)
         check()
         require(_read(root, PROFILE) == (old, expected_identity) and _read(root, temp) == (candidate, target))
     except BaseException:
@@ -205,8 +205,9 @@ def commit_verified_profile(root, check, *, old, expected_identity, candidate, f
         os.unlink(temp, dir_fd=root)
         raise
     _write_phase(root, intent)
+    require(final_owner_verification() is None)
     check()
-    require(_read(root, PROFILE) == (old, expected_identity) and _read(root, temp) == (candidate, target))
+    require(_journal(root) == intent and _read(root, PROFILE) == (old, expected_identity) and _read(root, temp) == (candidate, target))
     os.replace(temp, PROFILE, src_dir_fd=root, dst_dir_fd=root)
     os.fsync(root)
     check()

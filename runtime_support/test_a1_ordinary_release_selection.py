@@ -92,6 +92,9 @@ class OrdinarySelection(unittest.TestCase):
                         m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
                                                   candidate=new,final_owner_verification=refuse)
                     self.assertEqual(read(root,m.PROFILE),(old,ident))
+                    self.assertEqual(m._journal(root)["phase"], "INTENT")
+                    self.assertEqual(m.recover_verified_profile(root,lambda:None,expected_old_sha=m.digest(old),
+                        expected_new_sha=m.digest(new),final_owner_verification=lambda:None),"ABORTED")
                     result=m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
                                                      candidate=new,final_owner_verification=lambda:None)
                     self.assertEqual(result,m.digest(new))
@@ -149,6 +152,110 @@ class OrdinarySelection(unittest.TestCase):
                             self.assertEqual(read(root,"installed.before."+m.digest(old)+".json")[0],old)
                 finally:
                     os.close(root)
+
+    def test_last_owner_observation_occurs_after_durable_intent(self):
+        old,new=form(),form("1","2")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=os.open(tmp,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                def read(fd,name):
+                    c=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
+                    with os.fdopen(c,"rb") as f:
+                        return f.read(),m._identity(os.fstat(f.fileno()))
+                m._write_new(root,m.PROFILE,old)
+                actual_sync=os.fsync
+                synced=[]
+                def sync(fd):
+                    actual_sync(fd)
+                    if fd==root:
+                        row=m._journal(root)
+                        if row is not None and row["phase"]=="INTENT":
+                            synced.append("cross-daemon-drift-after-intent")
+                def observe():
+                    self.assertEqual(synced,["cross-daemon-drift-after-intent"])
+                    raise PermissionError("actual daemon changed during intent sync")
+                with patch.object(m,"_read",read),patch.object(m.os,"fsync",sync):
+                    with self.assertRaisesRegex(PermissionError,"actual daemon changed"):
+                        m.commit_verified_profile(root,lambda:None,old=old,
+                            expected_identity=read(root,m.PROFILE)[1],candidate=new,final_owner_verification=observe)
+                    self.assertEqual(read(root,m.PROFILE)[0],old)
+                    self.assertEqual(m._journal(root)["phase"],"INTENT")
+            finally:
+                os.close(root)
+
+    def test_external_full_restore_real_sqlite_and_no_pending_orders(self):
+        import io
+        import sqlite3
+        import tarfile
+        from runtime_support.paper import a1_ordinary_external_restore as restore
+        from runtime_support.paper.a1_ordinary_owner_install import NAMES
+        epoch="a"*32
+        device="00000000-0000-0000-0000-000000000001"
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            real=p/"archive"
+            real.mkdir()
+            fd=os.open(real,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                def make_archive(orders):
+                    path=real/(epoch+"-ordinary-final-recovery.tar")
+                    with tarfile.open(path,"w") as out:
+                        for name in sorted(NAMES):
+                            if name.endswith(".sqlite"):
+                                q=p/name
+                                q.unlink(missing_ok=True)
+                                with sqlite3.connect(q) as sql:
+                                    if name=="trades.c11.paper.sqlite":
+                                        sql.executescript("CREATE TABLE trades(is_open INTEGER); INSERT INTO trades VALUES (1);"
+                                            "CREATE TABLE orders(ft_is_open INTEGER);")
+                                        sql.execute("INSERT INTO orders VALUES (?)",(orders,))
+                                    elif name=="intents.sqlite":
+                                        sql.executescript("CREATE TABLE intents(ref TEXT,kind TEXT);"
+                                            "CREATE TABLE c11_paper_buy_precommit(x); CREATE TABLE c11_route_exit(ref TEXT);"
+                                            "CREATE TABLE c11_slot_claim(close_ms INTEGER); INSERT INTO c11_slot_claim VALUES (NULL);")
+                                    else:
+                                        sql.execute("CREATE TABLE sample(value)")
+                                raw=q.read_bytes()
+                            else:
+                                raw=b"" if name.endswith(".lock") else b"{}"
+                            info=tarfile.TarInfo(name);info.size=len(raw);info.uid=1000;info.gid=2000;info.mode=0o600
+                            out.addfile(info,io.BytesIO(raw))
+                    path.chmod(0o600)
+                    return m.digest(path.read_bytes())
+                with patch.object(restore,"_verify_external_directory",return_value=(real,(real.stat().st_dev,real.stat().st_ino))):
+                    def run(expected):
+                        return restore.verify_external_final_archive(fd,approved_mount=d,approved_uuid=device,epoch=epoch,archive_sha=expected)
+                    archive=make_archive(0)
+                    receipt=run(archive)
+                    self.assertEqual((len(receipt["files"]),receipt["database_count"],receipt["held"],receipt["orders"]),(len(NAMES),7,1,0))
+                    with self.assertRaises(PermissionError):run("0"*64)
+                    with self.assertRaises(PermissionError):run(make_archive(1))
+                    self.assertEqual(len(list(real.iterdir())),1)
+            finally:
+                os.close(fd)
+
+    def test_rollout_requires_exact_legacy_alias_inventory(self):
+        from runtime_support.paper import a1_ordinary_owner_enroll as enroll
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d); active=base/"active"; archive=base/"archive"
+            active.mkdir();archive.mkdir()
+            n="a1-fresh-start-295.pyz";(active/n).write_bytes(b"exact")
+            one=os.open(active,os.O_RDONLY|os.O_DIRECTORY); two=os.open(archive,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                wanted={n:m.digest(b"exact")}
+                def proof(fd,name,expected,modes=(0o400,0o444)):
+                    raw=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
+                    with os.fdopen(raw,"rb") as f:
+                        m.require(m.digest(f.read())==expected)
+                        return m._identity(os.fstat(f.fileno()))
+                with patch.object(enroll,"_root_program",proof):
+                    self.assertEqual(enroll.legacy_exact(one,two,wanted),{n})
+                    os.rename(n,n,src_dir_fd=one,dst_dir_fd=two)
+                    self.assertEqual(enroll.legacy_exact(one,two,wanted),set())
+                    (active/n).write_bytes(b"duplicate")
+                    with self.assertRaises(PermissionError):enroll.legacy_exact(one,two,wanted)
+            finally:
+                os.close(two);os.close(one)
 
     def test_busy_real_ofd_and_no_profile_replacement(self):
         # Real kernel flock over two separately opened descriptors, with only
