@@ -41,24 +41,30 @@ existing=$(find_owned_name) || exit 1
 existing=$(find_run_label) || exit 1
 [ -z "$existing" ] || exit 1
 
+# Only a successful native create result may establish custody. A random
+# name and label alone are not sufficient: another daemon client may race
+# our preflight and create an identical-looking object before our call.
+created_cid=
 retire() {
     found=$(find_owned_name) || return 1
     labelled=$(find_run_label) || return 1
     [ "$found" = "$labelled" ] || return 1
     emitted=$(cat "$cid_receipt") || return 1
+    if [ -z "$created_cid" ]; then
+        # A failed/interrupted native create (even if it printed an ID) or
+        # missing successful CID cannot establish ownership. Preserve all.
+        [ -z "$found" ] && [ -z "$emitted" ] || return 1
+        return 0
+    fi
+    valid_cid "$created_cid" || return 1
+    [ "$emitted" = "$created_cid" ] || return 1
     if [ -z "$found" ]; then
-        [ -n "$emitted" ] || return 0
-        valid_cid "$emitted" || return 1
         # A renamed exact CID must not be mistaken for successful removal.
-        remaining=$(find_exact_id "$emitted") || return 1
+        remaining=$(find_exact_id "$created_cid") || return 1
         [ -z "$remaining" ] || return 1
         return 0
     fi
-    valid_cid "$found" || return 1
-    # If create emitted a CID, it must agree with the unique name lookup.
-    # Interrupted creates may have no stdout: the preflight-absent random
-    # name and matching run label still bind the exact created object.
-    [ -z "$emitted" ] || [ "$emitted" = "$found" ] || return 1
+    [ "$found" = "$created_cid" ] || return 1
     inspect_owner "$found" || return 1
     # Never force, never touch attached volumes, never remove any image.
     docker rm "$found" >/dev/null || return 1
@@ -76,7 +82,10 @@ finish() {
     exit "$status"
 }
 # A fresh owner-only proof file is retained beside the normal inspection.
+# Refuse to overwrite a pre-existing path, even if the random token collided.
+set -C
 : > "$cid_receipt"
+set +C
 trap 'finish $?' 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -86,6 +95,9 @@ docker create --pull never --name "$name" --label "com.pokadot.c11.entry-test=$r
     --mount "type=bind,src=$sandbox,dst=/c11-paper,readonly" "$@" "$image" > "$cid_receipt"
 cid=$(cat "$cid_receipt")
 valid_cid "$cid" || exit 1
+# Assigned only after the Docker command exited zero and the complete native
+# CID was validated. Any interruption before this assignment fails closed.
+created_cid=$cid
 [ "$(find_owned_name)" = "$cid" ] || exit 1
 [ "$(find_run_label)" = "$cid" ] || exit 1
 inspect_owner "$cid" || exit 1

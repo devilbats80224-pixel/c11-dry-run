@@ -22,7 +22,12 @@ if a[0]=='create':
  s['containers'][own]={'name':name,'label':label,'status':'created','image':a[-1]}
  p.write_text(json.dumps(s))
  if mode=='create_failure':sys.exit(43)
+ if mode=='foreign_preempt':sys.exit(46)
+ if mode=='create_failure_emits':
+  print(own);sys.exit(43)
  if mode=='create_interrupted':os.kill(os.getppid(),signal.SIGTERM)
+ if mode=='duplicate_label':
+  s['containers']['3'*64]={'name':'other','label':label,'status':'created','image':a[-1]};p.write_text(json.dumps(s))
  if mode=='renamed':
   s['containers'][own]['name']='renamed';p.write_text(json.dumps(s))
  print('2'*64 if mode=='foreign_cid' else own)
@@ -30,6 +35,10 @@ elif a[0]=='inspect':
  assert a[1]==own
  if mode=='inspect_failure':sys.exit(44)
  if mode=='inspect_interrupted':os.kill(os.getppid(),signal.SIGTERM)
+ if mode=='late_rename':
+  s['containers'][own]['name']='renamed';p.write_text(json.dumps(s))
+ if mode=='late_running':
+  s['containers'][own]['status']='running';p.write_text(json.dumps(s))
  print('[{"Id":"'+own+'"}]')
 elif a[:4]==['container','ls','-a','-q']:
  name=a[-1].removeprefix('name=^/').removesuffix('$')
@@ -51,10 +60,11 @@ class TestDisposablePackageEntryContainer(unittest.TestCase):
         match = re.search(r'(?ms)^    inspect_launch\(\) \{\n(.*?)^    \}',SOURCE.read_text())
         self.assertIsNotNone(match)
         for mode, expected_status, should_remove in (
-            ('success',0,True), ('entrypoint',0,True), ('code_shadow',0,True), ('inspect_failure',44,True), ('create_failure',43,True),
-            ('inspect_interrupted',143,True), ('create_interrupted',143,True),
+            ('success',0,True), ('entrypoint',0,True), ('code_shadow',0,True), ('inspect_failure',44,True), ('create_failure',43,False), ('create_failure_emits',43,False), ('foreign_preempt',46,False),
+            ('inspect_interrupted',143,True), ('create_interrupted',143,False),
             ('foreign_label',1,False), ('running',1,False), ('rm_conflict',1,False),
             ('foreign_cid',1,False), ('renamed',1,False), ('wrong_image',1,False),
+            ('duplicate_label',1,False), ('late_rename',1,False), ('late_running',1,False),
         ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=ROOT) as raw:
                 root=Path(raw); fake=root/'docker'; sandbox=root/'sandbox'; sandbox.mkdir()
