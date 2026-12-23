@@ -926,21 +926,18 @@ package_entry() {
     mkdir -m 700 "$out/launch-paper"
     sandbox="$(cd "$out/launch-paper" && pwd -P)"
     inspect_launch() {
-        cid=$(docker create --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
-            --mount "type=bind,src=$sandbox,dst=/c11-paper,readonly" "$@" "$image")
-        docker inspect "$cid" >"$out/launch.json"
-        docker rm "$cid" >/dev/null
+        sh "$d/inspect_disposable_package_launch.sh" "$image" "$sandbox" "$out/launch.json" "$@"
     }
     validate_launch() {
         python3 -I -B "$d/../release_regressions/check_ci_package_launch.py" \
             "$image" "$(cat "$artifact/source.sha")" "$sandbox" <"$out/launch.json"
     }
-    inspect_launch
+    inspect_launch || return $?
     validate_launch || return 1
-    inspect_launch --entrypoint /bin/sh
+    inspect_launch --entrypoint /bin/sh || return $?
     result="$(validate_launch || true)"
     test "$result" = C11_CI_LAUNCH_WRONG_IMAGE_OR_ENTRY || return 1
-    inspect_launch --mount "type=bind,src=$sandbox,dst=/opt/c11_worker,readonly"
+    inspect_launch --mount "type=bind,src=$sandbox,dst=/opt/c11_worker,readonly" || return $?
     result="$(validate_launch || true)"
     test "$result" = C11_CI_LAUNCH_CODE_SHADOW || return 1
     echo C11_CI_LAUNCH_NEGATIVE_WRONG_ENTRY_AND_CODE_SHADOW_REJECTED
