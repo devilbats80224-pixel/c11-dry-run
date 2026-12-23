@@ -52,9 +52,10 @@ def _strict_pairs(pairs):
 
 
 class _UnixDocker(http.client.HTTPConnection):
-    def __init__(self,path,pid,timeout=2):
+    def __init__(self,path,pid,timeout=2,*,ordinary_peer=None):
         super().__init__('localhost',timeout=timeout)
         self.path,self.pid=str(path),pid
+        self.ordinary_peer=ordinary_peer
 
     def connect(self):
         s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -62,7 +63,10 @@ class _UnixDocker(http.client.HTTPConnection):
             s.settimeout(self.timeout)
             s.connect(self.path)
             peer=struct.unpack('3i',s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
-            need(peer[0]==self.pid and peer[1]==0)
+            if self.ordinary_peer is None:
+                need(peer[0]==self.pid and peer[1]==0)
+            else:
+                self.ordinary_peer(peer)
         except BaseException:
             s.close()
             raise
@@ -128,6 +132,10 @@ def _mountpoints(proc,pid):
 
 
 def installed_snapshot(expected):
+    return _installed_snapshot(expected)
+
+
+def _installed_snapshot(expected,*,ordinary_policy=None):
     """Only a separately enrolled complete daemon identity map is accepted.
 
     Return evidence to the existing private owner controller, never stdout.
@@ -142,7 +150,9 @@ def installed_snapshot(expected):
     for pid,pin in sorted(expected.items()):
         need(type(pin) is tuple and len(pin)==7 and all(type(v) is int and v>0 for v in pin)
              and _process(proc,pid)==pin)
-        docker=_UnixDocker(proc/str(pid)/'root/run/docker.sock',pid)
+        path=proc/str(pid)/'root/run/docker.sock'
+        docker=(_UnixDocker(path,pid) if ordinary_policy is None else
+                _UnixDocker(path,pid,ordinary_peer=ordinary_policy(pid,pin)))
         containers,storage,mount_points=_container_mounts(docker),_volumes(docker),_mountpoints(proc,pid)
         need(_container_mounts(docker)==containers and _volumes(docker)==storage
              and _mountpoints(proc,pid)==mount_points and _process(proc,pid)==pin)
@@ -213,8 +223,17 @@ def check_retired_ordinary_scope(snapshot, *, namespace_roots, state_ancestor_ch
                         predecessor=predecessor, successor=None)
 
 
+def check_active_ordinary_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
+                                scoped_daemon, scoped_volume, predecessor):
+    """Read-only pre-stop proof of the exact active original paper writer."""
+    return _check_scope(snapshot,namespace_roots=namespace_roots,state_ancestor_chain=state_ancestor_chain,
+                        protected=protected,scoped_daemon=scoped_daemon,scoped_volume=scoped_volume,
+                        predecessor=predecessor,successor=None,predecessor_running=True,ordinary_active=True)
+
+
 def _check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
-                 scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False, retired=()):
+                 scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False, retired=(),
+                 ordinary_active=False):
     """Check exact cross-daemon volumes and aliases against the native account.
 
     This rejects unidentified mounts, including existing stopped/RO aliases.
@@ -235,7 +254,7 @@ def _check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
     if successor is not None:
         expected[successor]='created'
     else:
-        need(not predecessor_running and not retired)
+        need(predecessor_running is ordinary_active and not retired)
     expected.update({cid:'exited' for cid in retired})
     seen=set()
     root_ancestors=set(state_ancestor_chain)

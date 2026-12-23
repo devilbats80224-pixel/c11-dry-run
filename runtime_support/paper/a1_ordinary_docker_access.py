@@ -83,3 +83,124 @@ def require_ordinary_daemon(pid, pin, policy):
             validate_principals(policy,observed.st_gid,users,groups,nss,_effective_group_uids(observed.st_gid))
         need(stat.S_IMODE(path.lstat().st_mode)==0o660 and os.path.samestat(observed,path.lstat()))
     return _fixed_cli_daemon(pid,pin,ordinary_group=group_guard)
+
+
+SOCKET_UNIT=("/lib/systemd/system/docker.socket",{"Listen":"/run/docker.sock (Stream)","Triggers":"docker.service"})
+DAEMON_UNIT=("/lib/systemd/system/docker.service",{"TriggeredBy":"docker.socket"})
+
+
+def _unit_read(host, unit, fixed, values):
+    from .a1_ordinary_owner_enroll import host_scheduler_identity
+    def read_identity():
+        observed=(Path("/proc/1/root")/fixed.lstrip("/")).stat()
+        need(stat.S_ISREG(observed.st_mode) and observed.st_uid==observed.st_gid==0 and not observed.st_mode&0o022)
+        return (observed.st_dev,observed.st_ino,observed.st_size,observed.st_mtime_ns,observed.st_ctime_ns)
+    ident=read_identity()
+    expected={"LoadState":"loaded","ActiveState":"active","SubState":"running","FragmentPath":fixed,**values}
+    need(host_scheduler_identity()==host)
+    raw=subprocess.run(("/usr/bin/nsenter","--mount=/proc/1/ns/mnt","--","/usr/bin/systemctl","show",unit,
+                        *("-p"+key for key in sorted(expected)),"--no-pager"),
+                        check=True,capture_output=True,timeout=5,env={"PATH":"/usr/bin:/bin","LC_ALL":"C"}).stdout
+    need(len(raw)<=8192 and host_scheduler_identity()==host and read_identity()==ident)
+    pairs=[line.split("=",1) for line in raw.decode("ascii").splitlines()]
+    need(len(pairs)==len(expected) and all(len(x)==2 for x in pairs) and dict(pairs)==expected)
+    return ident
+
+
+def listener_inode(raw):
+    matched=[]
+    for line in raw.splitlines()[1:]:
+        x=line.split()
+        if len(x)==8 and x[-1]=="/run/docker.sock" and x[3:6]==["00010000","0001","01"]:
+            need(x[6].isascii() and x[6].isdigit() and int(x[6])>0)
+            matched.append(int(x[6]))
+    need(len(matched)==1)
+    return matched[0]
+
+
+def _held_listener(proc, inode):
+    identical=[]
+    for f in (proc/"fd").iterdir():
+        try:
+            if os.readlink(f)==f"socket:[{inode}]":
+                s=f.stat()
+                need(stat.S_ISSOCK(s.st_mode) and s.st_ino==inode)
+                identical.append(f.name)
+        except FileNotFoundError:
+            continue
+    need(len(identical)==1)
+    return identical[0]
+
+
+def _public_activation(pid,pin):
+    from .a1_ordinary_owner_enroll import host_scheduler_identity
+    from .a1_owner_daemon_inventory import _process
+    proc=Path("/proc")
+    main,daemon=proc/"1",proc/str(pid)
+    host=host_scheduler_identity()
+    need(_process(proc,pid)==pin and host[2:4]==pin[3:5])
+    socket_path=main/"root/run/docker.sock"
+    s=socket_path.lstat()
+    need(stat.S_ISSOCK(s.st_mode) and s.st_uid==0 and (s.st_dev,s.st_ino)==pin[-2:])
+    for p in (main,daemon):
+        rows={k:v.split() for k,v in (x.split(":",1) for x in (p/"status").read_text().splitlines() if ":" in x)}
+        need(rows["Uid"]==rows["Gid"]==["0"]*4)
+    exe=(daemon/"exe").stat()
+    fixed=(main/"root/usr/bin/dockerd").stat()
+    need(os.path.samestat(exe,fixed) and fixed.st_uid==fixed.st_gid==0 and not fixed.st_mode&0o022)
+    args=(daemon/"cmdline").read_bytes().split(b"\x00")
+    need(args[0]==b"/usr/bin/dockerd" and any(args[i:i+2]==[b"-H",b"fd://"] for i in range(len(args)-1)))
+    unit=_unit_read(host,"docker.socket",*SOCKET_UNIT)
+    service=_unit_read(host,"docker.service",DAEMON_UNIT[0],{**DAEMON_UNIT[1],"MainPID":str(pid)})
+    inode=listener_inode((main/"net/unix").read_text())
+    handles=(_held_listener(main,inode),_held_listener(daemon,inode))
+    need(host_scheduler_identity()==host and _process(proc,pid)==pin and os.path.samestat(s,socket_path.lstat()))
+    return (host,unit,service,inode,handles)
+
+
+def ordinary_snapshot(pins,owner):
+    """Allow PID1 only as read-only listener custody on the exact separate Docker daemon."""
+    from .a1_owner_daemon_inventory import _installed_snapshot
+    need(owner in pins and len(pins)==2)
+    public,=set(pins)-{owner}
+    authority=_public_activation(public,pins[public])
+    def peer_policy(pid,pin):
+        if pid==owner:
+            return None
+        def verify(peer):
+            need(pid==public and peer==(1,0,0) and _public_activation(pid,pin)==authority)
+        return verify
+    result=_installed_snapshot(pins,ordinary_policy=peer_policy)
+    need(_public_activation(public,pins[public])==authority)
+    return result
+
+
+def disjoint_public_paper_digest(snapshot, *, owner, namespace_roots, state_chain):
+    """Bind only the read-only non-owner census, never a public daemon command."""
+    from .a1_owner_daemon_inventory import _path_components,_volume_paths
+    from .a1_ordinary_release_selection import canonical,digest
+    public,=set(snapshot)-{owner}
+    root=namespace_roots[public]
+    forbidden=set(state_chain)
+    target=state_chain[-1]
+    public_rows=[]
+    for cid,(status,mounts) in sorted(snapshot[public]["containers"].items()):
+        paper=[m for m in mounts if m[2]=="/c11-paper"]
+        if not paper:
+            continue
+        need(len(paper)==1)
+        kind,source,_,rw,name=paper[0]
+        need(kind=="volume" and name in snapshot[public]["volumes"])
+        storage=snapshot[public]["volumes"][name]
+        paths=_volume_paths(storage)
+        chains=tuple(_path_components(root,p) for p in (source,*paths))
+        need(all(c[-1] not in forbidden and target not in c for c in chains))
+        public_rows.append((cid,status,rw,name,chains))
+    return digest(canonical(public_rows))
+
+
+def require_private_paper_custody(snapshot, owner, permitted=()):
+    live={"created","running","restarting","paused"}
+    for cid,(status,mounts) in snapshot[owner]["containers"].items():
+        if status in live and any(x[2]=="/c11-paper" for x in mounts):
+            need(cid in permitted)
