@@ -253,10 +253,11 @@ def _named_exists(root, name):
     return True
 
 
-def guarded_entry(operation, argv):
+def guarded_entry(operation, argv, *, refusal=DENIED):
     """The packaged installed owner launchers share the same exact lock."""
     import sys
     try:
+        require(refusal in (DENIED, "PAPER_SUPERVISOR_REFUSED", "C11_A1_INSTALL_BRIDGE_REFUSED"))
         from .a1_ordinary_owner_install import instance_record, require_no_legacy_launch_entry
         with release_serialization() as (root, recheck):
             recheck()
@@ -267,5 +268,5 @@ def guarded_entry(operation, argv):
             recheck()
             return status
     except (OSError, ValueError, TypeError, RuntimeError):
-        print(DENIED, file=sys.stderr)
+        print(refusal, file=sys.stderr)
         return 2

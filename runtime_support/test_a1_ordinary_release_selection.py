@@ -1,5 +1,6 @@
 """No host mutation: ordinary manifest-only transition and actual shared OFD exclusion."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+import io
 from hashlib import sha256
 import fcntl
 import os
@@ -48,13 +49,15 @@ class OrdinarySelection(unittest.TestCase):
             def busy():
                 raise BlockingIOError()
                 yield
-            for flag, route in (("--prepare-native-epoch","a1_fresh_install_bridge"),
-                                ("--native-supervisor-start","a1_supervisor_runtime")):
-                with patch.object(m,"release_serialization",busy), patch("sys.argv",["candidate.pyz",flag]), patch(
+            for flag, route, refusal in (("--prepare-native-epoch","a1_fresh_install_bridge","C11_A1_INSTALL_BRIDGE_REFUSED"),
+                ("--native-supervisor-start","a1_supervisor_runtime","PAPER_SUPERVISOR_REFUSED")):
+                err=io.StringIO()
+                with redirect_stderr(err), patch.object(m,"release_serialization",busy), patch("sys.argv",["candidate.pyz",flag]), patch(
                         "runtime_support.paper."+route+".main",side_effect=AssertionError("handler reached")) as f:
                     with self.assertRaises(SystemExit) as caught:
                         exec(compile(entry,"__main__.py","exec"),{"__name__":"__main__"})
                     self.assertEqual(caught.exception.code,2)
+                    self.assertEqual(err.getvalue().strip(),refusal)
                     f.assert_not_called()
 
     def test_packaged_owner_install_rejects_all_caller_configuration(self):
