@@ -328,11 +328,14 @@ def _verify_proc_fields(status_text, raw_env, expected_env, *, hostname, home):
     require(actual==expected)
 
 
-def _inspect_selected_kernel(pid,expected_env,hostname):
+def _inspect_selected_kernel(pid,expected_env,hostname,*,expected_control,expected_state):
     from .a1_fresh_install_bridge import verify_no_outbound_default
     p=Path('/proc')/str(pid)
     net=(p/'ns/net').stat()
     require(not os.path.samestat(net,Path('/proc/self/ns/net').stat()))
+    for where,expected in (('run/c11-paper-supervisor',expected_control),('c11-paper',expected_state)):
+        mount=(p/'root'/where).stat()
+        require(stat.S_ISDIR(mount.st_mode) and [mount.st_dev,mount.st_ino]==expected)
     verify_no_outbound_default((p/'net/route').read_text(),(p/'net/ipv6_route').read_text())
     with (p/'environ').open('rb') as fd:
         raw=fd.read(65537)
@@ -372,7 +375,7 @@ def _start_exact_inspect(backend,listing,*,cid,image,check_daemon):
     return _verify_started_instance(measured,cid,image)
 
 
-def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha, selected_daemon, daemon_pin, expected_pid):
+def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha, selected_daemon, daemon_pin, expected_pid, state_volume):
     """Exact native ABI ACK while root still owns the same reservation.
 
     A caller may poll the packet before first real candle; a successful ACK is
@@ -392,7 +395,7 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
     require_fixed_cli_daemon(selected_daemon,daemon_pin)
     status=_listing(_call(('inspect','--type','container',selected)),DENIED)
     from .a1_supervisor_runtime import _read_installed
-    from .a1_oci_scope import verify_running_envelope,verify_selected_named_network
+    from .a1_oci_scope import verify_running_envelope,verify_selected_named_network,verify_selected_mount_declaration
     from .a1_fresh_install_bridge import outbound_disabled_network
     installed=_read_installed()
     network_name=installed.public_network
@@ -401,6 +404,7 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
     outbound_disabled_network()
     verify_running_envelope(status,installed_image='sha256:'+grant['image'],public_network=network_name,
                             installed_environment_sha256=installed.environment_sha256)
+    verify_selected_mount_declaration(status,state_volume=state_volume,publisher_volume=installed.publisher_volume)
     pid=_verify_started_instance(status,selected,'sha256:'+grant['image'],expected_pid)
     pidfd=os.pidfd_open(pid)
     try:
@@ -409,7 +413,8 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
         require(peer['cgroup'].rsplit('/',1)[-1] in (selected,'docker-'+selected+'.scope'))
         name=grant['nonce']
         ready='c11-native-selected.'+name+'.ready'
-        worker_net=_inspect_selected_kernel(pid,status['Config']['Env'],status['Config']['Hostname'])
+        worker_net=_inspect_selected_kernel(pid,status['Config']['Env'],status['Config']['Hostname'],
+                                            expected_control=grant['control'],expected_state=grant['state'])
         require(_capture_operational_peer(selected,pid,pidfd)==peer)
         try:
             _ready_commit(state_fd,ready)
@@ -433,7 +438,10 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
                                 installed_environment_sha256=installed.environment_sha256)
         current_net=_listing(_call(('network','inspect',network_name)),DENIED)
         verify_selected_named_network(after,current_net,installed_name=network_name,expected_id=grant['network_id'],running=True)
-        require(_inspect_selected_kernel(pid,after['Config']['Env'],after['Config']['Hostname'])==worker_net
+        verify_selected_mount_declaration(after,state_volume=state_volume,publisher_volume=installed.publisher_volume)
+        outbound_disabled_network()
+        require(_inspect_selected_kernel(pid,after['Config']['Env'],after['Config']['Hostname'],
+                                         expected_control=grant['control'],expected_state=grant['state'])==worker_net
                 and _capture_operational_peer(selected,pid,pidfd)==peer
                 and _same_physical_owner_lease(control_fd,reservation_fd)==lease
                 and _owner_pointer(control_fd,HOLD,65)[0]==expected_pointer)
@@ -480,13 +488,14 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
     old=_listing(_call(('inspect','--type','container',old_id)),DENIED)
     new=_listing(_call(('inspect','--type','container',cid)),DENIED)
     from .a1_supervisor_runtime import _read_installed
-    from .a1_oci_scope import verify_created_envelope,verify_selected_named_network
+    from .a1_oci_scope import verify_created_envelope,verify_selected_named_network,verify_selected_mount_declaration
     from .a1_fresh_install_bridge import outbound_disabled_network
     installed=_read_installed()
     network=_listing(_call(('network','inspect',installed.public_network)),DENIED)
     verify_created_envelope(new,installed_image='sha256:'+grant['image'],public_network=installed.public_network,
                             installed_environment_sha256=installed.environment_sha256)
     verify_selected_named_network(new,network,installed_name=installed.public_network,expected_id=grant['network_id'],running=False)
+    verify_selected_mount_declaration(new,state_volume=policy['state_volume'],publisher_volume=installed.publisher_volume)
     outbound_disabled_network()
     require(old['Id']==old_id and old['State']['Running'] is False and old['State']['Pid']==0
             and old['State']['Status']=='exited' and old['HostConfig']['RestartPolicy']['Name']=='no'
@@ -502,7 +511,7 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
     limit=min(time.monotonic()+100,time.monotonic()+max(0,(grant['expires_ms']-time.time_ns()//1_000_000)/1000))
     return _await_native_selected(lambda:verify_native_selected_ack(
         control_fd=control_fd,reservation_fd=reservation_fd,state_fd=state_fd,grant=grant,grant_sha=grant_sha,
-        selected_daemon=daemon,daemon_pin=daemon_pin,expected_pid=pid),limit)
+        selected_daemon=daemon,daemon_pin=daemon_pin,expected_pid=pid,state_volume=policy['state_volume']),limit)
 
 
 def continue_installed_selection(epoch):

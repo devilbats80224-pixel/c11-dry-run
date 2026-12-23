@@ -138,7 +138,7 @@ def verify_running_preboot(epoch):
         check_scope(observed,namespace_roots=roots,state_ancestor_chain=parents,protected=protected,
                     scoped_daemon=daemon,scoped_volume=row['state_volume'],
                     predecessor=selected,successor=row['candidate_cid'],predecessor_running=True)
-        from .a1_oci_scope import verify_created_envelope,verify_selected_named_network
+        from .a1_oci_scope import verify_created_envelope,verify_selected_named_network,verify_selected_mount_declaration
         from .a1_fresh_install_bridge import outbound_disabled_network
         outbound_disabled_network()
         net=_listing(_call(('network','inspect',install.public_network)),DENIED)
@@ -150,6 +150,7 @@ def verify_running_preboot(epoch):
                                 installed_environment_sha256=install.environment_sha256)
         verify_selected_named_network(candidate,net,installed_name=install.public_network,
                                       expected_id=row['network_id'],running=False)
+        verify_selected_mount_declaration(candidate,state_volume=row['state_volume'],publisher_volume=install.publisher_volume)
         require(candidate['Id']==row['candidate_cid'] and candidate['Image']=='sha256:'+row['candidate_image']
                 and candidate['State']['Status']=='created' and candidate['State']['Pid']==0
                 and candidate['State']['Running'] is False and candidate['Config']['User']=='1000:2000'

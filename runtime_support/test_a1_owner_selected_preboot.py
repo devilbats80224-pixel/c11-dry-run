@@ -68,3 +68,20 @@ class OriginalNamedPaperNetwork(unittest.TestCase):
                                 (live,network|{'Name':'arbitrary-internal'},True)):
             with self.assertRaisesRegex(ValueError,'PAPER_A1_SELECTED_NAMED_NETWORK_REFUSED'):
                 checked(row,info,running)
+
+
+    def test_selected_mounts_keep_exact_original_public_and_private_scope(self):
+        from runtime_support.paper.a1_oci_scope import verify_selected_mount_declaration
+        from runtime_support.paper.oi20_publication_gate import VOLUME
+        private="fresh-state"
+        mounts=[dict(Destination="/c11-paper",Type="volume",Name=private,RW=True),
+                dict(Destination="/oi20-docker-publication",Type="volume",Name=VOLUME,RW=False),
+                dict(Destination="/run/c11-paper-supervisor",Type="volume",Name="exact-control",RW=False)]
+        def check(rows):
+            verify_selected_mount_declaration({"Mounts":rows},state_volume=private,publisher_volume=VOLUME)
+        check(mounts)
+        for bad in (mounts+[dict(Destination="/synthetic-extra",Type="bind",Name="foreign",RW=False)],
+                    [mounts[0],mounts[1]|{"RW":True},mounts[2]],
+                    [mounts[0],mounts[1],mounts[2]|{"Name":private}]):
+            with self.assertRaisesRegex(ValueError,"PAPER_A1_SELECTED_MOUNTS_REFUSED"):
+                check(bad)

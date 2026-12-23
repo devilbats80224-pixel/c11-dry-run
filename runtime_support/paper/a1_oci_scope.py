@@ -137,3 +137,20 @@ def verify_selected_named_network(container,network,*,installed_name,expected_id
         return expected_id
     except (KeyError,TypeError,AttributeError) as exc:
         raise ValueError(reason) from exc
+
+
+def verify_selected_mount_declaration(inspect, *, state_volume, publisher_volume):
+    """The selected worker has the original exact three volumes, no extras."""
+    reason="PAPER_A1_SELECTED_MOUNTS_REFUSED"
+    try:
+        rows=inspect["Mounts"]
+        if type(rows) is not list or len(rows)!=3 or publisher_volume!=VOLUME:
+            raise ValueError(reason)
+        control,=[m for m in rows if m["Destination"]=="/run/c11-paper-supervisor"]
+        if (control["Type"]!="volume" or control["RW"] is not False or type(control["Name"]) is not str
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,62}",control["Name"]) is None
+                or control["Name"] in (state_volume,VOLUME)):
+            raise ValueError(reason)
+        verify_mount_pair([m for m in rows if m is not control],fresh_epoch_volume=state_volume)
+    except (KeyError,TypeError,AttributeError,ValueError) as exc:
+        raise ValueError(reason) from exc
