@@ -21,7 +21,7 @@ sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules','/opt/c11
 from operational_writer_transfer import _receive, receive_verified_writer
 from paper_runtime import PaperState, _exclusive_fdinfo
 from operational_selected_grant import (
-    _bound_cgroup, proc_instance_identity, verify, verify_role, verify_boot, verify_private_instance,
+    DENIED, _bound_cgroup, proc_instance_identity, verify, verify_role, verify_boot, verify_private_instance,
 )
 from binding import Hold, canonical
 from hashlib import sha256
@@ -111,8 +111,17 @@ if sys.argv[1]=='owner-witness':
         stage='negative-signature'
         try:
             verify_private_instance(witness,ws[:-1],**args)
-        except Hold:
-            pass
+        except ValueError as exc:
+            if type(exc) is not ValueError or str(exc)!='C11_ED25519_SIGNATURE_BAD_FORMAT':
+                raise
+        else:
+            raise AssertionError('C11_OPERATIONAL_INSTANCE_MALFORMED_SIGNATURE_ADMITTED')
+        tampered=bytes([ws[0]^1])+ws[1:]
+        try:
+            verify_private_instance(witness,tampered,**args)
+        except Hold as exc:
+            if str(exc)!=DENIED:
+                raise
         else:
             raise AssertionError('C11_OPERATIONAL_INSTANCE_BAD_SIGNATURE_ADMITTED')
         stage='ready-ack'
