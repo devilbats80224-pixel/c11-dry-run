@@ -38,7 +38,7 @@ def _document(directory, epoch):
     fields={'schema','epoch','incumbent_cid','incumbent_image','incumbent_profile','incumbent_source',
             'candidate_image','candidate_bootproof','candidate_role','rollback_image','rollback_bootproof',
             'rollback_role','rollback_baseline','control','state','writer','ledger','journal','until_ms',
-            'candidate_cid','selected_daemon','state_volume','daemon_identities','census_sha'}
+            'candidate_cid','selected_daemon','state_volume','daemon_identities','census_sha','incumbent_source_receipt'}
     require(type(row) is dict and set(row)==fields and _canonical(row)==body
             and row['schema']=='C11_OWNER_SELECTED_PREBOOT_V1' and row['epoch']==epoch
             and type(row['until_ms']) is int and 0<row['until_ms']-time.time_ns()//1_000_000<=600000
@@ -48,6 +48,16 @@ def _document(directory, epoch):
             and type(row['incumbent_source']) is str and re.fullmatch(r'[a-f0-9]{40}',row['incumbent_source'])
             and all(type(row[k]) is list and len(row[k])==2 and all(type(n) is int and n>0 for n in row[k])
                     for k in ('control','state','writer','ledger','journal')))
+    incumbent=_read_fixed_owner_record(directory,'verified-installed-incumbent-source.json')
+    require(type(incumbent) is dict and set(incumbent)=={'schema','epoch','cid','image','source','profile','state','writer',
+                                                        'ledger','journal','native_outcome_sha'}
+            and incumbent['schema']=='C11_OWNER_VERIFIED_INSTALLED_SOURCE_V1'
+            and incumbent['epoch']==epoch and incumbent['cid']==row['incumbent_cid']
+            and incumbent['image']==row['incumbent_image'] and incumbent['source']==row['incumbent_source']
+            and incumbent['profile']==row['incumbent_profile']
+            and all(incumbent[k]==row[k] for k in ('state','writer','ledger','journal'))
+            and type(incumbent['native_outcome_sha']) is str and HEX.fullmatch(incumbent['native_outcome_sha'])
+            and sha256(_canonical(incumbent)).hexdigest()==row['incumbent_source_receipt'])
     for use in ('candidate','rollback'):
         role_envelope=_read_fixed_owner_record(directory,'verified-selected-'+use+'-role.json')
         role_bytes=verify_role_signature(role_envelope,release,owner)
@@ -88,8 +98,9 @@ def verify_running_preboot(epoch):
         review=opened(epoch,owner_root)
         row=_document(review,epoch)
         install=_read_installed()
-        require(install.worker_image==OLD_IMAGE=='sha256:'+row['incumbent_image']
-                and row['incumbent_source']==OLD_SOURCE and install.profile_sha256==row['incumbent_profile']
+        require(install.worker_image=='sha256:'+row['incumbent_image']
+                and (install.worker_image!=OLD_IMAGE or row['incumbent_source']==OLD_SOURCE)
+                and install.profile_sha256==row['incumbent_profile']
                 and sha256(install.profile_json).hexdigest()==install.profile_sha256
                 and json.loads(install.profile_json)['paper_only'] is True)
         selected=row['incumbent_cid']

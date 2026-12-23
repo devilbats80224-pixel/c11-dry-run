@@ -227,3 +227,120 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
     _advance_verified_hold(review_fd,control_fd,policy,recheck,census)
     recheck()
     return policy['grant_sha']
+
+
+def _state_record(directory, name):
+    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=directory)
+    try:
+        a=os.fstat(fd)
+        require(stat.S_ISREG(a.st_mode) and (a.st_uid,a.st_gid)==(1000,2000)
+                and a.st_nlink==1 and stat.S_IMODE(a.st_mode)==0o600 and 0<a.st_size<=4096)
+        raw=os.pread(fd,4097,0)
+        b=os.fstat(fd)
+        require(a.st_size==len(raw) and (a.st_mtime_ns,a.st_ctime_ns)==(b.st_mtime_ns,b.st_ctime_ns)
+                and os.path.samestat(a,os.stat(name,dir_fd=directory,follow_symlinks=False)))
+        document=json.loads(raw)
+        require(type(document) is dict)
+        return document,raw
+    finally:
+        os.close(fd)
+
+
+def _check_ack(ack,consumed_raw,consumed,status,grant,grant_sha,ticks):
+    require(set(ack)=={'schema','approval_sha','consumed_sha','epoch','cid','runtime','start_ticks','at_ms'}
+            and ack['schema']=='C11_NATIVE_SELECTED_READY_V1' and ack['approval_sha']==grant_sha
+            and ack['consumed_sha']==sha256(consumed_raw).hexdigest()
+            and ack['epoch']==grant['epoch'] and ack['cid']==grant['cid'] and ack['runtime']==grant['runtime']
+            and type(ack['start_ticks']) is int and ack['start_ticks']==ticks
+            and set(consumed)=={'schema','approval_sha','manifest_sha','catalog_sha','at_ms'}
+            and consumed['schema']=='c11-compatible-six-consumed-v1'
+            and consumed['approval_sha']==grant_sha and consumed['manifest_sha']==grant['runtime']
+            and consumed['catalog_sha']==grant['catalog']
+            and set(status)=={'phase','code','wall_ms'} and status['phase'] in ('NATIVE_WORKER_READY','NATIVE_RUN_ENTERED')
+            and status['code']=='OK' and all(type(x) is int for x in (consumed['at_ms'],ack['at_ms'],status['wall_ms']))
+            and grant['issued_ms']<=consumed['at_ms']<=ack['at_ms']<=status['wall_ms']<=grant['expires_ms'])
+
+
+def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha):
+    """Exact native ABI ACK while root still owns the same reservation.
+
+    A caller may poll the packet before first real candle; a successful ACK is
+    not itself the strategy or simulated-market acceptance receipt.
+    """
+    require(os.geteuid()==0 and type(grant) is dict and type(grant_sha) is str and HEX.fullmatch(grant_sha)
+            and sha256(_canonical(grant)).hexdigest()==grant_sha
+            and all(type(grant.get(k)) is str and HEX.fullmatch(grant[k]) for k in ('cid','image','nonce')))
+    lease=_same_physical_owner_lease(control_fd,reservation_fd)
+    require(lease==(grant['control'],grant['reservation']))
+    expected_pointer=(grant_sha+'\n').encode()
+    require(_owner_pointer(control_fd,HOLD,65)[0]==expected_pointer)
+    account=os.fstat(state_fd)
+    require([account.st_dev,account.st_ino]==grant['state'])
+    from .a1_supervisor_runtime import _call,_listing,_capture_operational_peer,_unique_writer_pid
+    selected=grant['cid']
+    status=_listing(_call(('inspect','--type','container',selected)),DENIED)
+    require(status['Id']==selected and status['Image']=='sha256:'+grant['image'] and status['State']['Running'] is True
+            and type(status['State']['Pid']) is int and status['State']['Pid']>1)
+    pid=status['State']['Pid']
+    pidfd=os.pidfd_open(pid)
+    try:
+        peer=_capture_operational_peer(selected,pid,pidfd)
+        require(list(peer['ledger'])==grant['ledger'] and list(peer['writer'])==grant['writer'])
+        require(peer['cgroup'].rsplit('/',1)[-1] in (selected,'docker-'+selected+'.scope'))
+        name=grant['nonce']
+        consumed,consumed_raw=_state_record(state_fd,'c11-compatible-six.review-'+name+'.consumed')
+        ack,ack_raw=_state_record(state_fd,'c11-native-selected.'+name+'.ready')
+        startup,_=_state_record(state_fd,'c11-native-owned-startup-status.json')
+        _check_ack(ack,consumed_raw,consumed,startup,grant,grant_sha,peer['start_ticks'])
+        _unique_writer_pid(Path('/proc/locks').read_text(),
+                           os.stat('c11-paper.writer.lock',dir_fd=state_fd,follow_symlinks=False),pid)
+        require(_capture_operational_peer(selected,pid,pidfd)==peer
+                and _same_physical_owner_lease(control_fd,reservation_fd)==lease
+                and _owner_pointer(control_fd,HOLD,65)[0]==expected_pointer)
+        return dict(state='NATIVE_SELECTED_READY',ack_sha=sha256(ack_raw).hexdigest(),
+                    grant_sha=grant_sha,first_closed_decision_verified=False)
+    finally:
+        os.close(pidfd)
+
+
+def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd, grant_sha):
+    """Owner dispatcher for one already published capsule and its native ACK.
+
+    Existing maintenance transaction retains the exact reservation OFD.
+    No shell, alternate daemon/CID, wait past expiry, or retry is supported.
+    """
+    require(os.geteuid()==0 and type(grant_sha) is str and HEX.fullmatch(grant_sha))
+    policy=_read_fixed_owner_record(review_fd,'verified-operational-capsule-readback.json')
+    require(policy.get('grant_sha')==grant_sha and _owner_pointer(control_fd,HOLD,65)[0]==(grant_sha+'\n').encode())
+    lease=_same_physical_owner_lease(control_fd,reservation_fd)
+    require(lease==(policy.get('control'),policy.get('reservation')))
+    raw,_=_owner_pointer(control_fd,FILE.format(grant_sha),19000)
+    require(sha256(raw).hexdigest()==policy['capsule_sha'])
+    outer=_check_capsule_payload(raw,policy,time.time_ns()//1_000_000)
+    trust=_read_fixed_owner_record(review_fd,'verified-standing-public-trust.json')
+    verify_capsule_signatures(outer,*pinned_keys(trust,policy['trust_pin'],_canonical))
+    grant=json.loads(bytes.fromhex(outer['grant']))
+    account=os.fstat(state_fd)
+    require([account.st_dev,account.st_ino]==grant['state'])
+    from .a1_supervisor_runtime import _call,_listing
+    old_id,cid=grant['prior_cid'],grant['cid']
+    old=_listing(_call(('inspect','--type','container',old_id)),DENIED)
+    new=_listing(_call(('inspect','--type','container',cid)),DENIED)
+    require(old['Id']==old_id and old['State']['Running'] is False and old['State']['Pid']==0
+            and old['State']['Status']=='exited' and old['HostConfig']['RestartPolicy']['Name']=='no'
+            and new['Id']==cid and new['Image']=='sha256:'+grant['image'] and new['State']['Running'] is False
+            and new['State']['Pid']==0 and new['State']['Status']=='created'
+            and new['Config']['User']=='1000:2000' and new['HostConfig']['RestartPolicy']['Name']=='no'
+            and new['HostConfig']['NetworkMode']=='none' and new['HostConfig']['ReadonlyRootfs'] is True)
+    require(lease==_same_physical_owner_lease(control_fd,reservation_fd))
+    require(_call(('start',cid)).decode('ascii').strip()==cid)
+    # Native needs the owner EX pledge until its exact ACK. Never start a
+    # second candidate when a transport or post-start status is ambiguous.
+    limit=min(time.monotonic()+100,time.monotonic()+max(0,(grant['expires_ms']-time.time_ns()//1_000_000)/1000))
+    while time.monotonic()<limit:
+        try:
+            return verify_native_selected_ack(control_fd=control_fd,reservation_fd=reservation_fd,
+                                              state_fd=state_fd,grant=grant,grant_sha=grant_sha)
+        except FileNotFoundError:
+            time.sleep(.15)
+    raise PermissionError(DENIED)

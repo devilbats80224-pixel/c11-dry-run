@@ -18,6 +18,13 @@ class PrebootPackage(unittest.TestCase):
                 for name in ('selected_preboot','public_signature','selected_capsule','daemon_inventory'):
                     self.assertEqual(names.count('runtime_support/paper/a1_owner_'+name+'.py'),1)
                 self.assertIn(b'--prepare-native-epoch',bundle.read('__main__.py'))
+            checked=subprocess.run([sys.executable,'-I','-B','-c',
+                'import sys;sys.path.insert(0,sys.argv[1]);'
+                'from runtime_support.paper import a1_owner_backup_exchange as b,a1_external_recovery_receiver as r;'
+                'from runtime_support.paper import a1_owner_selected_preboot as p,a1_owner_selected_capsule as c;'
+                'assert b.FRAME_END==r.FRAME_END and callable(p.verify_running_preboot) and callable(c.publish_selected_capsule)',
+                str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+            self.assertEqual(checked.returncode,0,checked.stderr)
             result=subprocess.run([sys.executable,'-I','-B',str(path),'--prepare-native-epoch',
                                    '--verify-operational-selected-preboot','../other'],
                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)

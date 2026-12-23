@@ -58,6 +58,21 @@ class DaemonReadProjection(unittest.TestCase):
             params=dict(namespace_roots={1:root,2:root},state_ancestor_chain=parents,
                         protected=protected,scoped_daemon=1,scoped_volume='account',predecessor=a,successor=b)
             self.assertTrue(check_scope(current,**params))
+            stub=root/'empty-volume-stub';stub.mkdir()
+            stub_name=rel(stub)
+            changed=('volume',stub_name,'/c11-paper',True,'account')
+            local=(scoped[0],stub_name,scoped[2])
+            dormant={1:{'containers':{a:('exited',(changed,)),b:('created',(changed,))},
+                        'volumes':{'account':local},'mount_points':('/',)},
+                     2:{'containers':{},'volumes':{},'mount_points':('/',)}}
+            self.assertTrue(check_scope(dormant,**params))
+            for points in ((),('/',stub_name),('/',stub_name+'/unexpected')):
+                with self.assertRaises(PermissionError):
+                    check_scope(dormant|{1:dormant[1]|{'mount_points':points}},**params)
+            (stub/'foreign-child').touch()
+            with self.assertRaises(PermissionError):
+                check_scope(dormant,**params)
+
             for alias in (('bind',rel(state.parent),'/foreign',False,None),
                           ('bind',rel(state/'ledger'),'/foreign',True,None),
                           ('bind',state_name,'/foreign',True,None)):

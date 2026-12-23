@@ -19,11 +19,17 @@ from unittest.mock import patch
 sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules']
 from operational_writer_transfer import _receive, receive_verified_writer
 from paper_runtime import PaperState, _exclusive_fdinfo
+from operational_selected_grant import _bound_cgroup
 receipt='a'*64
 s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
 s.settimeout(4);s.connect('/c11-op-test/probe.sock')
 peer=struct.unpack('3i',s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
 s.sendall(json.dumps(dict(peer=peer,pid=os.getpid(),pidns=os.readlink('/proc/self/ns/pid'))).encode())
+selected_cid=s.recv(64).decode('ascii')
+assert len(selected_cid)==64
+actual_cgroup=Path('/proc/1/cgroup').read_text()
+s.sendall(json.dumps(dict(exact_selected_cgroup_visible=_bound_cgroup(actual_cgroup,selected_cid),
+                          hidden_root=(actual_cgroup.strip()=='0::/'))).encode())
 try:
     received=receive_verified_writer(s,receipt)
 except PermissionError:
@@ -97,6 +103,12 @@ def probe(image, scratch):
                 assert report['peer'][1:]==[os.getuid(),os.getgid()]
                 assert report['peer'][0] in (0,os.getpid())
                 assert report['pid']==1
+                child.sendall(cid.encode('ascii'))
+                cgroup_observation=json.loads(child.recv(256))
+                assert set(cgroup_observation)=={'exact_selected_cgroup_visible','hidden_root'}
+                assert all(type(value) is bool for value in cgroup_observation.values())
+                if before['HostConfig']['CgroupnsMode']=='private':
+                    assert cgroup_observation==dict(exact_selected_cgroup_visible=False,hidden_root=True)
                 with writer_path.open('r+b') as writer, writer_path.open('r+b') as competitor:
                     fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     packet=b'writer:'+b'a'*64
@@ -118,7 +130,7 @@ def probe(image, scratch):
             print('C11_OPERATIONAL_NAMESPACE_FIXTURE',json.dumps({
                 'host_verified_exact_child_pid':True,'distinct_pid_namespace':True,
                 'child_peer_pid_visible':report['peer'][0]!=0,
-                'child_peer_uid_gid_visible':True,'authorized_to_start':False,**transfer},sort_keys=True))
+                'child_peer_uid_gid_visible':True,'authorized_to_start':False,**transfer,**cgroup_observation},sort_keys=True))
         finally:
             docker('rm','-f',cid)
 

@@ -114,6 +114,19 @@ def _volumes(client):
     return output
 
 
+
+def _mountpoints(proc,pid):
+    points=[]
+    escapes={'040':' ','011':'\t','012':'\n','134':'\\'}
+    for line in (proc/str(pid)/'mountinfo').read_text().splitlines():
+        head,sep,_=line.partition(' - ')
+        fields=head.split()
+        need(sep and len(fields)>=6 and fields[4].startswith('/'))
+        points.append(re.sub(r'\\([0-7]{3})',lambda m:escapes[m[1]],fields[4]))
+    need(0<len(points)<=4096)
+    return tuple(sorted(set(points)))
+
+
 def installed_snapshot(expected):
     """Only a separately enrolled complete daemon identity map is accepted.
 
@@ -130,10 +143,10 @@ def installed_snapshot(expected):
         need(type(pin) is tuple and len(pin)==7 and all(type(v) is int and v>0 for v in pin)
              and _process(proc,pid)==pin)
         docker=_UnixDocker(proc/str(pid)/'root/run/docker.sock',pid)
-        containers,storage=_container_mounts(docker),_volumes(docker)
+        containers,storage,mount_points=_container_mounts(docker),_volumes(docker),_mountpoints(proc,pid)
         need(_container_mounts(docker)==containers and _volumes(docker)==storage
-             and _process(proc,pid)==pin)
-        result[pid]={'containers':containers,'volumes':storage}
+             and _mountpoints(proc,pid)==mount_points and _process(proc,pid)==pin)
+        result[pid]={'containers':containers,'volumes':storage,'mount_points':mount_points}
     need(_pids(proc)==set(expected) and all(_process(proc,pid)==pin for pid,pin in expected.items()))
     return result
 
@@ -233,8 +246,23 @@ def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
                     hit=bool(hit or resolved[name])
                 if hit:
                     need(cid in expected and pid==scoped_daemon and kind=='volume'
-                         and destination=='/c11-paper' and rw is True and name==scoped_volume
-                         and direct==state_ancestor_chain[-1])
+                         and destination=='/c11-paper' and rw is True and name==scoped_volume)
+                    if direct!=state_ancestor_chain[-1]:
+                        # Docker local-driver stopped volume can report the
+                        # dormant _data stub instead of the effective bind.
+                        # Treat it as unmounted only with repeated actual
+                        # mountinfo, exact backing-device and empty-stub proof.
+                        driver,mount,options=storage[name]
+                        opt=dict(options); points=selection.get('mount_points')
+                        need(status in ('created','exited') and driver=='local' and source==mount
+                             and opt.get('type') in ('none','bind') and 'bind' in opt.get('o','').split(',')
+                             and _path_components(root,opt.get('device'))[-1]==state_ancestor_chain[-1]
+                             and type(points) is tuple and '/' in points
+                             and not any(p==source or p.startswith(source+'/') for p in points))
+                        stub=root/source.lstrip('/')
+                        st=stub.lstat()
+                        require_empty=stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+                        need(require_empty and not any(stub.iterdir()) and (st.st_dev,st.st_ino)==direct)
                     state_mounts+=1
             need(state_mounts==(1 if cid in expected else 0))
     need(seen==set(expected))

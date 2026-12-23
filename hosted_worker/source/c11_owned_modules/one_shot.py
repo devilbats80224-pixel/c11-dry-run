@@ -315,7 +315,34 @@ class SelectedPaperOneShot(OneShot):
         # A release between marker creation and fsync cannot authorize start.
         # Preserve the native one-use marker on failure for reconciliation.
         self.check_pledge()
+        self._selected_consumed_sha=stamp
         return stamp
+
+    def acknowledge_ready(self,state):
+        """Durable native readiness, not a first-close or trading receipt."""
+        from binding import canonical
+        from supervisor_epoch import process_start_ticks
+        from time import time_ns
+        row,grant_sha=self.selected
+        if not getattr(self,'_selected_consumed_sha',None):
+            raise Hold('C11_OPERATIONAL_SELECTED_ACK_BEFORE_CONSUME')
+        state.check_locked()
+        self.check_pledge()
+        marker=canonical(dict(schema='C11_NATIVE_SELECTED_READY_V1',approval_sha=grant_sha,
+                              consumed_sha=self._selected_consumed_sha,epoch=row['epoch'],cid=row['cid'],
+                              runtime=row['runtime'],start_ticks=process_start_ticks(),
+                              at_ms=time_ns()//1_000_000))
+        directory=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            fd=os.open('c11-native-selected.'+row['nonce']+'.ready',os.O_WRONLY|os.O_CREAT|os.O_EXCL|
+                       os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=directory)
+            with os.fdopen(fd,'wb') as out:
+                out.write(marker);out.flush();os.fsync(out.fileno())
+            os.fsync(directory)
+            state.check_locked()
+            self.check_pledge()
+        finally:
+            os.close(directory)
 
     def _check_binding(self):
         from operational_selected_grant import verify_locked_account

@@ -71,3 +71,19 @@ class CapsuleContent(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         capsule._advance_verified_hold(directory,directory,policy,lambda:None,inventory('exited'))
             finally:os.close(directory)
+
+    def test_native_ack_rejects_stale_candidate_process_and_consumed_receipt(self):
+        grant=dict(issued_ms=1000,expires_ms=2000,epoch='a'*32,cid='b'*64,runtime='c'*64,catalog='d'*64)
+        pin='e'*64
+        consumed=dict(schema='c11-compatible-six-consumed-v1',approval_sha=pin,
+                      manifest_sha=grant['runtime'],catalog_sha=grant['catalog'],at_ms=1200)
+        raw=_canonical(consumed)
+        ack=dict(schema='C11_NATIVE_SELECTED_READY_V1',approval_sha=pin,consumed_sha=sha256(raw).hexdigest(),
+                 epoch=grant['epoch'],cid=grant['cid'],runtime=grant['runtime'],start_ticks=456,at_ms=1300)
+        status=dict(phase='NATIVE_RUN_ENTERED',code='OK',wall_ms=1400)
+        capsule._check_ack(ack,raw,consumed,status,grant,pin,456)
+        for newer_ack,newer_status,tick in (
+                (ack,status,457),(ack|{'cid':'f'*64},status,456),(ack|{'consumed_sha':'f'*64},status,456),
+                (ack,status|{'wall_ms':1100},456),(ack,status|{'phase':'REFUSED'},456)):
+            with self.assertRaises(PermissionError):
+                capsule._check_ack(newer_ack,raw,consumed,newer_status,grant,pin,tick)
