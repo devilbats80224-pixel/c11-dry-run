@@ -1,5 +1,6 @@
 """Isolated Docker Linux observation only; not admission or a pid-0 exception."""
 from array import array
+from hashlib import sha256
 import fcntl
 import json
 import os
@@ -19,7 +20,11 @@ from unittest.mock import patch
 sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules','/opt/c11_worker']
 from operational_writer_transfer import _receive, receive_verified_writer
 from paper_runtime import PaperState, _exclusive_fdinfo
-from operational_selected_grant import _bound_cgroup
+from operational_selected_grant import (
+    _bound_cgroup, proc_instance_identity, verify, verify_role, verify_boot, verify_private_instance,
+)
+from binding import Hold, canonical
+from hashlib import sha256
 receipt='a'*64
 s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
 s.settimeout(4);s.connect('/c11-op-test/probe.sock')
@@ -30,6 +35,51 @@ assert len(selected_cid)==64
 actual_cgroup=Path('/proc/1/cgroup').read_text()
 s.sendall(json.dumps(dict(exact_selected_cgroup_visible=_bound_cgroup(actual_cgroup,selected_cid),
                           hidden_root=(actual_cgroup.strip()=='0::/'))).encode())
+assert actual_cgroup.strip()=='0::/'
+local=proc_instance_identity(Path('/proc/1'))
+challenge=os.urandom(32).hex()
+pins=json.loads(Path('/c11-op-test/witness-pins.json').read_text())
+s.sendall(json.dumps(dict(local=local,challenge=challenge)).encode())
+packet=json.loads(s.recv(20000))
+raw,signature,role,rs,ps,boot,bs,witness,ws=(
+    bytes.fromhex(packet[k]) for k in ('grant','signature','role','rs','ps','boot','bs','witness','ws'))
+release,policy=(bytes.fromhex(pins[k]) for k in ('release','policy'))
+now=__import__('time').time_ns()//1_000_000
+# The old native entry must still refuse this actual namespace. The visible
+# cgroup input below is for signature/structural fixture verification only.
+try:
+    verify(raw,signature,release_key=release,expected=pins['expected'],cgroup=actual_cgroup,now=now)
+except Hold:
+    pass
+else:
+    raise AssertionError('C11_OPERATIONAL_OLD_DISPATCH_AUTHORIZED_PRIVATE_CGROUP')
+grant=verify(raw,signature,release_key=release,expected=pins['expected'],
+             cgroup=json.loads(witness)['host_cgroup'],now=now)
+assert grant['cid']==selected_cid
+verify_role(role,rs,public_key=release,policy_key=policy,policy_signature=ps,
+            approved_sha=pins['role_sha'],grant=grant)
+grant_sha=sha256(raw).hexdigest()
+verify_boot(boot,bs,policy=policy,row=grant,grant_sha=grant_sha)
+args=dict(policy=policy,grant=grant,grant_sha=grant_sha,local=local,
+          expected_host=pins['host'],expected_daemon=pins['daemon'],challenge=challenge,now=now)
+assert verify_private_instance(witness,ws,**args)['cid']==selected_cid
+for change in ({'expected_host':'9'*64},{'expected_daemon':[9,9]},
+               {'challenge':'8'*64},{'now':json.loads(witness)['expires_ms']},
+               {'local':local|{'start_ticks':local['start_ticks']+1}},
+               {'local':local|{'pid_namespace':[4,1]}}):
+    try:
+        verify_private_instance(witness,ws,**(args|change))
+    except Hold:
+        pass
+    else:
+        raise AssertionError('C11_OPERATIONAL_INSTANCE_NEGATIVE_ADMITTED')
+try:
+    verify_private_instance(witness,ws[:-1],**args)
+except Hold:
+    pass
+else:
+    raise AssertionError('C11_OPERATIONAL_INSTANCE_BAD_SIGNATURE_ADMITTED')
+s.sendall(b'authenticated-private-witness-fixture-only')
 try:
     received=receive_verified_writer(s,receipt)
 except PermissionError:
@@ -66,14 +116,63 @@ s.close()
 
 
 def docker(*args):
-    return subprocess.check_output(('docker',*args),text=True,timeout=15,
+    return subprocess.check_output(('docker','--host=unix:///var/run/docker.sock',*args),text=True,timeout=15,
                                    stderr=subprocess.STDOUT if args[0]=='logs' else None).strip()
+
+
+def _canon(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+
+
+def _keys(directory, kind):
+    key=directory/kind
+    subprocess.run(('openssl','genpkey','-algorithm','Ed25519','-out',str(key)),check=True,timeout=4)
+    der=subprocess.check_output(('openssl','pkey','-in',str(key),'-pubout','-outform','DER'),timeout=4)
+    assert der[:12]==bytes.fromhex('302a300506032b6570032100') and len(der)==44
+    return key,der[12:].hex()
+
+
+def _sign(key, domain, body):
+    src=key.parent/'sign-input'
+    src.write_bytes(domain+b'\0'+body)
+    return subprocess.check_output(('openssl','pkeyutl','-sign','-rawin','-inkey',str(key),'-in',str(src)),timeout=4)
+
+
+def _daemon_identity():
+    path='/var/run/docker.sock'
+    before=os.stat(path)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as engine:
+        engine.settimeout(2)
+        engine.connect(path)
+        pid,uid,_=struct.unpack('3i',engine.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+        # Socket activation may report the root listener (PID 1), not dockerd.
+        # The child identity remains independently bound to the exact inspect.
+        assert uid==0 and pid>=1
+        ticks=_start_ticks(pid)
+        after=os.stat(path)
+        assert os.path.samestat(before,after)
+        return [after.st_dev,after.st_ino],pid,ticks
+
+
+def _start_ticks(pid):
+    return int((Path('/proc')/str(pid)/'stat').read_text().rpartition(')')[2].split()[19])
+
+
+def _kernel(pid):
+    p=Path('/proc')/str(pid)
+    out={}
+    for name in ('pid','net','cgroup'):
+        st=(p/'ns'/name).stat()
+        out[name+'_namespace']=[st.st_dev,st.st_ino]
+    out['start_ticks']=_start_ticks(pid)
+    return out,(p/'cgroup').read_text()
 
 
 def probe(image, scratch):
     if sys.platform!='linux' or not re.fullmatch(r'sha256:[a-f0-9]{64}',image):
         raise AssertionError('C11_OPERATIONAL_NAMESPACE_NOT_EXACT_LINUX_IMAGE')
     with tempfile.TemporaryDirectory(prefix='namespace-',dir=scratch) as tmp, \
+         tempfile.TemporaryDirectory(prefix='witness-owner-',dir=scratch) as secret, \
          socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as listener:
         writer_path=Path(tmp)/'writer.lock'
         writer_path.touch(mode=0o600,exist_ok=False)
@@ -82,7 +181,21 @@ def probe(image, scratch):
         socket_node.chmod(0o660)
         listener.listen(1)
         listener.settimeout(6)
-        cid=docker('create','--pull','never','--network','none','--read-only','--cap-drop','ALL',
+        release,release_pub=_keys(Path(secret),'release')
+        policy,policy_pub=_keys(Path(secret),'policy')
+        digest=lambda s:sha256(s.encode()).hexdigest()
+        expected={k:digest(k) for k in ('install_sha','reservation_sha','runtime','catalog','scope_digest')}
+        expected['role']='candidate'
+        ids={k:[1,i] for i,k in enumerate(('control','state','reservation','writer','ledger','journal'),1)}
+        epoch='a'*32
+        role=_canon(dict(schema='C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1',**expected,epoch=epoch,
+                        old_image=digest('old_image'),**{k:ids[k] for k in ('control','state','writer','ledger','journal')}))
+        host=digest('isolated-host-fixture')
+        # Bind the actual default classic local engine socket used by this fixture.
+        daemon,daemon_pid,daemon_ticks=_daemon_identity()
+        (Path(tmp)/'witness-pins.json').write_bytes(_canon(dict(
+            release=release_pub,policy=policy_pub,expected=expected,role_sha=sha256(role).hexdigest(),host=host,daemon=daemon)))
+        cid=docker('create','--pull','never','--network','none','--read-only','--cgroupns','private','--cap-drop','ALL',
                    '--security-opt=no-new-privileges','--user',f'{os.getuid()}:{os.getgid()}',
                    '--mount',f'type=bind,src={tmp},dst=/c11-op-test,readonly',
                    '--mount',f'type=bind,src={writer_path},dst=/c11-op-test/writer.lock',
@@ -116,6 +229,43 @@ def probe(image, scratch):
                 assert all(type(value) is bool for value in cgroup_observation.values())
                 if before['HostConfig']['CgroupnsMode']=='private':
                     assert cgroup_observation==dict(exact_selected_cgroup_visible=False,hidden_root=True)
+                claim=json.loads(child.recv(1024))
+                assert set(claim)=={'local','challenge'} and re.fullmatch('[a-f0-9]{64}',claim['challenge'])
+                pidfd=os.pidfd_open(sender)
+                try:
+                    import select,time
+                    alive=select.poll();alive.register(pidfd,select.POLLIN)
+                    identity,host_cgroup=_kernel(sender)
+                    assert claim['local']==identity and not alive.poll(0)
+                    assert host_cgroup.strip().rsplit('/',1)[-1] in (cid,'docker-'+cid+'.scope')
+                    found=json.loads(docker('inspect',cid))[0]
+                    assert (found['Id'],found['Image'],found['State']['Pid'],found['State']['Running'])==(cid,image,sender,True)
+                    assert _kernel(sender)==(identity,host_cgroup) and not alive.poll(0)
+                    assert _daemon_identity()==(daemon,daemon_pid,daemon_ticks)
+                    now=time.time_ns()//1_000_000
+                    grant=dict(schema='C11_OPERATIONAL_SAME_ACCOUNT_SELECTED_V1',**ids,**expected,epoch=epoch,
+                               wallet_usdt=1000,dry_run=True,held_count=1,issued_ms=now-50,expires_ms=now+15_000,
+                               publication=[2,3,4,5],generation_floor=1,cid=cid,image=image[7:],
+                               **{k:digest(k) for k in ('old_image','prior_cid','nonce','backup_sha','trades_sha','journal_sha','bootproof_sha','network_id')})
+                    raw=_canon(grant); grant_sha=sha256(raw).hexdigest()
+                    boot_keys=set('epoch role install_sha reservation_sha scope_digest old_image image prior_cid cid backup_sha bootproof_sha nonce runtime catalog control state writer ledger journal held_count network_id'.split())
+                    bindings={k:grant[k] for k in boot_keys}
+                    boot=_canon(dict(bindings,schema='C11_OPERATIONAL_SAME_ACCOUNT_OWNER_BOOT_V1',grant_sha=grant_sha))
+                    witness=_canon(dict(bindings,schema='C11_OPERATIONAL_SAME_ACCOUNT_OWNER_INSTANCE_V1',
+                        grant_sha=grant_sha,reservation=grant['reservation'],publication=grant['publication'],
+                        host=host,daemon=daemon,host_pid=sender,host_cgroup=host_cgroup,
+                        challenge=claim['challenge'],issued_ms=now,expires_ms=now+10_000,**identity))
+                    packet=dict(grant=raw,signature=_sign(release,b'C11/OPERATIONAL-SAME-ACCOUNT-SELECTED/V1',raw),
+                        role=role,rs=_sign(release,b'C11/OPERATIONAL-SAME-ACCOUNT-ROLE/V1',role),
+                        ps=_sign(policy,b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-ROLE/V1',role),
+                        boot=boot,bs=_sign(policy,b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-BOOT/V1',boot),
+                        witness=witness,ws=_sign(policy,b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-INSTANCE/V1',witness))
+                    assert _kernel(sender)==(identity,host_cgroup) and not alive.poll(0)
+                    child.sendall(_canon({k:v.hex() for k,v in packet.items()}))
+                    assert child.recv(128)==b'authenticated-private-witness-fixture-only'
+                    assert not alive.poll(0)
+                finally:
+                    os.close(pidfd)
                 with writer_path.open('r+b') as writer, writer_path.open('r+b') as competitor:
                     fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     packet=b'writer:'+b'a'*64
@@ -137,7 +287,7 @@ def probe(image, scratch):
             print('C11_OPERATIONAL_NAMESPACE_FIXTURE',json.dumps({
                 'host_verified_exact_child_pid':True,'distinct_pid_namespace':True,
                 'child_peer_pid_visible':report['peer'][0]!=0,
-                'child_peer_uid_gid_visible':True,'authorized_to_start':False,**transfer,**cgroup_observation},sort_keys=True))
+                'child_peer_uid_gid_visible':True,'signed_private_instance_fixture':True,'authorized_to_start':False,**transfer,**cgroup_observation},sort_keys=True))
         finally:
             docker('rm','-f',cid)
 

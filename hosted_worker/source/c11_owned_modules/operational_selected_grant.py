@@ -141,6 +141,65 @@ def verify_boot(raw, signature, *, policy, row, grant_sha):
     return boot
 
 
+INSTANCE_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-INSTANCE/V1\x00'
+INSTANCE_SCHEMA = 'C11_OPERATIONAL_SAME_ACCOUNT_OWNER_INSTANCE_V1'
+INSTANCE_BINDINGS = BOOT_FIELDS | {'reservation', 'publication'}
+INSTANCE_LOCAL = ('pid_namespace', 'net_namespace', 'cgroup_namespace', 'start_ticks')
+
+
+def verify_private_instance(raw, signature, *, policy, grant, grant_sha,
+                            local, expected_host, expected_daemon, challenge, now):
+    """Verify a separately approved live instance witness; does not admit it."""
+    require(type(raw) is bytes and 0 < len(raw) <= 8192 and _supported_pin(policy)
+            and type(now) is int and _hex(grant_sha) and _hex(challenge)
+            and challenge != grant['nonce'] and _hex(expected_host) and _id(expected_daemon))
+    row = load(raw, 8192)
+    runtime = {'host', 'host_pid', 'host_cgroup', 'daemon', 'challenge',
+               'issued_ms', 'expires_ms', *INSTANCE_LOCAL}
+    require(type(row) is dict and set(row) == INSTANCE_BINDINGS | runtime | {'schema', 'grant_sha'}
+            and row['schema'] == INSTANCE_SCHEMA and canonical(row) == raw
+            and row['grant_sha'] == grant_sha and all(row[k] == grant[k] for k in INSTANCE_BINDINGS)
+            and row['host'] == expected_host and row['challenge'] == challenge
+            and type(row['host_pid']) is int and 1 < row['host_pid'] < 2**31
+            and _id(row['daemon']) and row['daemon'] == expected_daemon and type(row['host_cgroup']) is str
+            and 0 < len(row['host_cgroup']) <= 512 and row['host_cgroup'].isascii()
+            and _bound_cgroup(row['host_cgroup'], grant['cid'])
+            and type(local) is dict and set(local) == set(INSTANCE_LOCAL)
+            and all(_id(row[k]) and row[k] == local[k] for k in INSTANCE_LOCAL[:-1])
+            and type(row['start_ticks']) is int and 0 < row['start_ticks'] < 2**64
+            and row['start_ticks'] == local['start_ticks'] and type(local['start_ticks']) is int
+            and type(row['issued_ms']) is int and type(row['expires_ms']) is int
+            and grant['issued_ms'] <= row['issued_ms'] <= now < row['expires_ms'] <= grant['expires_ms']
+            and row['expires_ms'] <= row['issued_ms'] + 30_000
+            and _verify_signature(policy, signature, INSTANCE_DOMAIN + raw) is True)
+    return row
+
+
+def proc_instance_identity(directory):
+    """Read lifetime identity from kernel procfs, not from the witness."""
+    def stat_start():
+        line = (directory/'stat').read_text()
+        require(len(line) < 65536)
+        pid, marker, tail = line.rpartition(')')
+        columns = tail.split()
+        require(marker == ')' and ' (' in pid and len(columns) >= 20
+                and re.fullmatch(r'[1-9][0-9]*', columns[19]) is not None)
+        ticks = int(columns[19])
+        require(ticks < 2**64)
+        return ticks
+
+    def capture():
+        ns = {}
+        for field in INSTANCE_LOCAL[:-1]:
+            item = (directory/'ns'/field.removesuffix('_namespace')).stat()
+            ns[field] = [item.st_dev, item.st_ino]
+        return dict(ns, start_ticks=stat_start())
+
+    before = capture()
+    require(capture() == before)
+    return before
+
+
 def read_current():
     """Read the fixed separately enrolled selected mode. Never issue a grant."""
     import stage_pin

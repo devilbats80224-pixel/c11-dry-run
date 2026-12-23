@@ -88,6 +88,49 @@ class SelectedGrant(unittest.TestCase):
             selected.verify_boot(data,signer.sign(selected.BOOT_DOMAIN+data),
                                  policy=policy,row=row,grant_sha=grant_sha)
 
+    def test_signed_private_namespace_instance_witness(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        owner, other = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        policy = owner.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        grant = {k:sha256(k.encode()).hexdigest() for k in selected.HASH_FIELDS}
+        grant.update({k:[1,i] for i,k in enumerate(selected.ID_FIELDS,1)})
+        grant.update(epoch='a'*32, role='candidate', held_count=1, publication=[2,3,4,5],
+                     issued_ms=1000, expires_ms=61_000)
+        scope = {k:grant[k] for k in selected.INSTANCE_BINDINGS}
+        sha = sha256(canonical(grant)).hexdigest()
+        local = dict(pid_namespace=[4,8], net_namespace=[4,9], cgroup_namespace=[4,10], start_ticks=222)
+        witness = dict(scope, **local, schema=selected.INSTANCE_SCHEMA, grant_sha=sha, host='1'*64,
+                       host_pid=1201, host_cgroup='0::/docker/'+grant['cid']+'\n', daemon=[7,6],
+                       challenge='2'*64, issued_ms=1200, expires_ms=8000)
+
+        def verify(*, patch_row=None, patch_expected=None, key=owner, domain=selected.INSTANCE_DOMAIN):
+            raw = canonical(witness | (patch_row or {}))
+            args = dict(policy=policy,grant=grant,grant_sha=sha, local=local,expected_host='1'*64,
+                        expected_daemon=[7,6], challenge='2'*64, now=1500) | (patch_expected or {})
+            return selected.verify_private_instance(raw,key.sign(domain+raw),**args)
+
+        self.assertEqual(verify(), witness)
+        for changes in ({'host_pid':0},{'host_cgroup':'0::/\n'},{'pid_namespace':[4,18]},
+                        {'net_namespace':[4,19]},{'cgroup_namespace':[4,20]},{'start_ticks':223},
+                        {'challenge':'3'*64},{'daemon':[7,0]},{'daemon':[7,8]},{'host':'3'*64},{'state':[1,99]},
+                        {'image':'3'*64},{'extra':True},{'expires_ms':50_000}):
+            with self.subTest(changes=changes),self.assertRaisesRegex(Hold,selected.DENIED):
+                verify(patch_row=changes)
+        for kwargs in ({'key':other},{'domain':selected.BOOT_DOMAIN},{'patch_expected':{'now':8000}},
+                       {'patch_expected':{'challenge':'3'*64}},{'patch_expected':{'expected_host':'3'*64}}):
+            with self.subTest(kwargs=kwargs),self.assertRaisesRegex(Hold,selected.DENIED):
+                verify(**kwargs)
+
+    @unittest.skipUnless(Path('/proc/self/ns/pid').exists(), 'Linux procfs required')
+    def test_kernel_instance_identity_not_receipt_input(self):
+        actual = selected.proc_instance_identity(Path('/proc')/str(os.getpid()))
+        self.assertEqual(set(actual), set(selected.INSTANCE_LOCAL))
+        self.assertGreater(actual['start_ticks'], 0)
+        for name in ('pid','net','cgroup'):
+            st = Path('/proc/self/ns',name).stat()
+            self.assertEqual(actual[name+'_namespace'],[st.st_dev,st.st_ino])
+
     def test_physical_pledge_rechecked_after_writer_acquisition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

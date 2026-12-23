@@ -525,7 +525,7 @@ OPERATIONAL_PREDECESSOR_SCOPE = {
         '4249768c68ddeae7e59d4e4158b650456a4cd774de0f4b88668822a5e058519f'),
     'hosted_worker/source/c11_owned_modules/operational_selected_grant.py': (
         None,
-        'ead5e3981234ad22bfbb038449b5d328a86bc584d3e82f1f74fcc5746822a3fc'),
+        '305d996b73adcc34b3f3b225ed0b16e8795d437ddfacfae4d694b0ddeb548287'),
     'hosted_worker/source/c11_owned_modules/operational_writer_reservation.py': (
         None,
         '5aad8c7eb4226147ea57fd60689305e60ff02c5b01c102e35b6dc831b0311e69'),
