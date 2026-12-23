@@ -25,8 +25,8 @@ def _state_owners_match(held, lock, native_supervisor):
         not native_supervisor or (lock.st_uid,lock.st_gid)==owner)
 
 
-def verify_created_envelope(inspect, *, installed_image, public_network, installed_environment_sha256):
-    """Unchanged shared OCI process/environment policy, before mount proof."""
+def _verify_envelope(inspect, *, installed_image, public_network, installed_environment_sha256, running):
+    """The same immutable OCI process/environment checks in both phases."""
     reason="PAPER_A1_NATIVE_OCI_PROFILE_REFUSED"
     try:
         if (not IMAGE.fullmatch(installed_image) or inspect["Image"]!=installed_image
@@ -43,7 +43,7 @@ def verify_created_envelope(inspect, *, installed_image, public_network, install
         if any(key.startswith(("FREQTRADE__","BINANCE","BINANCE_","CCXT_","OPENMARKET_",
                                "AWS_","PYTHONHOME","LD_PRELOAD")) for key in keys):
             raise ValueError(reason)
-        if (status["Status"]!="created" or status["Running"] is not False
+        if (status["Status"]!=("running" if running else "created") or status["Running"] is not running
                 or inspect["Path"]!=ENTRY[0] or inspect["Args"]!=ENTRY[1:]
                 or config["Entrypoint"]!=ENTRY or config.get("Cmd") not in (None,[])
                 or config["User"]!="1000:2000" or config.get("Tty") is not False
@@ -59,6 +59,14 @@ def verify_created_envelope(inspect, *, installed_image, public_network, install
         return installed_image
     except (OSError,TypeError,KeyError,ValueError,AttributeError) as exc:
         raise ValueError(reason) from exc
+
+
+def verify_created_envelope(inspect, **scope):
+    return _verify_envelope(inspect,running=False,**scope)
+
+
+def verify_running_envelope(inspect, **scope):
+    return _verify_envelope(inspect,running=True,**scope)
 
 
 def verify_created_scope(inspect, *, installed_image, fresh_volume, public_network,

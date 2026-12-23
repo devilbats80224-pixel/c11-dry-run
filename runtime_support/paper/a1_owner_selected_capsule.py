@@ -289,7 +289,90 @@ def _check_ack(ack,consumed_raw,consumed,status,grant,grant_sha,ticks):
             and grant['issued_ms']<=consumed['at_ms']<=status['wall_ms']<=ack['at_ms']<=grant['expires_ms'])
 
 
-def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha, selected_daemon, daemon_pin):
+
+class SelectedAckPending(Exception):
+    """Only a missing prepublication barrier is an eligible transient."""
+
+
+def _verify_proc_fields(status_text, raw_env, expected_env, *, hostname, home):
+    fields={}
+    for line in status_text.splitlines():
+        k,sep,value=line.partition(':')
+        if sep and k in {'Uid','Gid','CapInh','CapPrm','CapEff','CapBnd','CapAmb','NoNewPrivs'}:
+            require(k not in fields)
+            fields[k]=value.split()
+    require(fields.get('Uid')==['1000']*4 and fields.get('Gid')==['2000']*4 and fields.get('NoNewPrivs')==['1'])
+    for key in ('CapInh','CapPrm','CapEff','CapBnd','CapAmb'):
+        value=fields.get(key)
+        require(type(value) is list and len(value)==1 and re.fullmatch(r'0{16}',value[0]))
+    require(type(raw_env) is bytes and 0<len(raw_env)<=65536 and raw_env.endswith(b'\0'))
+    actual={}
+    for raw in raw_env[:-1].split(b'\0'):
+        k,sep,v=raw.partition(b'=')
+        require(sep and k and k not in actual)
+        actual[k]=v
+    expected={}
+    for entry in expected_env:
+        k,sep,v=entry.encode().partition(b'=')
+        require(sep and k and k not in expected)
+        expected[k]=v
+    # Docker may supply these two noncredential values outside Config.Env.
+    # Compare, never accept arbitrary extra environment or print any value.
+    if b'HOSTNAME' in actual and b'HOSTNAME' not in expected:
+        require(type(hostname) is str and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}',hostname))
+        expected[b'HOSTNAME']=hostname.encode()
+    if b'HOME' in actual and b'HOME' not in expected:
+        require(type(home) is str and re.fullmatch(r'/(?:[A-Za-z0-9_.-]+/?)*',home)
+                and not any(x in ('.','..') for x in home.split('/')))
+        expected[b'HOME']=home.encode()
+    require(actual==expected)
+
+
+def _inspect_selected_kernel(pid,expected_env,hostname):
+    from .a1_fresh_install_bridge import verify_no_outbound_default
+    p=Path('/proc')/str(pid)
+    net=(p/'ns/net').stat()
+    require(not os.path.samestat(net,Path('/proc/self/ns/net').stat()))
+    verify_no_outbound_default((p/'net/route').read_text(),(p/'net/ipv6_route').read_text())
+    with (p/'environ').open('rb') as fd:
+        raw=fd.read(65537)
+    # The exact read-only image supplies UID 1000's default HOME. Refuse
+    # ambiguous or absent passwd identity only if Docker injected HOME.
+    home=None
+    if not any(item.startswith('HOME=') for item in expected_env) and any(v.startswith(b'HOME=') for v in raw.split(b'\0')):
+        fd=os.open(p/'root/etc/passwd',os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+        try:
+            st=os.fstat(fd)
+            require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_mode&0o022==0 and 0<st.st_size<=65536)
+            data=os.pread(fd,65537,0)
+            require(len(data)==st.st_size and os.path.samestat(st,(p/'root/etc/passwd').lstat()))
+        finally:
+            os.close(fd)
+        homes=[entry[5] for line in data.decode().splitlines() if len(entry:=line.split(':'))==7 and entry[2]=='1000']
+        require(len(homes)==1)
+        home=homes[0]
+    _verify_proc_fields((p/'status').read_text(),raw,expected_env,hostname=hostname,home=home)
+    require(os.path.samestat(net,(p/'ns/net').stat()))
+    return net.st_dev,net.st_ino
+
+
+def _verify_started_instance(row,cid,image,expected_pid=None):
+    state=row['State']
+    pid=state['Pid']
+    require(row['Id']==cid and row['Image']==image and state['Running'] is True and state['Status']=='running'
+            and type(pid) is int and pid>1 and (expected_pid is None or pid==expected_pid))
+    return pid
+
+
+def _start_exact_inspect(backend,listing,*,cid,image,check_daemon):
+    check_daemon()
+    backend(('start',cid))       # do not use display text as authority
+    check_daemon()
+    measured=listing(backend(('inspect','--type','container',cid)),DENIED)
+    return _verify_started_instance(measured,cid,image)
+
+
+def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha, selected_daemon, daemon_pin, expected_pid):
     """Exact native ABI ACK while root still owns the same reservation.
 
     A caller may poll the packet before first real candle; a successful ACK is
@@ -309,15 +392,16 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
     require_fixed_cli_daemon(selected_daemon,daemon_pin)
     status=_listing(_call(('inspect','--type','container',selected)),DENIED)
     from .a1_supervisor_runtime import _read_installed
-    from .a1_oci_scope import verify_selected_named_network
+    from .a1_oci_scope import verify_running_envelope,verify_selected_named_network
     from .a1_fresh_install_bridge import outbound_disabled_network
-    network_name=_read_installed().public_network
+    installed=_read_installed()
+    network_name=installed.public_network
     network=_listing(_call(('network','inspect',network_name)),DENIED)
     verify_selected_named_network(status,network,installed_name=network_name,expected_id=grant['network_id'],running=True)
     outbound_disabled_network()
-    require(status['Id']==selected and status['Image']=='sha256:'+grant['image'] and status['State']['Running'] is True
-            and type(status['State']['Pid']) is int and status['State']['Pid']>1)
-    pid=status['State']['Pid']
+    verify_running_envelope(status,installed_image='sha256:'+grant['image'],public_network=network_name,
+                            installed_environment_sha256=installed.environment_sha256)
+    pid=_verify_started_instance(status,selected,'sha256:'+grant['image'],expected_pid)
     pidfd=os.pidfd_open(pid)
     try:
         peer=_capture_operational_peer(selected,pid,pidfd)
@@ -325,7 +409,12 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
         require(peer['cgroup'].rsplit('/',1)[-1] in (selected,'docker-'+selected+'.scope'))
         name=grant['nonce']
         ready='c11-native-selected.'+name+'.ready'
-        _ready_commit(state_fd,ready)
+        worker_net=_inspect_selected_kernel(pid,status['Config']['Env'],status['Config']['Hostname'])
+        require(_capture_operational_peer(selected,pid,pidfd)==peer)
+        try:
+            _ready_commit(state_fd,ready)
+        except FileNotFoundError as exc:
+            raise SelectedAckPending from exc
         try:
             consumed,consumed_raw=_state_record(state_fd,'c11-compatible-six.review-'+name+'.consumed')
             ack,ack_raw=_state_record(state_fd,ready)
@@ -338,7 +427,14 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
         _check_ack(ack,consumed_raw,consumed,startup,grant,grant_sha,peer['start_ticks'])
         _unique_writer_pid(Path('/proc/locks').read_text(),
                            os.stat('c11-paper.writer.lock',dir_fd=state_fd,follow_symlinks=False),pid)
-        require(_capture_operational_peer(selected,pid,pidfd)==peer
+        after=_listing(_call(('inspect','--type','container',selected)),DENIED)
+        _verify_started_instance(after,selected,'sha256:'+grant['image'],pid)
+        verify_running_envelope(after,installed_image='sha256:'+grant['image'],public_network=network_name,
+                                installed_environment_sha256=installed.environment_sha256)
+        current_net=_listing(_call(('network','inspect',network_name)),DENIED)
+        verify_selected_named_network(after,current_net,installed_name=network_name,expected_id=grant['network_id'],running=True)
+        require(_inspect_selected_kernel(pid,after['Config']['Env'],after['Config']['Hostname'])==worker_net
+                and _capture_operational_peer(selected,pid,pidfd)==peer
                 and _same_physical_owner_lease(control_fd,reservation_fd)==lease
                 and _owner_pointer(control_fd,HOLD,65)[0]==expected_pointer)
         require_fixed_cli_daemon(selected_daemon,daemon_pin)
@@ -346,6 +442,15 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
                     grant_sha=grant_sha,first_closed_decision_verified=False)
     finally:
         os.close(pidfd)
+
+
+def _await_native_selected(read, limit, *, clock=time.monotonic, pause=time.sleep):
+    while clock()<limit:
+        try:
+            return read()
+        except SelectedAckPending:
+            pause(.15)
+    raise PermissionError(DENIED)
 
 
 def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd, grant_sha):
@@ -390,20 +495,14 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
             and new['Config']['User']=='1000:2000' and new['HostConfig']['RestartPolicy']['Name']=='no'
             and new['HostConfig']['ReadonlyRootfs'] is True)
     require(lease==_same_physical_owner_lease(control_fd,reservation_fd))
-    require_fixed_cli_daemon(daemon,daemon_pin)
-    require(_call(('start',cid)).decode('ascii').strip()==cid)
-    require_fixed_cli_daemon(daemon,daemon_pin)
+    pid=_start_exact_inspect(_call,_listing,cid=cid,image='sha256:'+grant['image'],
+                             check_daemon=lambda:require_fixed_cli_daemon(daemon,daemon_pin))
     # Native needs the owner EX pledge until its exact ACK. Never start a
     # second candidate when a transport or post-start status is ambiguous.
     limit=min(time.monotonic()+100,time.monotonic()+max(0,(grant['expires_ms']-time.time_ns()//1_000_000)/1000))
-    while time.monotonic()<limit:
-        try:
-            return verify_native_selected_ack(control_fd=control_fd,reservation_fd=reservation_fd,
-                                              state_fd=state_fd,grant=grant,grant_sha=grant_sha,
-                                              selected_daemon=daemon,daemon_pin=daemon_pin)
-        except FileNotFoundError:
-            time.sleep(.15)
-    raise PermissionError(DENIED)
+    return _await_native_selected(lambda:verify_native_selected_ack(
+        control_fd=control_fd,reservation_fd=reservation_fd,state_fd=state_fd,grant=grant,grant_sha=grant_sha,
+        selected_daemon=daemon,daemon_pin=daemon_pin,expected_pid=pid),limit)
 
 
 def continue_installed_selection(epoch):

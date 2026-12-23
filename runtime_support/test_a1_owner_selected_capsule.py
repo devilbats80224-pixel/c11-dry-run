@@ -87,3 +87,47 @@ class CapsuleContent(unittest.TestCase):
                 (ack,status|{'wall_ms':1100},456),(ack,status|{'phase':'REFUSED'},456)):
             with self.assertRaises(PermissionError):
                 capsule._check_ack(newer_ack,raw,consumed,newer_status,grant,pin,tick)
+
+
+    def test_live_kernel_shared_paper_policy_for_actual_worker(self):
+        from runtime_support.paper.a1_fresh_install_bridge import verify_no_outbound_default
+        names=('CapInh','CapPrm','CapEff','CapBnd','CapAmb')
+        status='Uid: 1000 1000 1000 1000\nGid: 2000 2000 2000 2000\nNoNewPrivs: 1\n'+''.join(
+            key+': 0000000000000000\n' for key in names)
+        env=b'PATH=/usr/bin\x00HOSTNAME=selected-fixture\x00HOME=/home/worker\x00'
+        args=dict(expected_env=['PATH=/usr/bin'],hostname='selected-fixture',home='/home/worker')
+        capsule._verify_proc_fields(status,env,**args)
+        for text,raw in ((status.replace('NoNewPrivs: 1','NoNewPrivs: 0'),env),
+                         (status.replace('CapEff: 0000000000000000','CapEff: 0000000000000001'),env),
+                         (status,env+b'UNEXPECTED_CREDENTIAL=synthetic\x00'),
+                         (status,env.replace(b'/usr/bin',b'/foreign'))):
+            with self.assertRaises(PermissionError):
+                capsule._verify_proc_fields(text,raw,**args)
+        header='Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n'
+        v4='eth0 0100007F 00000000 0001 0 0 0 FFFFFFFF 0 0 0\n'
+        v6='00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000000 00000000 00000001 lo\n'
+        verify_no_outbound_default(header+v4,v6)
+        with self.assertRaises(ValueError):verify_no_outbound_default(header+v4.replace('0100007F','00000000'),v6)
+        with self.assertRaises(ValueError):verify_no_outbound_default(header+v4,v6.replace(' lo',' eth0'))
+
+    def test_start_display_is_not_authority_pid_and_only_absent_barrier_is_pending(self):
+        cid='d'*64; image='sha256:'+'e'*64; calls=[]
+        row=dict(Id=cid,Image=image,State=dict(Running=True,Status='running',Pid=71))
+        def backend(arg):
+            calls.append(arg)
+            return cid[:12] if arg[0]=='start' else row
+        self.assertEqual(capsule._start_exact_inspect(backend,lambda value,_:value,cid=cid,image=image,
+                                                     check_daemon=lambda:None),71)
+        self.assertEqual(calls,[('start',cid),('inspect','--type','container',cid)])
+        with self.assertRaises(PermissionError):capsule._verify_started_instance(row,cid,image,expected_pid=72)
+        with self.assertRaises(PermissionError):capsule._verify_started_instance(row|{'Id':'a'*64},cid,image)
+        times=iter((1,2,3));result=iter((capsule.SelectedAckPending(),{'native':'ready'})); pauses=[]
+        def read():
+            x=next(result)
+            if isinstance(x,Exception):raise x
+            return x
+        self.assertEqual(capsule._await_native_selected(read,3,clock=lambda:next(times),pause=pauses.append),{'native':'ready'})
+        self.assertEqual(pauses,[.15])
+        def invalid():raise FileNotFoundError('unrelated missing scope object')
+        with self.assertRaises(FileNotFoundError):
+            capsule._await_native_selected(invalid,3,clock=lambda:1,pause=pauses.append)

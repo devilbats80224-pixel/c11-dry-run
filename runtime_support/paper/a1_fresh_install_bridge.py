@@ -137,18 +137,24 @@ def seed_and_create_argv(profile,image,state,authority):
     return seed,create
 
 
+def verify_no_outbound_default(ipv4,ipv6):
+    """Same no-default-route contract, reusable for a pinned worker netns."""
+    ip4=ipv4.splitlines()
+    if not ip4 or ip4[0].split()[:4]!=["Iface","Destination","Gateway","Flags"]:
+        raise ValueError(DENIED)
+    for row in ip4[1:]:
+        f=row.split()
+        if len(f)<4 or (f[1]=="00000000" and f[0]!="lo" and int(f[3],16)&1):
+            raise ValueError(DENIED)
+    for row in ipv6.splitlines():
+        f=row.split()
+        if len(f)!=10 or (f[0]=="0"*32 and f[1]=="00" and f[-1]!="lo" and int(f[-2],16)&1):
+            raise ValueError(DENIED)
+
+
 def outbound_disabled_network():
-    # The bridge must reside in its dedicated engine net namespace. Its
-    # approved local bridge has no host uplink; do not alter route tables.
-    for path in ("/proc/net/route","/proc/net/ipv6_route"):
-        rows=Path(path).read_text().splitlines()
-        for row in rows[1:] if path.endswith("/route") else rows:
-            f=row.split()
-            if path.endswith("/route"):
-                if f[1]=="00000000" and f[0]!="lo" and int(f[3],16)&1:
-                    raise ValueError(DENIED)
-            elif f[0]=="0"*32 and f[1]=="00" and f[-1]!="lo" and int(f[-2],16)&1:
-                raise ValueError(DENIED)
+    # The bridge must reside in its existing dedicated engine net namespace.
+    verify_no_outbound_default(Path("/proc/net/route").read_text(),Path("/proc/net/ipv6_route").read_text())
 
 
 def mount_scope(path):
