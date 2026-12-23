@@ -573,6 +573,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Transfer the existing three sealed fixtures once for this attempt
         run: python3 -B hosted_worker/c11_fresh_full_actions.py seed "$RUNNER_TEMP/c11-frozen-history"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -618,6 +619,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: ${{ needs.archival-market-proof.outputs.archive_mode == 'fresh-full' && 2 || 1 }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: c11-arm64-replay-image

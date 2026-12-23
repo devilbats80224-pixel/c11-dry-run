@@ -863,6 +863,20 @@ def review_fresh_history_anchor():
     return {'baseline_run':FRESH_RUN,'baseline_attempt':1}
 
 
+def select_archive_mode(base,exact):
+    """Does not weaken prior reuse: the exact reviewed new workflow runs all history fresh."""
+    from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
+    try:
+        return archive_replay_mode(base,exact),None
+    except ValueError as failure:
+        if base != A1_DIAGNOSTIC_BASE or str(failure) not in (
+            'C11_DOC_FAST_ARCHIVE_FETCH_VALIDATION_CHANGED',
+            'C11_DOC_FAST_ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH',
+        ):
+            raise
+    return 'fresh-full',approved_a1_graph(base,exact)
+
+
 def main():
     try:
         exact=sys.argv[1]
@@ -877,15 +891,7 @@ def main():
         else:
             base=sys.argv[2]
         need(SHA.fullmatch(base) is not None,'ARCHIVE_BAD_BASE')
-        from c11_fresh_full_contract import A1_DIAGNOSTIC_BASE, approved_a1_graph
-        graph = None
-        try:
-            mode=archive_replay_mode(base,exact)
-        except ValueError as failure:
-            if base != A1_DIAGNOSTIC_BASE or str(failure) != 'C11_DOC_FAST_ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH':
-                raise
-            graph=approved_a1_graph(base,exact)
-            mode='fresh-full'
+        mode,graph=select_archive_mode(base,exact)
         proof=review_remote_base(base)
         anchor=anchor_through_protected_lineage(base,proof)
         prior_jobs(anchor)

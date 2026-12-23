@@ -116,10 +116,41 @@ class FreshFullContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'BUILDER_OUTPUT_MISMATCH'):
                 a.verify_actions(binding=b,head=head,api=data.__getitem__,read=read)
 
+    def test_actual_shallow_git_merge_requires_two_layers(self):
+        import os
+        import c11_fresh_full_actions as a
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            root=Path(tmp).resolve(); upstream=root/'upstream'
+            env=os.environ|{'GIT_AUTHOR_NAME':'fixture','GIT_AUTHOR_EMAIL':'fixture@example.invalid',
+                            'GIT_COMMITTER_NAME':'fixture','GIT_COMMITTER_EMAIL':'fixture@example.invalid'}
+            quiet=lambda *argv,cwd=root,input=None:subprocess.check_output(
+                ['git',*argv],cwd=cwd,input=input,env=env,stderr=subprocess.DEVNULL).decode().strip()
+            quiet('init','-q',str(upstream))
+            tree=quiet('mktree',cwd=upstream,input=b'')
+            base=quiet('commit-tree',tree,'-m','base',cwd=upstream)
+            head=quiet('commit-tree',tree,'-m','head',cwd=upstream)
+            merge=quiet('commit-tree',tree,'-p',base,'-p',head,'-m','merge',cwd=upstream)
+            quiet('update-ref','refs/heads/candidate',merge,cwd=upstream)
+            for depth in (1,2):
+                dst=root/f'depth-{depth}'
+                quiet('clone','-q','-b','candidate','--depth',str(depth),upstream.as_uri(),str(dst))
+                def git(exe,*args):
+                    assert exe=='git'
+                    return quiet(*args,cwd=dst).encode()
+                with patch.object(a,'run',side_effect=git),patch.dict(os.environ,{'GITHUB_SHA':merge}):
+                    if depth==1:
+                        with self.assertRaisesRegex(ValueError,'DEPTH_OR_PARENT_SCOPE'):
+                            a.identity()
+                    else:
+                        self.assertEqual(a.identity(),(merge,base,head,tree))
+
     def test_existing_workflow_keeps_real_archive_paths_intact(self):
         flow=(Path(__file__).resolve().parent.parent/'.github/workflows/c11-ci.yml').read_text()
         self.assertIn('needs: [build-image, packaged-proof, hosted-case, verified-snapshot, archival-market-proof, frozen-history-inputs]',flow)
         self.assertIn('test "$FROZEN_RESULT" = success',flow)
+        self.assertIn("fetch-depth: ${{ needs.archival-market-proof.outputs.archive_mode == 'fresh-full' && 2 || 1 }}",flow)
+        seed=flow.split('  frozen-history-inputs:\n')[1].split('  packaged-proof:\n')[0]
+        self.assertIn('fetch-depth: 2',seed)
         self.assertIn('unset C11_ARCHIVED_MARKET_SHA C11_FRESH_MODELED_SHA',flow)
         self.assertIn('fresh-modeled) export C11_FRESH_MODELED_SHA=',flow)
         self.assertIn('hosted_worker/c11_formal_reuse.py gate "$GITHUB_SHA"',flow)
@@ -138,6 +169,17 @@ class FreshFullContract(unittest.TestCase):
         with patch.dict(m.A1_DIAGNOSTIC_SCOPE,{next(iter(m.A1_DIAGNOSTIC_SCOPE)):('1'*64,'2'*64)}):
             with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
                 m.approved_a1_graph(BASE,exact)
+        from c11_archival_reuse import select_archive_mode
+        subsequent=list(reversed(lineage[:lineage.index(BASE)]))
+        with_hook=[s for s in subsequent if b'C11_FRESH_FULL_PRESEED' in subprocess.check_output(
+            ['git','show',s+':hosted_worker/fetch_release_fixture.py'])]
+        self.assertTrue(with_hook, 'the reviewed first fresh-full workflow must be present')
+        tested=with_hook[0]
+        self.assertEqual(select_archive_mode(BASE,tested),('fresh-full',m.approved_a1_graph(BASE,tested)))
+        with patch.dict(m.A1_DIAGNOSTIC_SCOPE,{next(iter(m.A1_DIAGNOSTIC_SCOPE)):('1'*64,'2'*64)}):
+            with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
+                select_archive_mode(BASE,tested)
+
 
 
 if __name__ == '__main__':

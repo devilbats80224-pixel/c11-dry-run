@@ -94,7 +94,11 @@ def verify_actions(*,binding,head,status='in_progress',api=gh,read=None):
 
 
 def identity():
-    exact=os.environ['GITHUB_SHA']; parent,head=run('git','show','-s','--format=%P',exact).decode().split()
+    exact=os.environ['GITHUB_SHA']
+    parents=run('git','show','-s','--format=%P',exact).decode().split()
+    need(len(parents)==2 and all(SHA40.fullmatch(x) for x in parents),
+         'C11_FRESH_FULL_CHECKOUT_DEPTH_OR_PARENT_SCOPE')
+    parent,head=parents
     tree=run('git','show','-s','--format=%T',exact).decode().strip()
     need(run('git','rev-parse','HEAD').decode().strip()==exact and SHA40.fullmatch(tree),'C11_FRESH_FULL_LOCAL_CHECKOUT')
     return exact,parent,head,tree
