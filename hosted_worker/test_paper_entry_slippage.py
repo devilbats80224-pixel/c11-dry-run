@@ -438,7 +438,12 @@ def test_native_first_false_detail_callbacks_and_response():
     for response, detail in (({'status':'expired','filled':0.},'NATIVE_RESPONSE_ZERO_FILL'),
                               ({'status':'rejected','filled':'0'},'NATIVE_RESPONSE_ZERO_FILL'),
                               ({'status':'closed','filled':10.},None),
-                              ({'status':'rejected','filled':'invalid'},None)):
+                              ({'status':'rejected','filled':'invalid'},None),
+                              ({'status':'rejected','filled':'1e-999'},None),
+                              ({'status':'rejected','filled':'0_0'},None),
+                              ({'status':'rejected','filled':'NaN'},None),
+                              ({'status':'rejected','filled':float('nan')},None),
+                              ({'status':'rejected','filled':'0e-999'},'NATIVE_RESPONSE_ZERO_FILL')):
         def exchange_response():
             with patch('time.time_ns',return_value=(E+8_000)*1_000_000), \
                     patch.object(Binance,'create_order',return_value=response), \

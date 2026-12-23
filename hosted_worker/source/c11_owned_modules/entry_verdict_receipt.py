@@ -1,8 +1,10 @@
 """Passive, exact-owner entry diagnostics. No evaluation or I/O into trade state."""
 from collections import OrderedDict
 from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+import re
 import time
 
 ACTIVE = ContextVar("c11_entry_verdict", default=None)
@@ -208,11 +210,18 @@ def observe_native_order_response(order):
     if NATIVE_ORDER_DETAIL.get() is None:
         return
     try:
-        if (type(order) is dict and order.get("status") in ("expired", "rejected")
-                and type(order.get("filled")) in (str, int, float)
-                and float(order["filled"]) == 0):
+        if type(order) is not dict or order.get("status") not in ("expired", "rejected"):
+            return
+        filled = order.get("filled")
+        zero = (filled == 0) if type(filled) in (int, float) else False
+        if (type(filled) is str and len(filled) <= 64
+                and re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", filled)):
+            # Never underflow a nonzero native string to binary float zero.
+            exact = Decimal(filled)
+            zero = exact.is_finite() and exact.is_zero()
+        if zero:
             mark_native_order_detail("NATIVE_RESPONSE_ZERO_FILL")
-    except (ValueError, TypeError, OverflowError, KeyError):
+    except (ValueError, TypeError, OverflowError, KeyError, InvalidOperation):
         # This diagnostic cannot change the original native response path.
         pass
 
