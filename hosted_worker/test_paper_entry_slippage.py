@@ -232,8 +232,11 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
                    meta, tiers, (), False, False, True)
     volume_cases = {'low_volume': (1., 1.), 'zero_volume': (0., 0.), 'absent_volume': (None, None)}
     allowed = {'short_visible_depth', *volume_cases}
+    detail_cases = {'native_stake_refused': 'NATIVE_CUSTOM_STAKE_MAXIMUM',
+                    'native_confirm_refused': 'NATIVE_CONFIRM_RATE',
+                    'native_parent_false': 'NATIVE_PARENT_FALSE_BEFORE_ORDER'}
     for case in ('short_visible_depth', *volume_cases, 'no_depth', 'no_strategy_signal',
-                 'no_risk_capacity', 'expired_decision'):
+                 'no_risk_capacity', 'expired_decision', *detail_cases):
         q5, q1h = volume_cases.get(case, (f.q5, f.q1h))
         actual_facts = replace(f, q5=q5, q1h=q1h)
         timeline = end + (61_000 if case == 'expired_decision' else 8_740)
@@ -276,6 +279,15 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
             strategy = self.strategy
             confirm = C11NativePaperCandidate.confirm_trade_entry
             assert plan.quantity == 1719 and plan.price == mark
+            if case == 'native_stake_refused':
+                assert C11NativePaperCandidate.custom_stake_amount(
+                    strategy, pair, mark, plan.stake/2, 0., 5, 'c11_primary', 'long') == 0.
+                return False
+            if case == 'native_confirm_refused':
+                assert not confirm(strategy, pair, plan.quantity, mark+.01, 'c11_primary', 'long')
+                return False
+            if case == 'native_parent_false':
+                return False
             assert confirm(strategy, pair, plan.quantity, mark, 'c11_primary', 'long')
             assert not confirm(strategy, pair, plan.quantity, mark+.01, 'c11_primary', 'long')
             assert not confirm(strategy, pair, plan.quantity, mark, 'not_authorized', 'long')
@@ -292,7 +304,10 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
             return True
 
         trace = {'pair':pair,'end':end,'reason':None,'attempted':False}
-        from entry_verdict_receipt import ADMISSION
+        import json
+        from entry_verdict_receipt import ADMISSION, DIAGNOSTIC_SINK
+        events = []
+        diagnostic_token = DIAGNOSTIC_SINK.set(lambda b: events.append(json.loads(b)))
         token = ADMISSION.set(trace)
         try:
             with patch('time.time_ns', return_value=timeline*1_000_000), \
@@ -302,6 +317,11 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
                 result = bot.execute_entry(pair, 10., enter_tag='c11_primary')
         finally:
             ADMISSION.reset(token)
+            DIAGNOSTIC_SINK.reset(diagnostic_token)
+        details = [r['detail'] for r in events if r['schema'] == 'c11-entry-order-detail-v1'
+                   and r['reason'] == 'NATIVE_ORDER_NOT_ACCEPTED']
+        assert details == ([detail_cases[case]] if case in detail_cases else []), (
+            'C11_NATIVE_FIRST_FALSE_DETAIL', case, details)
         expected = case in allowed
         expected_sent = expected or case == 'no_depth'
         assert (result, len(fills), len(reserve), len(sent), len(requests)) == (
@@ -315,6 +335,129 @@ def test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth
     print('C11_NATIVE_DRY_RUN_ALLOWED_ENTRY_NO_BOOK_RECEPTION_VETO')
 
 
+def test_native_first_false_detail_callbacks_and_response():
+    """Exact existing decisions; capture only whitelisted first denial."""
+    import json
+    from decimal import Decimal
+    from entry_verdict_receipt import (NATIVE_ORDER_DETAIL, DIAGNOSTIC_SINK,
+        mark_native_order_detail, publish_order_detail, accepted_order_detail_event)
+    from C11NativePaperCandidate import C11NativePaperCandidate
+    from native_worker import PaperBot
+    from c11_paper_recovery_runner import C11PaperRecoveryRunner
+    from c11_native_paper_runner import C11NativePaperRunner
+    from c11_native_runner_v1 import C11PreAmountOfflineRunnerV1
+    from freqtrade.exchange.binance import Binance
+    from runtime_facts import EntryClock
+    from time import time_ns
+
+    plan = N(pair=PAIR, price=10., stake=20., quantity=10., decision_ms=E)
+    strategy = N(entry_plan=plan)
+    stake = dict(pair=PAIR, current_rate=10., max_stake=100., min_stake=0.,
+                 leverage=5, entry_tag='c11_primary', side='long')
+    def check(fn, expected, detail):
+        state = [None]
+        token = NATIVE_ORDER_DETAIL.set(state)
+        try:
+            assert fn() == expected
+            assert state == [detail], ('C11_FIRST_NATIVE_DENIAL', detail, state)
+            mark_native_order_detail('PRIVATE_OR_UNREVIEWED_DETAIL')
+            assert state == [detail]
+        finally:
+            NATIVE_ORDER_DETAIL.reset(token)
+    for updates, detail in (
+        ({'pair':'OTHER'}, 'NATIVE_CUSTOM_STAKE_PAIR'),
+        ({'side':'short'}, 'NATIVE_CUSTOM_STAKE_SIDE'),
+        ({'leverage':4}, 'NATIVE_CUSTOM_STAKE_LEVERAGE'),
+        ({'entry_tag':'foreign'}, 'NATIVE_CUSTOM_STAKE_ROUTE'),
+        ({'current_rate':11.}, 'NATIVE_CUSTOM_STAKE_RATE'),
+        ({'max_stake':float('inf')}, 'NATIVE_CUSTOM_STAKE_MAXIMUM_INVALID'),
+        ({'min_stake':21.}, 'NATIVE_CUSTOM_STAKE_MINIMUM'),
+        ({'max_stake':19.}, 'NATIVE_CUSTOM_STAKE_MAXIMUM'),
+    ):
+        check(lambda: C11NativePaperCandidate.custom_stake_amount(strategy, **(stake|updates)), 0., detail)
+    check(lambda: C11NativePaperCandidate.custom_stake_amount(strategy, **stake), 20., None)
+    check(lambda: C11NativePaperCandidate.custom_stake_amount(N(entry_plan=None), **stake),
+          0., 'NATIVE_CUSTOM_STAKE_PLAN_MISSING')
+    confirm = dict(pair=PAIR, amount=10., rate=10., entry_tag='c11_primary', side='long')
+    for updates, detail in (({'side':'short'},'NATIVE_CONFIRM_SIDE'),({'pair':'OTHER'},'NATIVE_CONFIRM_PAIR'),
+                             ({'rate':11.},'NATIVE_CONFIRM_RATE'),({'entry_tag':'foreign'},'NATIVE_CONFIRM_ROUTE')):
+        check(lambda: C11NativePaperCandidate.confirm_trade_entry(strategy, **(confirm|updates)), False, detail)
+    check(lambda: C11NativePaperCandidate.confirm_trade_entry(strategy, **confirm), True, None)
+    check(lambda: C11NativePaperCandidate.confirm_trade_entry(N(entry_plan=None), **confirm),
+          False, 'NATIVE_CONFIRM_PLAN_MISSING')
+
+    runner = object.__new__(C11NativePaperRunner)
+    runner.strategy = strategy
+    runner.exchange = N(amount_to_contract_precision=lambda *_:10.)
+    def parent_stake(result, detail, precision=10., current_plan=plan):
+        runner.strategy.entry_plan=current_plan
+        runner.exchange.amount_to_contract_precision=lambda *_:precision
+        with patch.object(C11PreAmountOfflineRunnerV1,'get_valid_enter_price_and_stake',return_value=result):
+            check(lambda: runner.get_valid_enter_price_and_stake(
+                PAIR,10.,20.,'long','c11_primary',None,'initial',None),
+                result if detail is None else (result[0],0.,result[2]), detail)
+    for result, detail in (
+        ((10.,0.,5),'NATIVE_STAKE_ENGINE_ZERO'),((11.,20.,5),'NATIVE_STAKE_RATE_MISMATCH'),
+        ((10.,19.,5),'NATIVE_STAKE_AMOUNT_MISMATCH'),((10.,20.,4),'NATIVE_STAKE_LEVERAGE_MISMATCH'),
+        ((10.,20.,5),None),
+    ):
+        parent_stake(result, detail)
+    parent_stake((10.,20.,5),'NATIVE_STAKE_CONTRACT_PRECISION_MISMATCH',9.)
+    parent_stake((10.,20.,5),'NATIVE_STAKE_PLAN_MISSING',current_plan=None)
+
+    bot=object.__new__(PaperBot)
+    candidate=N(pair=PAIR,symbol=SYMBOL,generation=2,ratio=Decimal('.25'),expires_ns=(E+60_000)*1_000_000)
+    base=dict(pair=PAIR,rate=10.,expires_ms=E+50_000)
+    for kind, detail in (
+        ('good',None),('candidate','NATIVE_DISPATCH_CANDIDATE_MISSING'),
+        ('rank','NATIVE_DISPATCH_RANK_UNVERIFIED'),('generation','NATIVE_DISPATCH_GENERATION_MISMATCH'),
+        ('clock','NATIVE_DISPATCH_CLOCK_MISSING'),('plan','NATIVE_DISPATCH_PLAN_MISSING'),
+        ('clock-plan','NATIVE_DISPATCH_CLOCK_PLAN_MISMATCH'),('held','NATIVE_DISPATCH_OBSERVATION_MISSING'),
+        ('pair','NATIVE_DISPATCH_OBSERVATION_PAIR'),('rate','NATIVE_DISPATCH_OBSERVATION_RATE'),
+        ('expired','NATIVE_DISPATCH_OBSERVATION_EXPIRED')):
+        held=dict(base)
+        if kind=='pair':held['pair']='OTHER'
+        if kind=='rate':held['rate']=11.
+        if kind=='expired':held['expires_ms']=E+8_000
+        bot.feed=N(candidate=lambda _:None if kind=='candidate' else candidate)
+        bot.observed_ranked=lambda _:kind!='rank'
+        bot._entry_generation=(PAIR,1 if kind=='generation' else 2)
+        bot._entry_open_clock=None if kind=='clock' else EntryClock(PAIR,E+1 if kind=='clock-plan' else E,10.,E+60_000,True)
+        bot.strategy=N(entry_plan=None if kind=='plan' else plan)
+        bot.exchange=N(_observed_paper_buy=None if kind=='held' else held)
+        with patch('time.time_ns',return_value=(E+8_000)*1_000_000), \
+                patch.object(C11PaperRecoveryRunner,'get_valid_enter_price_and_stake',return_value=(10.,20.,5)):
+            check(lambda:bot.get_valid_enter_price_and_stake(PAIR),(10.,20. if detail is None else 0.,5),detail)
+
+    # Exact native expired/rejected zero-fill reply is typed, not inferred
+    # from silence. Underlying response is isolated fixture, never an order.
+    ex=object.__new__(C11PaperExchange)
+    ex._config={'dry_run':True}
+    ex.amount_to_contract_precision=lambda _,q:q
+    ex.price_to_precision=lambda _,q:q
+    for response, detail in (({'status':'expired','filled':0.},'NATIVE_RESPONSE_ZERO_FILL'),
+                              ({'status':'rejected','filled':'0'},'NATIVE_RESPONSE_ZERO_FILL'),
+                              ({'status':'closed','filled':10.},None),
+                              ({'status':'rejected','filled':'invalid'},None)):
+        def exchange_response():
+            with patch('time.time_ns',return_value=(E+8_000)*1_000_000), \
+                    patch.object(Binance,'create_order',return_value=response), \
+                    ex.native_paper_buy(PAIR,10.,10.,E,E+60_000,witness=lambda _:None):
+                return ex.create_order(pair=PAIR,ordertype='market',side='buy',amount=10.,rate=10.,leverage=5)
+        check(exchange_response,response,detail)
+
+    rows=[]
+    sink=DIAGNOSTIC_SINK.set(lambda data:rows.append(json.loads(data)))
+    try:
+        publish_order_detail(PAIR,E,'NATIVE_ORDER_NOT_ACCEPTED','NATIVE_STAKE_ENGINE_ZERO','c11_primary')
+        publish_order_detail(PAIR,E,'NATIVE_ORDER_NOT_ACCEPTED','PRIVATE_UNREVIEWED','c11_primary')
+        publish_order_detail(PAIR,E,'NATIVE_ORDER_NOT_ACCEPTED','NATIVE_STAKE_ENGINE_ZERO','c11_nw5')
+    finally:
+        DIAGNOSTIC_SINK.reset(sink)
+    assert len(rows)==1 and accepted_order_detail_event(rows[0])
+    print('C11_NATIVE_FIRST_FALSE_DETAIL_BOUNDARIES_PASS')
+
+
 if __name__ == '__main__':
     clock=test_entry_reference_and_ask_may_differ()
     test_depth_failure_exposes_first_stage_without_guessing(clock)
@@ -323,3 +466,4 @@ if __name__ == '__main__':
     test_native_simulator_uses_one_fresh_snapshot(clock)
     test_native_normalized_ousdt_tiers_reach_paper_order_plan()
     test_native_allowed_entry_survives_public_quote_loss_and_short_visible_depth()
+    test_native_first_false_detail_callbacks_and_response()

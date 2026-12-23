@@ -7,7 +7,7 @@ from analyzed_frame import exact_analyzed_ohlcv
 from committed_projection import frame_sha
 
 from C11OfflineAssemblyV2 import C11OfflineAssemblyV2
-from entry_verdict_receipt import ADMISSION, mark_primary
+from entry_verdict_receipt import ADMISSION, mark_primary, mark_native_order_detail
 from c11_arithmetic import partial_geometry, partial_open_plan
 from freqtrade.exchange import timeframe_to_msecs
 from freqtrade.exceptions import OperationalException
@@ -102,16 +102,45 @@ class C11NativePaperCandidate(C11OfflineAssemblyV2):
 
     def custom_stake_amount(self, pair, current_rate, max_stake, min_stake, leverage, entry_tag, side, **kwargs):
         plan = getattr(self, 'entry_plan', None)
-        if (plan is None or pair != plan.pair or side != 'long' or leverage != 5
-                or entry_tag not in ('c11_primary','c11_nw5','c11_supplement') or current_rate != plan.price
-                or not isfinite(max_stake) or not (min_stake or 0) <= plan.stake <= max_stake):
-            return 0.
-        return plan.stake
+        if plan is None:
+            detail = 'NATIVE_CUSTOM_STAKE_PLAN_MISSING'
+        elif pair != plan.pair:
+            detail = 'NATIVE_CUSTOM_STAKE_PAIR'
+        elif side != 'long':
+            detail = 'NATIVE_CUSTOM_STAKE_SIDE'
+        elif leverage != 5:
+            detail = 'NATIVE_CUSTOM_STAKE_LEVERAGE'
+        elif entry_tag not in ('c11_primary','c11_nw5','c11_supplement'):
+            detail = 'NATIVE_CUSTOM_STAKE_ROUTE'
+        elif current_rate != plan.price:
+            detail = 'NATIVE_CUSTOM_STAKE_RATE'
+        elif not isfinite(max_stake):
+            detail = 'NATIVE_CUSTOM_STAKE_MAXIMUM_INVALID'
+        elif not (min_stake or 0) <= plan.stake:
+            detail = 'NATIVE_CUSTOM_STAKE_MINIMUM'
+        elif not plan.stake <= max_stake:
+            detail = 'NATIVE_CUSTOM_STAKE_MAXIMUM'
+        else:
+            return plan.stake
+        mark_native_order_detail(detail)
+        return 0.
 
     def confirm_trade_entry(self, pair, amount, rate, entry_tag, side, **kwargs):
         plan = getattr(self, 'entry_plan', None)
-        return bool(plan is not None and side == 'long' and pair == plan.pair
-                    and rate == plan.price and entry_tag in ('c11_primary','c11_nw5','c11_supplement'))
+        if plan is None:
+            detail = 'NATIVE_CONFIRM_PLAN_MISSING'
+        elif side != 'long':
+            detail = 'NATIVE_CONFIRM_SIDE'
+        elif pair != plan.pair:
+            detail = 'NATIVE_CONFIRM_PAIR'
+        elif rate != plan.price:
+            detail = 'NATIVE_CONFIRM_RATE'
+        elif entry_tag not in ('c11_primary','c11_nw5','c11_supplement'):
+            detail = 'NATIVE_CONFIRM_ROUTE'
+        else:
+            return True
+        mark_native_order_detail(detail)
+        return False
 
     def adjust_trade_position(self, trade, current_exit_rate, **kwargs):
         facts = self.partial_facts(trade)
