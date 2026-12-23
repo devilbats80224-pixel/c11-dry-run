@@ -278,13 +278,49 @@ class OrdinarySelection(unittest.TestCase):
         from types import SimpleNamespace
         from runtime_support.paper import a1_ordinary_owner_enroll as enroll
         def run(argv, **kwargs):
-            if argv[1] in ("list-unit-files","list-units"):
+            self.assertEqual(argv[:4],("/usr/bin/nsenter","--mount=/proc/1/ns/mnt","--","/usr/bin/systemctl"))
+            if argv[4] in ("list-unit-files","list-units"):
                 return SimpleNamespace(stdout=b"a1-c11-proof.service enabled\n")
             self.assertTrue(argv[-1].endswith("proof.service"))
             return SimpleNamespace(stdout=b"ExecStart=/protected/a1-fresh-start-295.pyz --native-supervisor-start\n")
-        with patch.object(enroll.subprocess,"run",side_effect=run):
+        with patch.object(enroll.subprocess,"run",side_effect=run), patch.object(
+                enroll,"host_scheduler_identity",return_value=("fixture",0,1,2,3,4)):
             with self.assertRaises(PermissionError):
                 enroll.legacy_scheduler_snapshot()
+
+    def test_uninstantiated_legacy_template_not_queried_but_instances_are(self):
+        from types import SimpleNamespace
+        from runtime_support.paper import a1_ordinary_owner_enroll as enroll
+        queried=[]
+        def run(argv,**kwargs):
+            if argv[4]=="list-unit-files":
+                return SimpleNamespace(stdout=b"trading-freqtrade@.service disabled enabled\n")
+            if argv[4]=="list-units":
+                return SimpleNamespace(stdout=b"trading-freqtrade@paper.service loaded active running\n")
+            queried.append(argv[-1])
+            return SimpleNamespace(stdout=b"ExecStart=/protected/a1-fresh-start-295.pyz --native-supervisor-start\n")
+        with patch.object(enroll.subprocess,"run",side_effect=run),patch.object(
+                enroll,"host_scheduler_identity",return_value=("fixture",0,1,2,3,4)):
+            with self.assertRaises(PermissionError):enroll.legacy_scheduler_snapshot()
+        self.assertEqual(queried,["trading-freqtrade@paper.service"])
+
+    def test_fixed_read_only_scheduler_query_rejects_route_or_namespace_drift(self):
+        from types import SimpleNamespace
+        from runtime_support.paper import a1_ordinary_owner_enroll as enroll
+        expected=("boot",0,1,2,3,4); wrong=("boot",0,1,3,3,4)
+        with patch.object(enroll,"host_scheduler_identity",return_value=wrong),patch.object(
+                enroll.subprocess,"run",side_effect=AssertionError("wrong host reached command")) as proc:
+            with self.assertRaises(PermissionError):enroll.scheduler_query(enroll.LIVE_UNITS,expected)
+            proc.assert_not_called()
+        with patch.object(enroll,"host_scheduler_identity",return_value=expected),patch.object(
+                enroll.subprocess,"run",side_effect=AssertionError("wrong query reached command")) as proc:
+            for request in (("start","c11.service"),(*enroll.UNIT_SHOW,"--root=/foreign"),("list-units","--no-pager")):
+                with self.assertRaises(PermissionError):enroll.scheduler_query(request,expected)
+            proc.assert_not_called()
+        with patch.object(enroll,"host_scheduler_identity",side_effect=(expected,wrong)),patch.object(
+                enroll.subprocess,"run",return_value=SimpleNamespace(stdout=b"unsafe after drift")) as proc:
+            with self.assertRaises(PermissionError):enroll.scheduler_query(enroll.LIVE_UNITS,expected)
+            self.assertEqual(proc.call_args.args[0],("/usr/bin/nsenter","--mount=/proc/1/ns/mnt","--","/usr/bin/systemctl",*enroll.LIVE_UNITS))
 
     def test_interrupted_enrollment_fence_is_not_usable_until_exact_resume(self):
         from runtime_support.paper import a1_ordinary_owner_install as install

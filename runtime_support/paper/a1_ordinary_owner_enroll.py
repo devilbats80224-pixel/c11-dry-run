@@ -40,40 +40,82 @@ def _legacy_operation_running():
     return False
 
 
+SYSTEMD_UNIT = re.compile(r"[A-Za-z0-9_@.-]*(?:c11|freqtrade|oi20|paper)[A-Za-z0-9_@.-]*[.](?:service|timer)",re.ASCII)
+UNIT_FILES=("list-unit-files","--type=service","--type=timer","--no-legend","--no-pager")
+LIVE_UNITS=("list-units","--all","--type=service","--type=timer","--plain","--no-legend","--no-pager")
+UNIT_SHOW=("show","--no-pager","--property=Id,UnitFileState,ActiveState,Triggers,ExecStart,ExecStartPre,ExecStartPost,ExecCondition")
+
+
+def host_scheduler_identity():
+    """Fixed initial-host systemd, never use the private daemon /run for systemd."""
+    p=Path("/proc/1")
+    executable=(p/"exe").stat()
+    intended=(p/"root/usr/lib/systemd/systemd").stat()
+    mount=(p/"ns/mnt").stat()
+    ours=Path("/proc/self/ns/mnt").stat()
+    require(_same_exec(executable,intended) and stat.S_ISREG(executable.st_mode)
+            and executable.st_uid==0 and not executable.st_mode&0o022
+            and (p/"comm").read_text().strip()=="systemd" and not os.path.samestat(mount,ours))
+    uids=[line.split()[1:] for line in (p/"status").read_text().splitlines() if line.startswith("Uid:")]
+    require(uids==[["0","0","0","0"]])
+    header,tail=(p/"stat").read_text().rsplit(") ",1)
+    ticks=int(tail.split()[19])
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    require(header=="1 (systemd" and ticks>=0 and
+            re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",boot))
+    require(os.path.samestat(mount,(p/"ns/mnt").stat()) and _same_exec(executable,(p/"exe").stat()))
+    return (boot,ticks,mount.st_dev,mount.st_ino,executable.st_dev,executable.st_ino)
+
+
+def _same_exec(a,b):
+    return change._identity(a)==change._identity(b)
+
+
+def scheduler_query(args,host):
+    require(type(args) is tuple and (args in (UNIT_FILES,LIVE_UNITS) or
+            len(args)==4 and args[:3]==UNIT_SHOW and type(args[3]) is str and SYSTEMD_UNIT.fullmatch(args[3].lower())))
+    require(host_scheduler_identity()==host)
+    out=subprocess.run(("/usr/bin/nsenter","--mount=/proc/1/ns/mnt","--","/usr/bin/systemctl",*args),
+                       capture_output=True,check=True,timeout=7,
+                       env={"PATH":"/usr/bin:/bin","LANG":"C"}).stdout
+    require(len(out)<=1024*1024 and host_scheduler_identity()==host)
+    return out
+
+
 def legacy_scheduler_snapshot():
-    """Read enrolled owner scheduler surfaces without running any service.
+    """Read fixed host systemd/cron surfaces without running or changing services.
 
-    A root-bound review must identify the complete eligible owner launch
-    surface. This checks concrete fixed systemd/cron paths and running legacy
-    operations; it cannot identify arbitrary root-owned shell programs.
+    The root-bound review must identify the complete eligible owner launch
+    surface. This verifies concrete host systemd/cron and running legacy
+    operations, not arbitrary root-owned programs. The Docker owner path
+    stays in its already isolated private daemon mount namespace.
     """
-    systemctl="/usr/bin/systemctl"
-    unit=re.compile(r"(?:[A-Za-z0-9_@.-]*)(?:c11|freqtrade|oi20|paper)(?:[A-Za-z0-9_@.-]*)[.](?:service|timer)",re.ASCII)
+    host=host_scheduler_identity()
     flags=(b"--native-supervisor-start",b"--prepare-native-epoch")
-    def command(args):
-        out=subprocess.run((systemctl,*args),capture_output=True,check=True,timeout=7,
-                           env={"PATH":"/usr/bin:/bin","LANG":"C"}).stdout
-        require(len(out)<=1024*1024)
-        return out
-
-    sources=(
-        command(("list-unit-files","--type=service","--type=timer","--no-legend","--no-pager")),
-        command(("list-units","--all","--type=service","--type=timer","--plain","--no-legend","--no-pager")),
-    )
+    sources=(scheduler_query(UNIT_FILES,host),scheduler_query(LIVE_UNITS,host))
+    state={}
     names=set()
-    for src in sources:
+    for inventory,src in enumerate(sources):
         for line in src.decode("utf-8").splitlines():
             fields=line.split()
-            if fields and unit.fullmatch(fields[0].lower()):
+            if not fields or not SYSTEMD_UNIT.fullmatch(fields[0].lower()):
+                continue
+            if fields[0].endswith(("@.service","@.timer")):
+                # systemctl show rejects uninstantiated templates. A disabled
+                # or masked template is not an invocation; its instantiated
+                # units are still collected and checked through actual show.
+                require(inventory==0 and len(fields)>=2 and fields[1] in ("disabled","masked"))
+                state[fields[0]]=change.digest(line.encode())
+            else:
                 names.add(fields[0])
-    require(len(names)<=64)
-    state={}
+    require(len(names)+len(state)<=64)
     for name in sorted(names):
-        body=command(("show","--no-pager","--property=Id,UnitFileState,ActiveState,Triggers,ExecStart,ExecStartPre,ExecStartPost,ExecCondition",name))
+        body=scheduler_query((*UNIT_SHOW,name),host)
         require(not (b"ExecStart" in body and any(x in body for x in flags)))
         state[name]=change.digest(body)
-    crons=[Path("/etc/crontab")]
-    sibling=Path("/etc/cron.d")
+    cronroot=Path("/proc/1/root/etc")
+    crons=[cronroot/"crontab"]
+    sibling=cronroot/"cron.d"
     if sibling.is_dir():
         crons+=sorted(sibling.iterdir())
     require(len(crons)<=128)
@@ -88,8 +130,8 @@ def legacy_scheduler_snapshot():
             raw=handle.read(65537)
             require(len(raw)==st.st_size and change._identity(st)==change._identity(p.lstat())
                     and not any(x in raw for x in flags))
-            state[str(p)]=change.digest(raw)
-    require(not _legacy_operation_running())
+            state[str(p.relative_to(cronroot))]=change.digest(raw)
+    require(host_scheduler_identity()==host and not _legacy_operation_running())
     return change.digest(change.canonical(state))
 
 
