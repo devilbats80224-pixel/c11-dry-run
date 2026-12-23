@@ -422,8 +422,8 @@ jobs:
       - name: Require all C11 recovery gates in the combined CI
         run: |
           python3 -I -B release_regressions/check_c11_recovery_ci_union.py
-          if ! python3 -B -m unittest release_regressions/test_disposable_release_images.py; then
-            printf '%s\n' '### C11 disposable test-image cleanup' 'Failed step: exact-run cleanup regression.' 'Expected: only newly owned, unreferenced test images removed; foreign, tagged, referenced and failed-build images held.' 'Actual / first confirmed failing case: see unittest assertion output above.' >> "$GITHUB_STEP_SUMMARY"
+          if ! python3 -B -m unittest release_regressions/test_disposable_release_images.py release_regressions/test_disposable_package_entry_container.py; then
+            printf '%s\n' '### C11 disposable test-image cleanup' 'Failed step: exact-run cleanup regression.' 'Expected: only exactly owned test images and created containers removed; retain foreign, referenced, running, tagged and failed-build unknown objects, no volume or parent pruning.' 'Actual / first confirmed failing case: see unittest assertion output above.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
       - name: Require a traceable version record for this PR
