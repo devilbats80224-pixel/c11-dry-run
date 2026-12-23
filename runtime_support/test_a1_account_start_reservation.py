@@ -187,3 +187,10 @@ class AccountStartReservation(unittest.TestCase):
         for rows in bad:
             with self.assertRaises(Refused):
                 verify(rows)
+
+
+def load_tests(loader, suite, pattern):
+    """Extend the existing required packaged-owner regression, not the runner."""
+    from runtime_support import test_a1_ordinary_release_selection
+    suite.addTests(loader.loadTestsFromModule(test_a1_ordinary_release_selection))
+    return suite

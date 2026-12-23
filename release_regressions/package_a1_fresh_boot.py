@@ -25,6 +25,10 @@ SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/paper/a1_owner_public_signature.py', 'runtime_support/paper/a1_rollback_baseline.py',
     'runtime_support/paper/a1_owner_daemon_inventory.py', 'runtime_support/paper/a1_owner_selected_capsule.py',
     'runtime_support/paper/a1_same_epoch_transition.py',
+    'runtime_support/paper/a1_ordinary_release_selection.py',
+    'runtime_support/paper/a1_ordinary_owner_install.py',
+    'runtime_support/paper/a1_ordinary_owner_enroll.py',
+    'runtime_support/paper/a1_ordinary_external_restore.py',
 )}
 
 
@@ -36,9 +40,20 @@ def build(destination, supervisor=False):
             wrapper = ('import sys\n'
                        'if sys.argv[1:2] == ["--native-supervisor-start"]:\n'
                        '    from runtime_support.paper.a1_supervisor_runtime import main\n'
-                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       '    from runtime_support.paper.a1_ordinary_release_selection import guarded_entry\n'
+                       '    raise SystemExit(guarded_entry(main, sys.argv[2:], refusal="PAPER_SUPERVISOR_REFUSED"))\n'
                        'if sys.argv[1:2] == ["--prepare-native-epoch"]:\n'
                        '    from runtime_support.paper.a1_fresh_install_bridge import main\n'
+                       '    from runtime_support.paper.a1_ordinary_release_selection import guarded_entry\n'
+                       '    raise SystemExit(guarded_entry(main, sys.argv[2:], refusal="C11_A1_INSTALL_BRIDGE_REFUSED"))\n'
+                       'if sys.argv[1:2] == ["--enroll-ordinary-owner-entry"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_enroll import main\n'
+                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       'if sys.argv[1:2] == ["--archive-ordinary-retired"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_install import archive_main\n'
+                       '    raise SystemExit(archive_main(sys.argv[2:]))\n'
+                       'if sys.argv[1:2] == ["--install-ordinary-release"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_install import main\n'
                        '    raise SystemExit(main(sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--bind-public-broker"]:\n'
                        '    from runtime_support.paper.a1_relay_socket_boot import main\n'

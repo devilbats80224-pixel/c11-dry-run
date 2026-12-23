@@ -90,7 +90,7 @@ jobs:
   macos-native-signature:
     if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 8
     outputs:
       merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
