@@ -289,3 +289,88 @@ class SupervisorPaperOneShot:
             os.close(parent)
         self._committed=True
         return sha256(raw).hexdigest()
+
+
+class SelectedPaperOneShot(OneShot):
+    """One independently signed same-account successor under the native writer."""
+    def __init__(self,scope,selected,manifest,catalog,clock):
+        from operational_selected_grant import read_current
+        from binding import canonical
+        if read_current()!=selected or selected[0]['runtime']!=manifest or selected[0]['catalog']!=catalog:
+            raise Hold('C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED')
+        self.selected=selected
+        super().__init__(scope,canonical(selected[0]),selected[1],manifest,catalog,clock)
+
+    def _check_current(self):
+        if get_ident()!=self.owner:
+            raise Hold('C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED')
+        self.check_pledge()
+
+    def check_pledge(self):
+        from operational_selected_grant import require_live_pledge
+        require_live_pledge(ROOT,self.selected)
+
+    def consume(self,state):
+        stamp=super().consume(state)
+        # A release between marker creation and fsync cannot authorize start.
+        # Preserve the native one-use marker on failure for reconciliation.
+        self.check_pledge()
+        self._selected_consumed_sha=stamp
+        return stamp
+
+    def acknowledge_ready(self,state):
+        """Durable native readiness, not a first-close or trading receipt."""
+        from binding import canonical
+        from supervisor_epoch import process_start_ticks
+        from time import time_ns
+        row,grant_sha=self.selected
+        if not getattr(self,'_selected_consumed_sha',None):
+            raise Hold('C11_OPERATIONAL_SELECTED_ACK_BEFORE_CONSUME')
+        state.check_locked()
+        self.check_pledge()
+        marker=canonical(dict(schema='C11_NATIVE_SELECTED_READY_V1',approval_sha=grant_sha,
+                              consumed_sha=self._selected_consumed_sha,epoch=row['epoch'],cid=row['cid'],
+                              runtime=row['runtime'],start_ticks=process_start_ticks(),
+                              at_ms=time_ns()//1_000_000))
+        name='c11-native-selected.'+row['nonce']+'.ready'
+        publish_selected_ready(ROOT,name,marker,state.check_locked,self.check_pledge)
+
+    def _check_binding(self):
+        from operational_selected_grant import verify_locked_account
+        verify_locked_account(self.selected[0])
+
+    def check_lineage(self,state):
+        outer=self.scope.outer
+        if (type(outer) is not ExistingOuterWriter or outer.state is not state or outer.revoked
+                or outer.fd!=state.fd or self.manifest!=outer.manifest or self.catalog!=outer.pin):
+            raise Hold('C11_EXISTING_OUTER_WRITER_REQUIRED')
+        state.check_locked()
+        self._check_current()
+        self._check_binding()
+        state.check_locked()
+
+def publish_selected_ready(root,name,marker,check_writer,check_pledge):
+    """A zero-byte commit is visible only after complete ACK and native status.
+
+    The owner fsyncs this same directory before trusting the commit. Its EX is
+    required through publication; after publication the child's EX is enough.
+    """
+    directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC
+    try:
+        check_writer()
+        check_pledge()
+        fd=os.open(name,flags,0o600,dir_fd=directory)
+        with os.fdopen(fd,'wb') as out:
+            out.write(marker);out.flush();os.fsync(out.fileno())
+        os.fsync(directory)
+        check_writer()
+        check_pledge()
+        fd=os.open(name+'.commit',flags,0o600,dir_fd=directory)
+        try:
+            os.fsync(fd)
+            os.fsync(directory)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)

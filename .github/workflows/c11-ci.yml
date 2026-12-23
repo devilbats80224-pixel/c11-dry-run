@@ -90,7 +90,7 @@ jobs:
   macos-native-signature:
     if: github.event_name != 'workflow_dispatch' || !inputs.release_focus
     name: macOS native release signature verifier
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 8
     outputs:
       merge_sha: ${{ steps.mac_source.outputs.merge_sha }}
@@ -472,6 +472,50 @@ jobs:
         with:
           name: c11-arm64-replay-image
           path: ${{ runner.temp }}/c11-artifact
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - name: Build held-account rollback from exact protected old source
+        id: selected_rollback
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- \
+              hosted_worker/source/c11/paper_runtime.py \
+              hosted_worker/source/c11_owned_modules/operational_selected_grant.py \
+              hosted_worker/source/c11_owned_modules/operational_writer_reservation.py \
+              hosted_worker/source/c11_owned_modules/operational_predecessor.py \
+              hosted_worker/source/c11_owned_modules/one_shot.py \
+              hosted_worker/source/c11_owned_modules/release_stage.py \
+              hosted_worker/source/c11_worker/v4_entry.py \
+              runtime_support/paper/a1_rollback_source_build.py \
+              runtime_support/paper/a1_rollback_artifact_build.py; then
+            exit 0
+          fi
+          test -f hosted_worker/source/c11_owned_modules/operational_selected_grant.py
+          export PYTHONPATH="$PWD"
+          python3 -P -B -m unittest discover -s runtime_support -p test_a1_rollback_artifact_build.py
+          log="$RUNNER_TEMP/selected-rollback-recipe.log"
+          if ! python3 -P -B -m runtime_support.paper.a1_rollback_artifact_build "$PWD" "$(git rev-parse HEAD)" \
+              "$RUNNER_TEMP/c11-selected-rollback-work" --seed-catalog "$RUNNER_TEMP/c11-worker/warm/baked_catalog" \
+              --cold-archives "$RUNNER_TEMP/c11-worker/fixture/jct" --verified-seed-envelope "$RUNNER_TEMP/c11-worker/input.tgz" \
+              --verified-warm-envelope "$RUNNER_TEMP/c11-worker/warm-input.tgz" \
+              --artifact-dir "$RUNNER_TEMP/c11-selected-rollback-disabled" >"$log" 2>&1; then
+            {
+              echo '### C11 exact disabled rollback archive'
+              echo 'Step: regenerate all 248 incumbent files and build the exact reviewed disabled rollback OCI.'
+              echo 'Expected: incumbent hashes, unchanged old strategy/configuration, native isolated review and exact ARM64 config digest.'
+              echo 'Actual / first confirmed failure:'
+              tail -n 30 "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.selected_rollback.outputs.built == 'true'
+        with:
+          name: c11-arm64-protected-old-selected-rollback-disabled
+          path: ${{ runner.temp }}/c11-selected-rollback-disabled
           compression-level: 0
           retention-days: 2
           if-no-files-found: error

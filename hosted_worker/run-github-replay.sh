@@ -465,12 +465,68 @@ import runpy,sys
 sys.path[:0]=["/c11-ci-tools","/opt/c11_owned_modules","/opt/c11","/opt/c11_worker"]
 runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name="__main__")'
     standing_handoff
+    reservation_import_check='
+from hashlib import sha256
+from pathlib import Path
+import sys
+import binding, exact_symbol, operational_writer_reservation
+root = Path(sys.argv[1]).resolve(strict=True)
+for module, parent in ((binding, "c11_owned_modules"), (exact_symbol, "c11_worker"),
+                       (operational_writer_reservation, "c11_owned_modules")):
+    path = Path(module.__file__).resolve(strict=True)
+    if path != root / parent / (module.__name__ + ".py"):
+        raise RuntimeError("C11_RESERVATION_IMPORT_ORIGIN_MISMATCH: " + module.__name__)
+    print(module.__name__, sha256(path.read_bytes()).hexdigest())
+'
+    if ! reservation_packaged=$(docker run --rm --pull never --network none --read-only \
+        --cap-drop ALL --security-opt=no-new-privileges --entrypoint python "$image" -I -B -c \
+        "import sys; sys.path[:0] = ['/opt/c11_owned_modules', '/opt/c11_worker']
+$reservation_import_check" /opt); then
+        printf '%s\n' '### Account reservation package imports' \
+            '- Step: import the real owner/worker sources from the exact immutable image.' \
+            '- Case: operational_writer_reservation, binding, exact_symbol.' \
+            '- Expected: correct packaged origins and three byte digests; actual: import or origin check failed, see first traceback above.' \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    reservation_pythonpath="$d/..:$d/source/c11_owned_modules:$d/source/c11_worker"
+    if ! reservation_host=$(PYTHONPATH="$reservation_pythonpath" python3 -P -B -c "$reservation_import_check" "$d/source") \
+            || [ "$reservation_host" != "$reservation_packaged" ]; then
+        printf '%s\n' '### Account reservation package imports' \
+            '- Step: compare the host test imports to the already verified image sources.' \
+            '- Case: operational_writer_reservation, binding, exact_symbol.' \
+            '- Expected: exact origin and same three byte digests; actual: host import, origin or byte mismatch, see first traceback above.' \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+        exit 1
+    fi
+    printf '%s\n' 'C11_ACCOUNT_RESERVATION_HOST_IMPORTS_MATCH_IMMUTABLE_IMAGE'
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_account_start_reservation.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_enrollment_plan.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_independent_restore_review.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_external_recovery_receiver.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_backup_exchange.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_same_epoch_transition.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_rollback_baseline.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_daemon_inventory.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_selected_capsule.py
+    PYTHONPATH="$reservation_pythonpath" python3 -P -B -m unittest discover -s "$d/../runtime_support" -p test_a1_owner_selected_preboot.py
     . "$d/packaged_proof_pool.sh"
     run_packaged_proof_case() (
         test_name=$1
         fixture_test_name=$test_name
         set --
         case "$test_name" in
+          test_operational_namespace_boundary.py)
+            python3 -I -B "$d/$test_name" "$image" "$out" || exit $?
+            # Synthetic host owner only; the sealed PID 1 remains 1000:2000,
+            # networkless, read-only and without added container capabilities.
+            sudo -n -- /usr/bin/python3 -I -B "$d/$test_name" "$image" "$out" --owner-witness
+            exit $?
+            ;;
+          test_owner_volume_backing_lifecycle.py)
+            python3 -I -B "$d/$test_name" "$image" "$out"
+            exit $?
+            ;;
           archived-stbl-terminal-receipt)
             fixture_test_name=test_terminal_authenticated_subset.py
             set -- --mount "type=bind,src=$out/warm/warm_fixture,dst=/archived-stbl,readonly" \
@@ -486,6 +542,9 @@ runpy.run_path("/c11-ci-tools/native_paper_maintenance_lock_replay.py",run_name=
             ;;
           test_paper_docker_native_lock.py)
             set -- --tmpfs /c11-paper:rw,nosuid,nodev,noexec,uid=1000,gid=2000,mode=0700
+            ;;
+          test_operational_selected_grant.py)
+            set -- --mount "type=bind,src=$d/../runtime_support/paper/a1_owner_public_signature.py,dst=/owner-signature-verifier.py,readonly"
             ;;
           test_standing_release_gate.py)
             set -- --mount "type=bind,src=$d/test_standing_release_receipt.py,dst=/test_standing_release_receipt.py,readonly"
@@ -857,7 +916,7 @@ runpy.run_path("/provenance-test.py", run_name="__main__")' >"$provenance_log" 2
         fi
     )
     set --
-    for test_name in test_incumbent_original_atr_projection.py test_entry_archive_half_custody.py test_entry_snapshot_exit_priority.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py archived-stbl-terminal-receipt test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_late_candidate_terminal_data.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_original_prewire_reason.py test_history_rejection.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_native_no_quote_volume_limit.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_expired_nontouch_resume.py test_paper_held_current_risk_resume.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_paper_docker_worker_proof.py test_paper_docker_native_lock.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
+    for test_name in test_incumbent_original_atr_projection.py test_entry_archive_half_custody.py test_entry_snapshot_exit_priority.py test_incumbent_entry_evidence.py test_compiled_owner_no_ticket_quota.py test_direct_terminal_strategy_input.py test_async_exact_quarter.py test_active_native_15m_gap_pipeline.py test_backup_exact_15m_gaps.py test_terminal_receipt_constituents.py test_terminal_authenticated_subset.py archived-stbl-terminal-receipt test_primary_parallel_receipt.py test_reciprocal_terminal_wire_ownership.py test_arbitrary_exact_minute_history.py test_late_candidate_terminal_data.py test_foreground_exact_gap.py test_nw_exact_gap.py test_live_terminal_dynamic_coverage.py test_warm_exact_gap_fallback.py test_ordinary_exact_history.py test_authenticated_partial_sweep.py test_typed_terminal_receipt.py test_uncached_provenance.py test_cold_minute_retention.py test_resident_terminal_veto.py test_exact_end_rpd_veto.py test_historical_rpd_sample.py test_nw5_pending_not_veto.py test_original_oi_value_clock.py test_nw5_installed_usd_oi.py test_sweep_installed_usd_oi.py test_original_1m_wire.py test_original_prewire_reason.py test_history_rejection.py test_reviewed_opg_catalog.py test_recent_gap_refill.py test_independent_terminal_market_sources.py test_mixed_close_history_budget.py test_reconfirm_queue_binding.py test_original_revisit_offer.py test_warm_effective_deadline.py test_staged_revisit_not_spent.py test_typed_rpd_hold_unspent.py test_renewed_typed_terminal.py test_equal_rpd_candle_custody.py test_warm_commit_refusal.py test_warm_typed_conflict.py test_managed_position_cycle.py test_entry_verdict_receipt.py test_entry_verdict_production_sink.py test_prior_close_entry_isolated.py test_paper_entry_slippage.py test_paper_exit_market_nonveto.py test_paper_full_exit_market_nonveto.py test_primary_execution_handoff.py test_primary_entry_hour_isolation.py test_native_no_quote_volume_limit.py test_approved_ake_weak_exit.py test_ake_unseeded_route.py test_nov01_native_ingress.py test_nov01_native_peer.py test_nov01_q_native_sweep.py test_nov01_rsr_native_primary.py test_nov01_powr_native_primary.py test_nov01_la_native_primary.py test_held_expired_nontouch_resume.py test_paper_held_current_risk_resume.py test_held_early2_market_integration.py test_fresh_trail_exit_handoff.py test_paper_historical_adjustment.py test_standing_release_receipt.py test_standing_release_gate.py test_paper_docker_worker_proof.py test_paper_docker_native_lock.py test_operational_writer_transfer.py test_paper_inherited_writer.py test_operational_writer_transport_receipt.py test_operational_selected_grant.py test_operational_namespace_boundary.py test_owner_volume_backing_lifecycle.py test_single_character_gate_readback.py test_stale_analyzed_cache_revisit.py test_current_analysis_trace.py test_original_unwired_retry.py test_protected_native_minute_custody.py test_startup_binding_recheck.py test_prepared_cold_checkpoint.py test_terminal_1m_first.py test_terminal_warmup_priority.py test_idle_cold_preparation.py test_stale_cursor_minute_bridge.py test_retained_minute_cold_prefix.py test_bootstrap_minute_ranges.py test_unusable_old_state_bootstrap.py test_rebuilt_state_continuation.py test_bounded_official_archive.py test_archive_fallback_wire_evidence.py test_advanced_checkpoint_long_gap.py test_advanced_peer_holding_bootstrap.py test_kava_venue_history_alignment.py; do
         set -- "$@" "$test_name"
     done
     package_pool 3 "$out/packaged-proof-cases" "${GITHUB_STEP_SUMMARY:-/dev/null}" run_packaged_proof_case "$@"

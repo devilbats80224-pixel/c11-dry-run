@@ -42,8 +42,9 @@ def prove_readonly_startup_lineage(verify, still_owner, pause=time.sleep):
 
 def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy_factory,Worker,*,seed_scope=None,one_shot=None,diagnostic=None,history_startup=None):
     from startup_status import Status,code,first_migration,ARCHIVE,PRESERVED,STATUS,file_info
-    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot
-    fresh=type(one_shot) in (FreshDockerPaperOneShot,SupervisorPaperOneShot)
+    from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot,SelectedPaperOneShot
+    selected=type(one_shot) is SelectedPaperOneShot
+    fresh=selected or type(one_shot) in (FreshDockerPaperOneShot,SupervisorPaperOneShot)
     def phase(label):
         if diagnostic is not None:diagnostic(label)
     if history_startup is not None:
@@ -108,11 +109,13 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
                 status.write('NATIVE_CONSTRUCTOR_ENTERED')
                 phase('NATIVE_WORKER_CONSTRUCTOR')
                 if history_startup is not None:history_startup.precheck()
+                if selected:one_shot.check_pledge()
                 worker=Worker(cfg,policy_factory(ROOT),feed,obs)
                 try:
                     state.check_locked()
                     status.write('NATIVE_WORKER_READY')
                     status.write('NATIVE_RUN_ENTERED')
+                    if selected:one_shot.acknowledge_ready(state)
                     phase('NATIVE_WORKER_RUN')
                     worker.run()
                     status.write('NATIVE_RUN_RETURNED')

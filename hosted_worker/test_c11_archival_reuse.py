@@ -33,13 +33,20 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
 
-        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        candidate = mod.run('git','rev-parse','HEAD').decode().strip()
         base = mod.VOLUME_REPLAY_BASE
-        if exact == base or not all(
-            mod.sha256(mod.run('git','show',exact+':'+path)).hexdigest()==hashes[1]
-            for path,hashes in mod.VOLUME_REPLAY_SCOPE.items()
-        ):
-            self.skipTest('Current candidate is not the exact reviewed volume patch')
+        anchor = mod.OPERATIONAL_PREDECESSOR_BASE
+        if mod.run('git','merge-base',anchor,candidate).decode().strip() == anchor:
+            # The #296 scope is exactly the protected patch, not a descendant
+            # that happens to retain the same final volume-path hashes.
+            exact = anchor
+        else:
+            exact = candidate
+            if exact == base or not all(
+                mod.sha256(mod.run('git','show',exact+':'+path)).hexdigest()==hashes[1]
+                for path,hashes in mod.VOLUME_REPLAY_SCOPE.items()
+            ):
+                self.skipTest('Current candidate is not the exact reviewed volume patch')
         with self.assertRaisesRegex(ValueError,'ARCHIVE_RUNTIME_SCOPE_CHANGED'):
             mod.verify_scope(base,exact)
         self.assertEqual(mod.archive_replay_mode(base,exact),'fresh-modeled')
@@ -52,6 +59,51 @@ class ArchiveEvidence(unittest.TestCase):
         with patch.object(mod,'describe',side_effect=drift):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.archive_replay_mode(base,exact)
+
+    def test_operational_predecessor_only_reuses_unchanged_archived_closures(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+
+        base = mod.OPERATIONAL_PREDECESSOR_BASE
+        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        changed = mod.run('git','diff','--name-only','-z',base,exact,'--',
+                          'hosted_worker/source','native_ccxt_projection',
+                          'native_history_scheduler').decode().split('\x00')[:-1]
+        allowed = mod.OPERATIONAL_PREDECESSOR_SCOPE
+        if set(changed) != set(allowed):
+            self.skipTest('Current candidate is not the exact reviewed operational predecessor delta')
+        show = lambda rev,path: mod.run('git','show',rev+':'+path)
+        self.assertTrue(mod.operational_predecessor_transition(base,exact,changed,show))
+        self.assertFalse(mod.operational_predecessor_transition(base,exact,
+            changed+['hosted_worker/source/unreviewed.py'],show))
+        for target in changed:
+            def drift(rev,path):
+                return show(rev,path)+(b'# drift' if rev==exact and path==target else b'')
+            with self.subTest(target=target):
+                self.assertFalse(mod.operational_predecessor_transition(base,exact,changed,drift))
+
+        self.assertEqual(mod.archive_replay_mode(base,exact),'reuse')
+        with self.assertRaisesRegex(ValueError,'ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH'):
+            mod.archive_replay_mode(mod.VOLUME_REPLAY_BASE,exact)
+
+        describe = mod.describe
+        def graph_drift(old,new,target):
+            proof = describe(old,new,target)
+            if target == 'nov_modeled_nw5_sweep':
+                return dict(proof,changed_direct_or_transitive_sources=[changed[0]])
+            return proof
+        with patch.object(mod,'describe',side_effect=graph_drift):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                mod.verify_scope(base,exact)
+
+        def unresolved_drift(old,new,target):
+            proof = describe(old,new,target)
+            if target == 'nov_modeled_nw5_sweep':
+                return dict(proof,unresolved=proof['unresolved']+['ambiguous:not-a-pinned-source'])
+            return proof
+        with patch.object(mod,'describe',side_effect=unresolved_drift):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_MODULE_RESOLUTION_CHANGED'):
+                mod.verify_scope(base,exact)
 
     def test_protected_modeled_promotion_requires_exact_attempt_checkout_and_image(self):
         import json

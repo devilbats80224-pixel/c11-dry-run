@@ -81,20 +81,112 @@ def verify_state_file(path):
             and stat.S_IMODE(info.st_mode) == 0o600, 'C11_PRIVATE_FILE_IDENTITY')
 
 
+def _exclusive_fdinfo(descriptor):
+    # This is per opened file description rather than an inode-wide contention
+    # probe. Inherited flock PID may identify the original issuing process.
+    import re
+    t=os.fstat(descriptor)
+    if fcntl.fcntl(descriptor,fcntl.F_GETFL)&os.O_ACCMODE!=os.O_RDWR:
+        raise ValueError('C11_INHERITED_WRITER_ACCESS_REFUSED')
+    lines=Path(f'/proc/self/fdinfo/{descriptor}').read_text().splitlines()
+    rows=[line.split() for line in lines if line.startswith('lock:')]
+    if len(rows)!=1:
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+    row=rows[0]
+    if (len(row)!=9 or row[0]!='lock:' or not re.fullmatch(r'[0-9]+:',row[1])
+            or row[2:5]!=['FLOCK','ADVISORY','WRITE']
+            or not re.fullmatch(r'[1-9][0-9]*',row[5]) or row[7:]!=['0','EOF']):
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+    identity=re.fullmatch(r'([a-fA-F0-9]+):([a-fA-F0-9]+):([0-9]+)',row[6])
+    if identity is None or (int(identity[1],16),int(identity[2],16),int(identity[3]))!=(
+            os.major(t.st_dev),os.minor(t.st_dev),t.st_ino):
+        raise ValueError('C11_INHERITED_WRITER_NOT_EXCLUSIVE')
+
+
 class PaperState:
     """Held across validation and a future approved runtime lifetime."""
-    def __init__(self,*,require_existing=False):
+    def __init__(self,*,require_existing=False,selected_grant=None):
         self.require_existing=require_existing is True
+        self._selected_grant=selected_grant
+
+    @classmethod
+    def from_inherited_writer(cls, descriptor):
+        """No operational adoption is authorized by the installed runtime."""
+        raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
+
+    @classmethod
+    def _adopt_inherited_lock_for_proof(cls, descriptor):
+        """Mechanical OFD proof; not called by any installed entry or dispatcher."""
+        if type(descriptor) is not int or descriptor<3:
+            raise ValueError('C11_INHERITED_WRITER_DESCRIPTOR_REFUSED')
+        verify_state_file(LOCK)
+        if not os.path.samestat(os.fstat(descriptor),LOCK.lstat()):
+            raise ValueError('C11_INHERITED_WRITER_IDENTITY_REFUSED')
+        probe=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            try:
+                fcntl.flock(probe,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise ValueError('C11_INHERITED_WRITER_NOT_HELD')
+            _exclusive_fdinfo(descriptor)
+            state=cls(require_existing=True)
+            state._adopted=os.dup(descriptor)
+            try:
+                # With the original OFD still held by the sending supervisor,
+                # only its duplicate can acquire/reassert this exact flock.
+                _exclusive_fdinfo(state._adopted)
+            except BaseException:
+                os.close(state._adopted)
+                raise
+            return state
+        finally:
+            os.close(probe)
 
     def __enter__(self):
-        private_mount()
+        try:
+            private_mount()
+        except BaseException:
+            if hasattr(self, '_adopted'):
+                os.close(self._adopted)
+                del self._adopted
+            raise
         os.umask(0o077)
         flags=os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC
         if not self.require_existing:flags|=os.O_CREAT
-        self.fd=os.open(LOCK,flags,0o600)
+        adopted=getattr(self,'_adopted',None)
+        if adopted is not None:
+            del self._adopted
+        owned_fd = adopted
+        from operational_writer_reservation import ordinary_admission
         try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.check_locked()
+            if self._selected_grant is None:
+                gate=ordinary_admission(ROOT)
+            else:
+                if self.require_existing is not True or adopted is not None:
+                    raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
+                from operational_selected_grant import selected_admission
+                gate=selected_admission(ROOT,self._selected_grant)
+            with gate as canonical_writer:
+                if canonical_writer is not None and adopted is not None:
+                    raise PermissionError('C11_ACCOUNT_TRANSITION_SELECTED_WRITER_UNAVAILABLE')
+                if owned_fd is None:
+                    if canonical_writer is not None:
+                        flags &= ~os.O_CREAT
+                    owned_fd=os.open(LOCK,flags,0o600)
+                if canonical_writer is not None:
+                    item=os.fstat(owned_fd)
+                    if (item.st_dev,item.st_ino)!=canonical_writer:
+                        raise PermissionError('C11_ACCOUNT_TRANSITION_RESERVATION_REFUSED')
+                fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.fd=owned_fd
+                self.check_locked()
+        except BaseException:
+            if owned_fd is not None:
+                os.close(owned_fd)
+            raise
+        try:
             for db in (TRADE_DB, AUDIT_DB):
                 for suffix in ('', '-wal', '-shm', '-journal'):
                     verify_state_file(Path(str(db) + suffix))

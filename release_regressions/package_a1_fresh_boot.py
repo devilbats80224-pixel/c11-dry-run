@@ -19,6 +19,12 @@ SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/paper/a1_supervisor_overlay.py',
     'runtime_support/paper/a1_oci_scope.py', 'runtime_support/paper/oi20_publication_gate.py',
     'runtime_support/paper/a1_fresh_install_bridge.py', 'runtime_support/paper/a1_relay_socket_boot.py',
+    'runtime_support/paper/a1_owner_enrollment_plan.py', 'runtime_support/paper/a1_owner_backup_exchange.py',
+    'runtime_support/paper/a1_external_recovery_receiver.py',
+    'runtime_support/paper/a1_independent_restore_review.py', 'runtime_support/paper/a1_owner_selected_preboot.py',
+    'runtime_support/paper/a1_owner_public_signature.py', 'runtime_support/paper/a1_rollback_baseline.py',
+    'runtime_support/paper/a1_owner_daemon_inventory.py', 'runtime_support/paper/a1_owner_selected_capsule.py',
+    'runtime_support/paper/a1_same_epoch_transition.py',
 )}
 
 
