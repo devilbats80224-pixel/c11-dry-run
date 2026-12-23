@@ -29,6 +29,8 @@ SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/paper/a1_ordinary_owner_install.py',
     'runtime_support/paper/a1_ordinary_owner_enroll.py',
     'runtime_support/paper/a1_ordinary_external_restore.py',
+    'runtime_support/paper/a1_ordinary_docker_access.py',
+    'runtime_support/paper/a1_ordinary_owner_migration.py',
 )}
 
 
@@ -48,6 +50,9 @@ def build(destination, supervisor=False):
                        '    raise SystemExit(guarded_entry(main, sys.argv[2:], refusal="C11_A1_INSTALL_BRIDGE_REFUSED"))\n'
                        'if sys.argv[1:2] == ["--enroll-ordinary-owner-entry"]:\n'
                        '    from runtime_support.paper.a1_ordinary_owner_enroll import main\n'
+                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       'if sys.argv[1:2] == ["--upgrade-ordinary-owner-entry"]:\n'
+                       '    from runtime_support.paper.a1_ordinary_owner_migration import main\n'
                        '    raise SystemExit(main(sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--archive-ordinary-retired"]:\n'
                        '    from runtime_support.paper.a1_ordinary_owner_install import archive_main\n'

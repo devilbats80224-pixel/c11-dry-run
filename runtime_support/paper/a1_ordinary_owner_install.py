@@ -85,13 +85,16 @@ def instance_record(install_fd, expected_sha=None):
     # remains eligible. This check does not purport to constrain arbitrary root.
     expected = change.INSTALL / "ordinary-owner.pyz"
     require(row["package_path"] == str(expected) and Path(sys.argv[0]) == expected)
+    from .a1_ordinary_owner_migration import effective_package
+    package_sha, policy = effective_package(install_fd,raw)
     fd = os.open(expected, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as file:
         s = os.fstat(file.fileno())
         require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode))
                 == (0, 0, 0o444) and 0 < s.st_size <= 2 * 1024 * 1024)
-        require(change.digest(file.read(2 * 1024 * 1024 + 1)) == row["package_sha"]
+        require(change.digest(file.read(2 * 1024 * 1024 + 1)) == package_sha
                 and change._identity(s) == change._identity(expected.lstat()))
+    return policy
 
 
 def require_no_legacy_launch_entry():
@@ -176,9 +179,10 @@ def verify_quiescent_archive(state_fd, archive_fd, approval):
 
 def select(*, recover=False):
     """No CLI identities/paths, root review and current independent sources only."""
-    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+    from .a1_owner_daemon_inventory import (installed_snapshot,
                                            _path_components, check_retired_ordinary_scope)
     from .a1_supervisor_runtime import _call
+    from .a1_ordinary_docker_access import require_ordinary_daemon
     from .a1_independent_restore_review import _source_read
 
     with change.release_serialization() as (root, lease), ExitStack() as close:
@@ -199,7 +203,7 @@ def select(*, recover=False):
             prior = current
         require(change.digest(prior) == plan["old_installed_sha"] and change.digest(proposed) == plan["next_installed_sha"])
         old, new = change.profile_transition(prior, proposed)
-        instance_record(root, plan["entry_custody_sha"])
+        access = instance_record(root, plan["entry_custody_sha"])
         require_no_legacy_launch_entry()
         require(type(plan["daemon_pins"]) is dict and all(type(k) is str and k.isascii() and k.isdigit()
                 and str(int(k)) == k and type(v) is list for k, v in plan["daemon_pins"].items())
@@ -235,10 +239,10 @@ def select(*, recover=False):
             require(change._read(root, POLICY)[0] == receipt
                     and change._same(ident, state_path.lstat())
                     and change._same(lock, os.stat("c11-paper.writer.lock", dir_fd=state, follow_symlinks=False)))
-            instance_record(root, plan["entry_custody_sha"])
+            access = instance_record(root, plan["entry_custody_sha"])
             require_no_legacy_launch_entry()
             daemon = plan["owner_daemon"]
-            require_fixed_cli_daemon(daemon, pins[daemon])
+            require_ordinary_daemon(daemon, pins[daemon], access)
             r, = json.loads(_call(("inspect", "--type", "container", plan["old_cid"])))
             require(r["Id"] == plan["old_cid"] and r["Image"] == old["worker_image"] and r["State"]["Running"] is False
                     and r["State"]["Status"] == "exited" and r["State"]["Pid"] == 0
@@ -317,9 +321,10 @@ def make_final_archive(root, verify_lease):
     This does not approve the archive, transfer any private data, or activate
     the next profile. External independent restore happens separately.
     """
-    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+    from .a1_owner_daemon_inventory import (installed_snapshot,
                                            _path_components, check_retired_ordinary_scope)
     from .a1_supervisor_runtime import _call
+    from .a1_ordinary_docker_access import require_ordinary_daemon
     from .a1_independent_restore_review import _source_read
 
     plan_bytes, plan = small_approval(root, "ordinary-retirement-approval.json")
@@ -367,7 +372,7 @@ def make_final_archive(root, verify_lease):
                     and change._read(root,change.PROFILE)[0]==installed
                     and change._same(state,state_path.lstat())
                     and change._same(lock,os.stat("c11-paper.writer.lock",dir_fd=source,follow_symlinks=False)))
-            require_fixed_cli_daemon(daemon,pins[daemon])
+            require_ordinary_daemon(daemon,pins[daemon],access)
             old,=json.loads(_call(("inspect","--type","container",plan["old_cid"])))
             require(old["Id"]==plan["old_cid"] and old["Image"]==install["worker_image"]
                     and old["State"]["Status"]=="exited" and old["State"]["Running"] is False

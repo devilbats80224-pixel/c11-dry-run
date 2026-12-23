@@ -295,17 +295,29 @@ def _check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
 
 
 def require_fixed_cli_daemon(pid, pin):
+    return _fixed_cli_daemon(pid, pin)
+
+
+def _fixed_cli_daemon(pid, pin, *, ordinary_group=None):
     """Check the _call Unix endpoint is the exact enrolled daemon, not a name."""
     require_path=Path('/var/run/docker.sock')
     proc=Path('/proc')
     need(type(pid) is int and pid>1 and _process(proc,pid)==tuple(pin))
     actual=(proc/str(pid)/'root/run/docker.sock').lstat()
     own=require_path.lstat()
-    need(stat.S_ISSOCK(own.st_mode) and own.st_uid==0 and stat.S_IMODE(own.st_mode)==0o600
+    need(stat.S_ISSOCK(own.st_mode) and own.st_uid==0
          and os.path.samestat(own,actual) and (own.st_dev,own.st_ino)==tuple(pin[-2:]))
+    mode=stat.S_IMODE(own.st_mode)
+    if mode != 0o600:
+        need(mode==0o660 and ordinary_group is not None)
+        ordinary_group(require_path,own)
     client=_UnixDocker(require_path,pid)
     try:
         client.connect()  # same executable peer, read only; no HTTP mutation
     finally:
         client.close()
-    need(_process(proc,pid)==tuple(pin) and os.path.samestat(own,require_path.lstat()))
+    after=require_path.lstat()
+    need(_process(proc,pid)==tuple(pin) and os.path.samestat(own,after)
+         and (own.st_uid,own.st_gid,own.st_mode,own.st_ctime_ns)==(after.st_uid,after.st_gid,after.st_mode,after.st_ctime_ns))
+    if mode != 0o600:
+        ordinary_group(require_path,after)
