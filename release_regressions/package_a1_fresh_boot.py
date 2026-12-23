@@ -25,6 +25,7 @@ SUPERVISOR_MODULES={name:name for name in (
     'runtime_support/paper/a1_owner_public_signature.py', 'runtime_support/paper/a1_rollback_baseline.py',
     'runtime_support/paper/a1_owner_daemon_inventory.py', 'runtime_support/paper/a1_owner_selected_capsule.py',
     'runtime_support/paper/a1_same_epoch_transition.py',
+    'runtime_support/paper/a1_ordinary_release_selection.py',
 )}
 
 
@@ -36,10 +37,12 @@ def build(destination, supervisor=False):
             wrapper = ('import sys\n'
                        'if sys.argv[1:2] == ["--native-supervisor-start"]:\n'
                        '    from runtime_support.paper.a1_supervisor_runtime import main\n'
-                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       '    from runtime_support.paper.a1_ordinary_release_selection import guarded_entry\n'
+                       '    raise SystemExit(guarded_entry(main, sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--prepare-native-epoch"]:\n'
                        '    from runtime_support.paper.a1_fresh_install_bridge import main\n'
-                       '    raise SystemExit(main(sys.argv[2:]))\n'
+                       '    from runtime_support.paper.a1_ordinary_release_selection import guarded_entry\n'
+                       '    raise SystemExit(guarded_entry(main, sys.argv[2:]))\n'
                        'if sys.argv[1:2] == ["--bind-public-broker"]:\n'
                        '    from runtime_support.paper.a1_relay_socket_boot import main\n'
                        '    raise SystemExit(main(sys.argv[2:]))\n'
