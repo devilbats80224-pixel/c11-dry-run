@@ -204,3 +204,77 @@ def require_private_paper_custody(snapshot, owner, permitted=()):
     for cid,(status,mounts) in snapshot[owner]["containers"].items():
         if status in live and any(x[2]=="/c11-paper" for x in mounts):
             need(cid in permitted)
+
+
+def _live_member(path, *, owner, group):
+    f=os.open(path,os.O_RDONLY|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        s=os.fstat(f)
+        n=path.lstat()
+        need(stat.S_ISREG(s.st_mode) and (s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode),s.st_nlink)==(owner,group,0o600,1)
+             and os.path.samestat(s,n))
+        return (s.st_dev,s.st_ino),os.pread(f,100,0)
+    finally:
+        os.close(f)
+
+
+def live_paper_quiescence(state, reobserve, *, owner=1000, group=2000):
+    """Logical read-only pre-stop snapshot; never substitutes for a fenced final archive."""
+    import sqlite3
+    need(type(owner) is int and type(group) is int and owner>=0 and group>=0)
+    state=Path(state)
+    expected=state.lstat()
+    need(stat.S_ISDIR(expected.st_mode) and (expected.st_uid,expected.st_gid,stat.S_IMODE(expected.st_mode))==(owner,group,0o700))
+    checks=(
+        ("trades.c11.paper.sqlite",{
+            "held":"SELECT count(*) FROM trades WHERE is_open=1",
+            "bad_trades":"SELECT count(*) FROM trades WHERE typeof(is_open)!='integer' OR is_open NOT IN (0,1)",
+            "open_orders":"SELECT count(*) FROM orders WHERE typeof(ft_is_open)!='integer' OR ft_is_open NOT IN (0,1) OR ft_is_open=1",
+        }),
+        ("intents.sqlite",{
+            "active_slots":"SELECT count(*) FROM c11_slot_claim WHERE close_ms IS NULL",
+            "unconfirmed":"SELECT count(*) FROM intents WHERE ref IS NULL OR ref='' OR typeof(ref)!='text' OR kind IS NULL OR kind NOT IN ('entry','trim')",
+            "precommit":"SELECT count(*) FROM c11_paper_buy_precommit",
+            "exit":"SELECT count(*) FROM c11_route_exit WHERE ref IS NULL OR ref='' OR typeof(ref)!='text'",
+        }),
+    )
+    def members(path):
+        ident,h=_live_member(path,owner=owner,group=group)
+        need(len(h)==100 and h[:16]==b"SQLite format 3\x00" and h[18:20] in (b"\x01\x01",b"\x02\x02"))
+        sidecars={path:ident}
+        need(not os.path.lexists(str(path)+"-journal"))
+        for ext in ("-wal","-shm"):
+            p=Path(str(path)+ext)
+            if h[18]==2:
+                entry,head=_live_member(p,owner=owner,group=group)
+                need(len(head)>=32)
+                sidecars[p]=entry
+            else:
+                need(not os.path.lexists(p))
+        return sidecars
+    def scan():
+        observed={}
+        for leaf,queries in checks:
+            path=state/leaf
+            before=members(path)
+            db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.3)
+            try:
+                db.execute("PRAGMA query_only=ON")
+                need(db.execute("PRAGMA query_only").fetchone()==(1,))
+                db.execute("BEGIN")
+                observed.update((key,db.execute(query).fetchone()[0]) for key,query in queries.items())
+                db.rollback()
+            finally:
+                db.close()
+            need(members(path)==before)
+        need(all(type(n) is int and n>=0 for n in observed.values()) and observed["held"]==observed["active_slots"]
+             and all(observed[k]==0 for k in ("bad_trades","open_orders","unconfirmed","precommit","exit"))
+             and os.path.samestat(expected,state.lstat()))
+        return observed
+    reobserve()
+    first=scan()
+    reobserve()
+    second=scan()
+    reobserve()
+    need(first==second)
+    return first

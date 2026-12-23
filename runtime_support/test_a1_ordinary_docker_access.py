@@ -138,3 +138,29 @@ class ScopedOtherDaemon(unittest.TestCase):
             with self.assertRaises(PermissionError):d.require_private_paper_custody(snap,1)
             snap[2]["volumes"]["v"]=("local",str(parent/"other_volume"),(("type","bind"),("o","bind"),("device",str(parent/"active"))))
             with self.assertRaises(PermissionError):d.disjoint_public_paper_digest(snap,**same)
+
+
+class LivePaperSnapshot(unittest.TestCase):
+    def test_real_sqlite_logical_pending_guard_and_inode(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import sqlite3, os
+        from runtime_support.paper import a1_ordinary_docker_access as d
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            t=root/"trades.c11.paper.sqlite"
+            i=root/"intents.sqlite"
+            with sqlite3.connect(t) as db:
+                db.executescript("CREATE TABLE trades(is_open INT); INSERT INTO trades VALUES(1); CREATE TABLE orders(ft_is_open INT);")
+            with sqlite3.connect(i) as db:
+                db.executescript("CREATE TABLE intents(ref,kind); CREATE TABLE c11_paper_buy_precommit(id);"
+                                 "CREATE TABLE c11_route_exit(ref); CREATE TABLE c11_slot_claim(close_ms);"
+                                 "INSERT INTO c11_slot_claim VALUES(NULL);")
+            for p in (t,i):p.chmod(0o600)
+            kwargs={"owner":os.getuid(),"group":os.getgid()}
+            seen=[]
+            def reobserve():seen.append(True)
+            self.assertEqual(d.live_paper_quiescence(root,reobserve,**kwargs)["held"],1)
+            self.assertEqual(len(seen),3)
+            with sqlite3.connect(i) as db:db.execute("INSERT INTO intents VALUES(NULL,'entry')")
+            with self.assertRaises(PermissionError):d.live_paper_quiescence(root,reobserve,**kwargs)
