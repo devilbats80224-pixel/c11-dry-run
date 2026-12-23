@@ -420,7 +420,12 @@ jobs:
       - name: Verify version record rules
         run: python3 -I -B release_regressions/test_version_record.py
       - name: Require all C11 recovery gates in the combined CI
-        run: python3 -I -B release_regressions/check_c11_recovery_ci_union.py
+        run: |
+          python3 -I -B release_regressions/check_c11_recovery_ci_union.py
+          if ! python3 -B -m unittest release_regressions/test_disposable_release_images.py; then
+            printf '%s\n' '### C11 disposable test-image cleanup' 'Failed step: exact-run cleanup regression.' 'Expected: only newly owned, unreferenced test images removed; foreign, tagged, referenced and failed-build images held.' 'Actual / first confirmed failing case: see unittest assertion output above.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - name: Require a traceable version record for this PR
         run: python3 -I -B release_regressions/check_version_record.py HEAD^1 HEAD^2
       - name: Keep early checks separate and final checks mandatory
