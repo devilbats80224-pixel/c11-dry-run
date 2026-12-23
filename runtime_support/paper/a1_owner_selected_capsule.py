@@ -344,3 +344,88 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
         except FileNotFoundError:
             time.sleep(.15)
     raise PermissionError(DENIED)
+
+
+def continue_installed_selection(epoch):
+    """Fixed owner-admin continuation of an already fenced, stopped epoch.
+
+    This never stops the incumbent. Fresh mode, user-supplied path/role and
+    caller proof are not alternatives to protected verified owner records.
+    """
+    import fcntl
+    from contextlib import ExitStack
+    from .a1_fresh_install_bridge import EPOCHS,prepare_operational_enrollment,_review_operational_enrollment
+    from .a1_supervisor_runtime import INSTALL_PATH,DIR_FLAGS
+    from .a1_independent_restore_review import _source_read
+    from .a1_owner_selected_preboot import _document
+    from .a1_owner_daemon_inventory import _process
+    require(os.geteuid()==0 and type(epoch) is str and re.fullmatch(r'[a-f0-9]{32}',epoch))
+    pre=prepare_operational_enrollment(epoch)
+    with ExitStack() as closing:
+        def opened(name,parent=None):
+            fd=os.open(name,DIR_FLAGS,dir_fd=parent)
+            closing.callback(os.close,fd)
+            return fd
+        installation=opened(INSTALL_PATH)
+        reviews=opened('operational-owner-reviews',installation)
+        review=opened(epoch,reviews)
+        epochs=opened(EPOCHS)
+        account=opened(epoch,epochs)
+        state=opened('state',account)
+        control=opened('control',account)
+        reservation=os.open(RESERVATION,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=control)
+        closing.callback(os.close,reservation)
+        fcntl.flock(reservation,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        measured_control,measured_reservation=_same_physical_owner_lease(control,reservation)
+        plan=_document(review,epoch)
+        phase=_read_fixed_owner_record(review,'verified-selected-prestop-observation.json')
+        policy=_read_fixed_owner_record(review,'verified-operational-capsule-readback.json')
+        restore=_read_fixed_owner_record(review,'verified-external-restore.json')
+        grant_bytes=_readonly_capsule(review,policy['capsule_sha'])
+        outer=_check_capsule_payload(grant_bytes,policy,time.time_ns()//1_000_000)
+        trust=_read_fixed_owner_record(review,'verified-standing-public-trust.json')
+        verify_capsule_signatures(outer,*pinned_keys(trust,policy['trust_pin'],_canonical))
+        grant=json.loads(bytes.fromhex(outer['grant']))
+        role=grant['role']
+        require(phase==dict(schema='C11_OWNER_SELECTED_PRESTOP_OBSERVED_V1',epoch=epoch,
+                           incumbent_cid=plan['incumbent_cid'],account_sha=pre['stage_pin'],
+                           preboot_sha=sha256(_canonical(plan)).hexdigest())
+                and grant['epoch']==epoch and grant['reservation_sha']==pre['stage_pin']
+                and grant['control']==measured_control and grant['reservation']==measured_reservation
+                and grant['image']==plan[role+'_image'] and grant['bootproof_sha']==plan[role+'_bootproof']
+                and grant['old_image']==plan['incumbent_image']
+                and (role!='candidate' or grant['prior_cid']==plan['incumbent_cid'])
+                and restore.get('schema')=='C11_OWNER_EXTERNAL_RESTORE_CONFIRMED_V1'
+                and restore.get('epoch')==epoch and restore.get('external_restore_sha')==grant['backup_sha'])
+        # Do not provision or widen a daemon route. The independently
+        # reviewed launch boundary must already exist, with root-only sockets.
+        gate=_read_fixed_owner_record(review,'verified-owner-selected-writer-fence.json')
+        require(set(gate)=={'schema','epoch','account_sha','daemon_identities','activation_bootproof_sha'}
+                and gate['schema']=='C11_OWNER_SELECTED_WRITER_FENCE_V1' and gate['epoch']==epoch
+                and gate['account_sha']==pre['stage_pin'] and gate['daemon_identities']==policy['daemon_identities']
+                and gate['activation_bootproof_sha']==grant['bootproof_sha'])
+        initialized=Path('/proc')
+        for key,pin in gate['daemon_identities'].items():
+            pid=int(key)
+            require(_process(initialized,pid)==tuple(pin))
+            api=(initialized/key/'root/run/docker.sock').lstat()
+            require(api.st_uid==0 and stat.S_IMODE(api.st_mode)==0o600)
+        def publish_under_writer(writer):
+            location=EPOCHS/epoch/'state'
+            prepared=os.fstat(state)
+            require(os.path.samestat(prepared,location.lstat()))
+            tr,tc,ti=_source_read(location/'trades.c11.paper.sqlite')
+            jr,jc,ji=_source_read(location/'intents.sqlite')
+            require([prepared.st_dev,prepared.st_ino]==grant['state']
+                    and list(ti)==grant['ledger'] and list(ji)==grant['journal']
+                    and tc['held']==jc['active_slots']==grant['held_count']
+                    and (tr,jr)==(grant['trades_sha'],grant['journal_sha'])
+                    and list((os.fstat(writer).st_dev,os.fstat(writer).st_ino))==grant['writer'])
+            actual={k:policy[k] for k in ('epoch','role','control','reservation','cid','image','prior_cid',
+                    'old_image','backup_sha','bootproof_sha','census_sha','trust_pin','selected_daemon','state_volume')}
+            stamp=publish_selected_capsule(review_fd=review,control_fd=control,reservation_fd=reservation,
+                                           verified_cutover=actual)
+            return dict(activation_authorized=False,grant_sha=stamp)
+        issued=_review_operational_enrollment(state,publish_under_writer)
+        return start_published_selected(review_fd=review,control_fd=control,reservation_fd=reservation,state_fd=state,
+                                        grant_sha=issued['grant_sha'])

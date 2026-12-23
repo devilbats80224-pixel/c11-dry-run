@@ -31,3 +31,15 @@ class PrebootPackage(unittest.TestCase):
             self.assertEqual(result.returncode,2)
             self.assertIn(b'C11_A1_INSTALL_BRIDGE_REFUSED',result.stderr)
             self.assertEqual(result.stdout,b'')
+
+
+    def test_installed_continuation_refuses_unscoped_epoch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'supervisor.pyz'
+            build(path,supervisor=True)
+            result=subprocess.run([sys.executable,'-I','-B',str(path),'--prepare-native-epoch',
+                                   '--continue-operational-selected','../foreign'],
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=8)
+            self.assertEqual(result.returncode,2)
+            self.assertIn(b'C11_A1_INSTALL_BRIDGE_REFUSED',result.stderr)
+            self.assertEqual(result.stdout,b'')
