@@ -58,6 +58,13 @@ class DaemonReadProjection(unittest.TestCase):
             params=dict(namespace_roots={1:root,2:root},state_ancestor_chain=parents,
                         protected=protected,scoped_daemon=1,scoped_volume='account',predecessor=a,successor=b)
             self.assertTrue(check_scope(current,**params))
+            retained=current|{1:current[1]|{'containers':current[1]['containers']|{c:('exited',(exact,))}}}
+            self.assertTrue(check_scope(retained,**(params|{'retired':(c,)})))
+            with self.assertRaises(PermissionError):
+                check_scope(retained,**params)
+            with self.assertRaises(PermissionError):
+                check_scope(retained|{1:retained[1]|{'containers':retained[1]['containers']|{c:('running',(exact,))}}},
+                            **(params|{'retired':(c,)}))
             stub=root/'empty-volume-stub';stub.mkdir()
             stub_name=rel(stub)
             changed=('volume',stub_name,'/c11-paper',True,'account')

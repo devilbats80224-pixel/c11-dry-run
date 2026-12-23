@@ -80,7 +80,7 @@ class CapsuleContent(unittest.TestCase):
         raw=_canonical(consumed)
         ack=dict(schema='C11_NATIVE_SELECTED_READY_V1',approval_sha=pin,consumed_sha=sha256(raw).hexdigest(),
                  epoch=grant['epoch'],cid=grant['cid'],runtime=grant['runtime'],start_ticks=456,at_ms=1300)
-        status=dict(phase='NATIVE_RUN_ENTERED',code='OK',wall_ms=1400)
+        status=dict(phase='NATIVE_RUN_ENTERED',code='OK',wall_ms=1250)
         capsule._check_ack(ack,raw,consumed,status,grant,pin,456)
         for newer_ack,newer_status,tick in (
                 (ack,status,457),(ack|{'cid':'f'*64},status,456),(ack|{'consumed_sha':'f'*64},status,456),

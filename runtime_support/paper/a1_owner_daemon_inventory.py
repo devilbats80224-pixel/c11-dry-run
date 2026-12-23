@@ -196,7 +196,7 @@ def _volume_paths(volume):
 
 
 def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
-                scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False):
+                scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False, retired=()):
     """Check exact cross-daemon volumes and aliases against the native account.
 
     This rejects unidentified mounts, including existing stopped/RO aliases.
@@ -211,7 +211,10 @@ def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
          and type(predecessor) is str and CID.fullmatch(predecessor)
          and type(successor) is str and CID.fullmatch(successor) and predecessor!=successor)
     need(type(predecessor_running) is bool)
+    need(type(retired) is tuple and len(retired)<=1
+         and all(type(cid) is str and CID.fullmatch(cid) and cid not in (predecessor,successor) for cid in retired))
     expected={predecessor:'running' if predecessor_running else 'exited',successor:'created'}
+    expected.update({cid:'exited' for cid in retired})
     seen=set()
     root_ancestors=set(state_ancestor_chain)
     def inspect(root,name):
@@ -267,3 +270,20 @@ def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
             need(state_mounts==(1 if cid in expected else 0))
     need(seen==set(expected))
     return True
+
+
+def require_fixed_cli_daemon(pid, pin):
+    """Check the _call Unix endpoint is the exact enrolled daemon, not a name."""
+    require_path=Path('/var/run/docker.sock')
+    proc=Path('/proc')
+    need(type(pid) is int and pid>1 and _process(proc,pid)==tuple(pin))
+    actual=(proc/str(pid)/'root/run/docker.sock').lstat()
+    own=require_path.lstat()
+    need(stat.S_ISSOCK(own.st_mode) and own.st_uid==0 and stat.S_IMODE(own.st_mode)==0o600
+         and os.path.samestat(own,actual) and (own.st_dev,own.st_ino)==tuple(pin[-2:]))
+    client=_UnixDocker(require_path,pid)
+    try:
+        client.connect()  # same executable peer, read only; no HTTP mutation
+    finally:
+        client.close()
+    need(_process(proc,pid)==tuple(pin) and os.path.samestat(own,require_path.lstat()))

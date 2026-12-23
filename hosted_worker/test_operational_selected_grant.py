@@ -206,4 +206,35 @@ class SelectedGrant(unittest.TestCase):
 
 
 
+    def test_ack_bytes_do_not_publish_until_the_final_pledge_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            reservation=root/'root-reservation';reservation.touch()
+            writer=root/'canonical-writer';writer.touch()
+            name='fixture.ready'
+            marker=b'already-fsynced-native-ack'
+            checks=[]
+            with reservation.open('r+b') as owner, writer.open('r+b') as worker:
+                fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(worker,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                def check_pledge():
+                    checks.append(True)
+                    with reservation.open('r+b') as rival:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(rival,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                    self.assertFalse((root/(name+'.commit')).exists())
+                    if len(checks)==2:
+                        self.assertEqual((root/name).read_bytes(),marker)
+                        # The owner sees a slow in-flight ACK as absent,
+                        # not as a failed launch or permission to retry.
+                        with self.assertRaises(FileNotFoundError):
+                            (root/(name+'.commit')).stat()
+                one_shot.publish_selected_ready(root,name,marker,lambda:None,check_pledge)
+                self.assertEqual(len(checks),2)
+                self.assertEqual((root/(name+'.commit')).stat().st_size,0)
+                with self.assertRaises(FileExistsError):
+                    one_shot.publish_selected_ready(root,name,b'foreign',lambda:None,lambda:None)
+                self.assertEqual((root/name).read_bytes(),marker)
+
+
 if __name__=='__main__':unittest.main()

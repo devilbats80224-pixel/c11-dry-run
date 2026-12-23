@@ -113,9 +113,9 @@ def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy
                 worker=Worker(cfg,policy_factory(ROOT),feed,obs)
                 try:
                     state.check_locked()
-                    if selected:one_shot.acknowledge_ready(state)
                     status.write('NATIVE_WORKER_READY')
                     status.write('NATIVE_RUN_ENTERED')
+                    if selected:one_shot.acknowledge_ready(state)
                     phase('NATIVE_WORKER_RUN')
                     worker.run()
                     status.write('NATIVE_RUN_RETURNED')

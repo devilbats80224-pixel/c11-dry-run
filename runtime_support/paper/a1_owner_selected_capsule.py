@@ -13,7 +13,7 @@ import re
 import stat
 
 from .a1_owner_enrollment_plan import _read_fixed_owner_record, _canonical
-from .a1_owner_daemon_inventory import installed_snapshot,check_scope,_path_components
+from .a1_owner_daemon_inventory import installed_snapshot,check_scope,_path_components,require_fixed_cli_daemon
 from .a1_owner_public_signature import pinned_keys, verify_capsule_signatures
 
 DENIED='PAPER_OWNER_SELECTED_CAPSULE_REFUSED'
@@ -177,7 +177,7 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
     control,reservation=_same_physical_owner_lease(control_fd,reservation_fd)
     policy=_read_fixed_owner_record(review_fd,'verified-operational-capsule-readback.json')
     required={'schema','epoch','role','control','reservation','capsule_sha','grant_sha',
-              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin','selected_daemon','state_volume'}
+              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin','selected_daemon','state_volume','retired_original'}
     require(set(policy)==required and policy['schema']=='C11_OWNER_SELECTED_VERIFIED_CAPSULE_V1'
             and policy['role'] in ('candidate','rollback') and policy['control']==control
             and policy['reservation']==reservation
@@ -210,9 +210,21 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
             require(chain[:-1]==parent)
             protected.add(chain[-1])
         require(len(protected)==4)
+        retired=policy['retired_original']
+        require(type(retired) is list and len(retired)==(1 if policy['role']=='rollback' else 0)
+                and all(type(x) is str and HEX.fullmatch(x) for x in retired))
+        if retired:
+            # The old container is preserved for audit; never start an exited
+            # consumed instance. Only admit this exact, independently verified
+            # retired alias in the current exclusive owner scope.
+            from .a1_supervisor_runtime import _call,_listing
+            original=_listing(_call(('inspect','--type','container',retired[0])),DENIED)
+            require(original['Id']==retired[0] and original['Image']=='sha256:'+policy['old_image']
+                    and original['State']['Status']=='exited' and original['State']['Pid']==0
+                    and original['State']['Running'] is False and original['HostConfig']['RestartPolicy']['Name']=='no')
         check_scope(actual,namespace_roots=roots,state_ancestor_chain=parent,protected=frozenset(protected),
                     scoped_daemon=daemon,scoped_volume=policy['state_volume'],
-                    predecessor=policy['prior_cid'],successor=policy['cid'])
+                    predecessor=policy['prior_cid'],successor=policy['cid'],retired=tuple(retired))
         return actual
     recheck()
     blob=_readonly_capsule(review_fd,policy['capsule_sha'])
@@ -246,6 +258,22 @@ def _state_record(directory, name):
         os.close(fd)
 
 
+
+def _ready_commit(directory, name):
+    """Missing barrier is transient; present malformed barrier is fatal."""
+    leaf=name+'.commit'
+    fd=os.open(leaf,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=directory)
+    try:
+        info=os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and (info.st_uid,info.st_gid)==(1000,2000)
+                and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600 and info.st_size==0
+                and os.path.samestat(info,os.stat(leaf,dir_fd=directory,follow_symlinks=False)))
+        os.fsync(fd)
+        os.fsync(directory)
+    finally:
+        os.close(fd)
+
+
 def _check_ack(ack,consumed_raw,consumed,status,grant,grant_sha,ticks):
     require(set(ack)=={'schema','approval_sha','consumed_sha','epoch','cid','runtime','start_ticks','at_ms'}
             and ack['schema']=='C11_NATIVE_SELECTED_READY_V1' and ack['approval_sha']==grant_sha
@@ -258,10 +286,10 @@ def _check_ack(ack,consumed_raw,consumed,status,grant,grant_sha,ticks):
             and consumed['catalog_sha']==grant['catalog']
             and set(status)=={'phase','code','wall_ms'} and status['phase'] in ('NATIVE_WORKER_READY','NATIVE_RUN_ENTERED')
             and status['code']=='OK' and all(type(x) is int for x in (consumed['at_ms'],ack['at_ms'],status['wall_ms']))
-            and grant['issued_ms']<=consumed['at_ms']<=ack['at_ms']<=status['wall_ms']<=grant['expires_ms'])
+            and grant['issued_ms']<=consumed['at_ms']<=status['wall_ms']<=ack['at_ms']<=grant['expires_ms'])
 
 
-def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha):
+def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, grant_sha, selected_daemon, daemon_pin):
     """Exact native ABI ACK while root still owns the same reservation.
 
     A caller may poll the packet before first real candle; a successful ACK is
@@ -278,6 +306,7 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
     require([account.st_dev,account.st_ino]==grant['state'])
     from .a1_supervisor_runtime import _call,_listing,_capture_operational_peer,_unique_writer_pid
     selected=grant['cid']
+    require_fixed_cli_daemon(selected_daemon,daemon_pin)
     status=_listing(_call(('inspect','--type','container',selected)),DENIED)
     require(status['Id']==selected and status['Image']=='sha256:'+grant['image'] and status['State']['Running'] is True
             and type(status['State']['Pid']) is int and status['State']['Pid']>1)
@@ -288,15 +317,24 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
         require(list(peer['ledger'])==grant['ledger'] and list(peer['writer'])==grant['writer'])
         require(peer['cgroup'].rsplit('/',1)[-1] in (selected,'docker-'+selected+'.scope'))
         name=grant['nonce']
-        consumed,consumed_raw=_state_record(state_fd,'c11-compatible-six.review-'+name+'.consumed')
-        ack,ack_raw=_state_record(state_fd,'c11-native-selected.'+name+'.ready')
-        startup,_=_state_record(state_fd,'c11-native-owned-startup-status.json')
+        ready='c11-native-selected.'+name+'.ready'
+        _ready_commit(state_fd,ready)
+        try:
+            consumed,consumed_raw=_state_record(state_fd,'c11-compatible-six.review-'+name+'.consumed')
+            ack,ack_raw=_state_record(state_fd,ready)
+        except FileNotFoundError as exc:
+            raise PermissionError(DENIED) from exc
+        try:
+            startup,_=_state_record(state_fd,'c11-native-owned-startup-status.json')
+        except FileNotFoundError as exc:
+            raise PermissionError(DENIED) from exc
         _check_ack(ack,consumed_raw,consumed,startup,grant,grant_sha,peer['start_ticks'])
         _unique_writer_pid(Path('/proc/locks').read_text(),
                            os.stat('c11-paper.writer.lock',dir_fd=state_fd,follow_symlinks=False),pid)
         require(_capture_operational_peer(selected,pid,pidfd)==peer
                 and _same_physical_owner_lease(control_fd,reservation_fd)==lease
                 and _owner_pointer(control_fd,HOLD,65)[0]==expected_pointer)
+        require_fixed_cli_daemon(selected_daemon,daemon_pin)
         return dict(state='NATIVE_SELECTED_READY',ack_sha=sha256(ack_raw).hexdigest(),
                     grant_sha=grant_sha,first_closed_decision_verified=False)
     finally:
@@ -324,6 +362,9 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
     require([account.st_dev,account.st_ino]==grant['state'])
     from .a1_supervisor_runtime import _call,_listing
     old_id,cid=grant['prior_cid'],grant['cid']
+    daemon=policy['selected_daemon']
+    daemon_pin=tuple(policy['daemon_identities'][str(daemon)])
+    require_fixed_cli_daemon(daemon,daemon_pin)
     old=_listing(_call(('inspect','--type','container',old_id)),DENIED)
     new=_listing(_call(('inspect','--type','container',cid)),DENIED)
     require(old['Id']==old_id and old['State']['Running'] is False and old['State']['Pid']==0
@@ -333,14 +374,17 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
             and new['Config']['User']=='1000:2000' and new['HostConfig']['RestartPolicy']['Name']=='no'
             and new['HostConfig']['NetworkMode']=='none' and new['HostConfig']['ReadonlyRootfs'] is True)
     require(lease==_same_physical_owner_lease(control_fd,reservation_fd))
+    require_fixed_cli_daemon(daemon,daemon_pin)
     require(_call(('start',cid)).decode('ascii').strip()==cid)
+    require_fixed_cli_daemon(daemon,daemon_pin)
     # Native needs the owner EX pledge until its exact ACK. Never start a
     # second candidate when a transport or post-start status is ambiguous.
     limit=min(time.monotonic()+100,time.monotonic()+max(0,(grant['expires_ms']-time.time_ns()//1_000_000)/1000))
     while time.monotonic()<limit:
         try:
             return verify_native_selected_ack(control_fd=control_fd,reservation_fd=reservation_fd,
-                                              state_fd=state_fd,grant=grant,grant_sha=grant_sha)
+                                              state_fd=state_fd,grant=grant,grant_sha=grant_sha,
+                                              selected_daemon=daemon,daemon_pin=daemon_pin)
         except FileNotFoundError:
             time.sleep(.15)
     raise PermissionError(DENIED)
@@ -395,6 +439,7 @@ def continue_installed_selection(epoch):
                 and grant['image']==plan[role+'_image'] and grant['bootproof_sha']==plan[role+'_bootproof']
                 and grant['old_image']==plan['incumbent_image']
                 and (role!='candidate' or grant['prior_cid']==plan['incumbent_cid'])
+                and policy['retired_original']==([plan['incumbent_cid']] if role=='rollback' else [])
                 and restore.get('schema')=='C11_OWNER_EXTERNAL_RESTORE_CONFIRMED_V1'
                 and restore.get('epoch')==epoch and restore.get('external_restore_sha')==grant['backup_sha'])
         # Do not provision or widen a daemon route. The independently
@@ -422,7 +467,7 @@ def continue_installed_selection(epoch):
                     and (tr,jr)==(grant['trades_sha'],grant['journal_sha'])
                     and list((os.fstat(writer).st_dev,os.fstat(writer).st_ino))==grant['writer'])
             actual={k:policy[k] for k in ('epoch','role','control','reservation','cid','image','prior_cid',
-                    'old_image','backup_sha','bootproof_sha','census_sha','trust_pin','selected_daemon','state_volume')}
+                    'old_image','backup_sha','bootproof_sha','census_sha','trust_pin','selected_daemon','state_volume','retired_original')}
             stamp=publish_selected_capsule(review_fd=review,control_fd=control,reservation_fd=reservation,
                                            verified_cutover=actual)
             return dict(activation_authorized=False,grant_sha=stamp)

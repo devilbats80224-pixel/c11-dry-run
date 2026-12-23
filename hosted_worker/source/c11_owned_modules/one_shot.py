@@ -332,17 +332,8 @@ class SelectedPaperOneShot(OneShot):
                               consumed_sha=self._selected_consumed_sha,epoch=row['epoch'],cid=row['cid'],
                               runtime=row['runtime'],start_ticks=process_start_ticks(),
                               at_ms=time_ns()//1_000_000))
-        directory=os.open(ROOT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
-        try:
-            fd=os.open('c11-native-selected.'+row['nonce']+'.ready',os.O_WRONLY|os.O_CREAT|os.O_EXCL|
-                       os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=directory)
-            with os.fdopen(fd,'wb') as out:
-                out.write(marker);out.flush();os.fsync(out.fileno())
-            os.fsync(directory)
-            state.check_locked()
-            self.check_pledge()
-        finally:
-            os.close(directory)
+        name='c11-native-selected.'+row['nonce']+'.ready'
+        publish_selected_ready(ROOT,name,marker,state.check_locked,self.check_pledge)
 
     def _check_binding(self):
         from operational_selected_grant import verify_locked_account
@@ -357,3 +348,29 @@ class SelectedPaperOneShot(OneShot):
         self._check_current()
         self._check_binding()
         state.check_locked()
+
+def publish_selected_ready(root,name,marker,check_writer,check_pledge):
+    """A zero-byte commit is visible only after complete ACK and native status.
+
+    The owner fsyncs this same directory before trusting the commit. Its EX is
+    required through publication; after publication the child's EX is enough.
+    """
+    directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC
+    try:
+        check_writer()
+        check_pledge()
+        fd=os.open(name,flags,0o600,dir_fd=directory)
+        with os.fdopen(fd,'wb') as out:
+            out.write(marker);out.flush();os.fsync(out.fileno())
+        os.fsync(directory)
+        check_writer()
+        check_pledge()
+        fd=os.open(name+'.commit',flags,0o600,dir_fd=directory)
+        try:
+            os.fsync(fd)
+            os.fsync(directory)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
