@@ -81,7 +81,7 @@ def _check_capsule_payload(raw, policy, now_ms):
             and boot.get('grant_sha')==policy['grant_sha']
             and type(grant.get('issued_ms')) is int and type(grant.get('expires_ms')) is int
             and grant['issued_ms']<=now_ms<grant['expires_ms']<=grant['issued_ms']+120000)
-    for field in ('epoch','role','control','reservation','cid','image','prior_cid','old_image','backup_sha','bootproof_sha'):
+    for field in ('epoch','role','control','reservation','cid','image','prior_cid','old_image','backup_sha','bootproof_sha','network_id'):
         require(grant.get(field)==policy[field] and (field=='reservation' or boot.get(field)==policy[field]))
     return outer
 
@@ -177,13 +177,13 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
     control,reservation=_same_physical_owner_lease(control_fd,reservation_fd)
     policy=_read_fixed_owner_record(review_fd,'verified-operational-capsule-readback.json')
     required={'schema','epoch','role','control','reservation','capsule_sha','grant_sha',
-              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin','selected_daemon','state_volume','retired_original'}
+              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin','selected_daemon','state_volume','retired_original','network_id'}
     require(set(policy)==required and policy['schema']=='C11_OWNER_SELECTED_VERIFIED_CAPSULE_V1'
             and policy['role'] in ('candidate','rollback') and policy['control']==control
             and policy['reservation']==reservation
             and type(policy['epoch']) is str and re.fullmatch(r'[a-f0-9]{32}',policy['epoch'])
             and all(type(policy[k]) is str and HEX.fullmatch(policy[k]) for k in
-                    ('capsule_sha','grant_sha','cid','image','prior_cid','old_image','backup_sha','bootproof_sha','census_sha','trust_pin')))
+                    ('capsule_sha','grant_sha','cid','image','prior_cid','old_image','backup_sha','bootproof_sha','census_sha','trust_pin','network_id')))
     actual_keys=required-{'schema','capsule_sha','grant_sha','daemon_identities'}
     require(type(verified_cutover) is dict and set(verified_cutover)==actual_keys
             and all(verified_cutover[k]==policy[k] for k in actual_keys))
@@ -308,6 +308,13 @@ def verify_native_selected_ack(*, control_fd, reservation_fd, state_fd, grant, g
     selected=grant['cid']
     require_fixed_cli_daemon(selected_daemon,daemon_pin)
     status=_listing(_call(('inspect','--type','container',selected)),DENIED)
+    from .a1_supervisor_runtime import _read_installed
+    from .a1_oci_scope import verify_selected_named_network
+    from .a1_fresh_install_bridge import outbound_disabled_network
+    network_name=_read_installed().public_network
+    network=_listing(_call(('network','inspect',network_name)),DENIED)
+    verify_selected_named_network(status,network,installed_name=network_name,expected_id=grant['network_id'],running=True)
+    outbound_disabled_network()
     require(status['Id']==selected and status['Image']=='sha256:'+grant['image'] and status['State']['Running'] is True
             and type(status['State']['Pid']) is int and status['State']['Pid']>1)
     pid=status['State']['Pid']
@@ -367,12 +374,21 @@ def start_published_selected(*, review_fd, control_fd, reservation_fd, state_fd,
     require_fixed_cli_daemon(daemon,daemon_pin)
     old=_listing(_call(('inspect','--type','container',old_id)),DENIED)
     new=_listing(_call(('inspect','--type','container',cid)),DENIED)
+    from .a1_supervisor_runtime import _read_installed
+    from .a1_oci_scope import verify_created_envelope,verify_selected_named_network
+    from .a1_fresh_install_bridge import outbound_disabled_network
+    installed=_read_installed()
+    network=_listing(_call(('network','inspect',installed.public_network)),DENIED)
+    verify_created_envelope(new,installed_image='sha256:'+grant['image'],public_network=installed.public_network,
+                            installed_environment_sha256=installed.environment_sha256)
+    verify_selected_named_network(new,network,installed_name=installed.public_network,expected_id=grant['network_id'],running=False)
+    outbound_disabled_network()
     require(old['Id']==old_id and old['State']['Running'] is False and old['State']['Pid']==0
             and old['State']['Status']=='exited' and old['HostConfig']['RestartPolicy']['Name']=='no'
             and new['Id']==cid and new['Image']=='sha256:'+grant['image'] and new['State']['Running'] is False
             and new['State']['Pid']==0 and new['State']['Status']=='created'
             and new['Config']['User']=='1000:2000' and new['HostConfig']['RestartPolicy']['Name']=='no'
-            and new['HostConfig']['NetworkMode']=='none' and new['HostConfig']['ReadonlyRootfs'] is True)
+            and new['HostConfig']['ReadonlyRootfs'] is True)
     require(lease==_same_physical_owner_lease(control_fd,reservation_fd))
     require_fixed_cli_daemon(daemon,daemon_pin)
     require(_call(('start',cid)).decode('ascii').strip()==cid)
@@ -437,7 +453,7 @@ def continue_installed_selection(epoch):
                 and grant['epoch']==epoch and grant['reservation_sha']==pre['stage_pin']
                 and grant['control']==measured_control and grant['reservation']==measured_reservation
                 and grant['image']==plan[role+'_image'] and grant['bootproof_sha']==plan[role+'_bootproof']
-                and grant['old_image']==plan['incumbent_image']
+                and grant['old_image']==plan['incumbent_image'] and grant['network_id']==plan['network_id']
                 and (role!='candidate' or grant['prior_cid']==plan['incumbent_cid'])
                 and policy['retired_original']==([plan['incumbent_cid']] if role=='rollback' else [])
                 and restore.get('schema')=='C11_OWNER_EXTERNAL_RESTORE_CONFIRMED_V1'
@@ -467,7 +483,7 @@ def continue_installed_selection(epoch):
                     and (tr,jr)==(grant['trades_sha'],grant['journal_sha'])
                     and list((os.fstat(writer).st_dev,os.fstat(writer).st_ino))==grant['writer'])
             actual={k:policy[k] for k in ('epoch','role','control','reservation','cid','image','prior_cid',
-                    'old_image','backup_sha','bootproof_sha','census_sha','trust_pin','selected_daemon','state_volume','retired_original')}
+                    'old_image','backup_sha','bootproof_sha','census_sha','trust_pin','selected_daemon','state_volume','retired_original','network_id')}
             stamp=publish_selected_capsule(review_fd=review,control_fd=control,reservation_fd=reservation,
                                            verified_cutover=actual)
             return dict(activation_authorized=False,grant_sha=stamp)

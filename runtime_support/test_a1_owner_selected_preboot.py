@@ -43,3 +43,28 @@ class PrebootPackage(unittest.TestCase):
             self.assertEqual(result.returncode,2)
             self.assertIn(b'C11_A1_INSTALL_BRIDGE_REFUSED',result.stderr)
             self.assertEqual(result.stdout,b'')
+
+
+class OriginalNamedPaperNetwork(unittest.TestCase):
+    def test_before_and_after_start_exact_internal_id_only(self):
+        from copy import deepcopy
+        from runtime_support.paper.a1_oci_scope import verify_selected_named_network
+        name='owner-paper-fixture'
+        identity='a'*64
+        setup={'HostConfig':{'NetworkMode':name},'NetworkSettings':{'Networks':{name:{'NetworkID':''}}}}
+        network=dict(Name=name,Id=identity,Internal=True)
+        def checked(row,info=network,running=False):
+            return verify_selected_named_network(row,info,installed_name=name,expected_id=identity,running=running)
+        self.assertEqual(checked(setup),identity)
+        live=deepcopy(setup)
+        live['NetworkSettings']['Networks'][name]['NetworkID']=identity
+        self.assertEqual(checked(live,running=True),identity)
+        extra=deepcopy(live)
+        extra['NetworkSettings']['Networks']['arbitrary-internal']={'NetworkID':'b'*64}
+        foreign=deepcopy(live)
+        foreign['HostConfig']['NetworkMode']='none'
+        for row,info,running in ((extra,network,True),(foreign,network,True),(setup,network,True),
+                                (live,network|{'Id':'b'*64},True),(live,network|{'Internal':False},True),
+                                (live,network|{'Name':'arbitrary-internal'},True)):
+            with self.assertRaisesRegex(ValueError,'PAPER_A1_SELECTED_NAMED_NETWORK_REFUSED'):
+                checked(row,info,running)

@@ -25,13 +25,13 @@ POLICY_ENROLLMENT_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-ROLE/V1\x00'
 BOOT_DOMAIN = b'C11/OPERATIONAL-SAME-ACCOUNT-OWNER-BOOT/V1\x00'
 BOOT_FIELDS = frozenset(('epoch','role','install_sha','reservation_sha','scope_digest','old_image',
                          'image','prior_cid','cid','backup_sha','bootproof_sha','nonce','runtime','catalog',
-                         'control','state','writer','ledger','journal','held_count'))
+                         'control','state','writer','ledger','journal','held_count','network_id'))
 DENIED = 'C11_OPERATIONAL_SELECTED_AUTHORITY_REFUSED'
 FILENAME = 'operational-selected.{}.json'
 HEX = re.compile(r'[a-f0-9]{64}', re.ASCII)
 ID_FIELDS = ('control', 'state', 'reservation', 'writer', 'ledger', 'journal')
 HASH_FIELDS = ('install_sha', 'reservation_sha', 'runtime', 'catalog', 'old_image', 'image',
-               'prior_cid', 'cid', 'scope_digest', 'nonce', 'backup_sha', 'trades_sha', 'journal_sha', 'bootproof_sha')
+               'prior_cid', 'cid', 'scope_digest', 'nonce', 'backup_sha', 'trades_sha', 'journal_sha', 'bootproof_sha', 'network_id')
 FIELDS = {'schema','epoch','role','wallet_usdt','dry_run','held_count','issued_ms','expires_ms','publication','generation_floor',
           *ID_FIELDS,*HASH_FIELDS}
 

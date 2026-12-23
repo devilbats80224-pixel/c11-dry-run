@@ -42,7 +42,13 @@ def _hashed(path):
     return h.hexdigest()
 
 
-def _stage(checkout,root,output,seed,cold):
+def old_stage_argv(*, stage, output, seed_catalog, cold_archives, prepared):
+    """c6169b4 stage.py consumes seed catalog in argv[4], archives argv[5]."""
+    return [sys.executable,'-I','-B',str(stage/'stage.py'),str(stage/'source'),str(output),
+            BASE,str(seed_catalog),str(cold_archives),str(prepared),PREPARED]
+
+
+def _stage(checkout,root,output,*,seed_catalog,cold_archives):
     stage=root/'hosted_worker'
     for name in ('stage.py','stage_archive_cache.py','fixtures/jct-reviewed-prefix.json'):
         path=stage/name
@@ -51,8 +57,8 @@ def _stage(checkout,root,output,seed,cold):
             handle.write(_git(checkout,'show',OLD_SOURCE+':hosted_worker/'+name))
     prepared=stage/'fixtures/jct-reviewed-prefix.json'
     require(_hashed(prepared)==PREPARED)
-    subprocess.run([sys.executable,'-I','-B',str(stage/'stage.py'),str(stage/'source'),str(output),
-                    BASE,str(seed),str(cold),str(prepared),PREPARED],check=True,timeout=90)
+    subprocess.run(old_stage_argv(stage=stage,output=output,seed_catalog=seed_catalog,
+                                  cold_archives=cold_archives,prepared=prepared),check=True,timeout=90)
 
 
 def raw_config(tar_path,image):
@@ -87,8 +93,8 @@ def prepare(checkout,reviewed,scratch,seed,cold,seed_envelope,warm_envelope):
     materialize(checkout,reviewed,old,original=True)
     compiled=materialize(checkout,reviewed,derived)
     old_stage,selected_stage=scratch/'old-stage',scratch/'selected-stage'
-    _stage(checkout,old,old_stage,seed,cold)
-    _stage(checkout,derived,selected_stage,seed,cold)
+    _stage(checkout,old,old_stage,seed_catalog=seed,cold_archives=cold)
+    _stage(checkout,derived,selected_stage,seed_catalog=seed,cold_archives=cold)
     expected={p:compiled['files'][SOURCE_ROOT+p.removeprefix('/opt/')] for p in CHANGEABLE}
     result=check_export(checkout,old_stage/'opt',selected_stage/'opt',expected)
     require(result['prior_runtime']==OLD_RUNTIME)
@@ -140,15 +146,15 @@ def main():
     parser.add_argument('checkout',type=Path)
     parser.add_argument('reviewed_exact_sha')
     parser.add_argument('new_scratch',type=Path)
-    parser.add_argument('existing_verified_seeds',type=Path)
-    parser.add_argument('existing_verified_cold',type=Path)
+    parser.add_argument('--seed-catalog',type=Path,required=True)
+    parser.add_argument('--cold-archives',type=Path,required=True)
     parser.add_argument('--verified-seed-envelope',type=Path,required=True)
     parser.add_argument('--verified-warm-envelope',type=Path,required=True)
     parser.add_argument('--artifact-dir',type=Path)
     args=parser.parse_args()
     require(re.fullmatch(r'[a-f0-9]{40}',args.reviewed_exact_sha))
     proof,stage=prepare(args.checkout,args.reviewed_exact_sha,args.new_scratch,
-                        args.existing_verified_seeds,args.existing_verified_cold,
+                        args.seed_catalog,args.cold_archives,
                         args.verified_seed_envelope,args.verified_warm_envelope)
     if args.artifact_dir is not None:
         proof=package(stage,args.new_scratch,args.artifact_dir,proof)

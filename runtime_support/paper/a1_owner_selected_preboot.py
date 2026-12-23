@@ -38,7 +38,7 @@ def _document(directory, epoch):
     fields={'schema','epoch','incumbent_cid','incumbent_image','incumbent_profile','incumbent_source',
             'candidate_image','candidate_bootproof','candidate_role','rollback_image','rollback_bootproof',
             'rollback_role','rollback_baseline','control','state','writer','ledger','journal','until_ms',
-            'candidate_cid','selected_daemon','state_volume','daemon_identities','census_sha','incumbent_source_receipt'}
+            'candidate_cid','selected_daemon','state_volume','daemon_identities','census_sha','incumbent_source_receipt','network_id'}
     require(type(row) is dict and set(row)==fields and _canonical(row)==body
             and row['schema']=='C11_OWNER_SELECTED_PREBOOT_V1' and row['epoch']==epoch
             and type(row['until_ms']) is int and 0<row['until_ms']-time.time_ns()//1_000_000<=600000
@@ -138,13 +138,23 @@ def verify_running_preboot(epoch):
         check_scope(observed,namespace_roots=roots,state_ancestor_chain=parents,protected=protected,
                     scoped_daemon=daemon,scoped_volume=row['state_volume'],
                     predecessor=selected,successor=row['candidate_cid'],predecessor_running=True)
+        from .a1_oci_scope import verify_created_envelope,verify_selected_named_network
+        from .a1_fresh_install_bridge import outbound_disabled_network
+        outbound_disabled_network()
+        net=_listing(_call(('network','inspect',install.public_network)),DENIED)
+        verify_selected_named_network(d,net,installed_name=install.public_network,
+                                      expected_id=row['network_id'],running=True)
         candidate=_listing(_call(('inspect','--type','container',row['candidate_cid'])),DENIED)
+        verify_created_envelope(candidate,installed_image='sha256:'+row['candidate_image'],
+                                public_network=install.public_network,
+                                installed_environment_sha256=install.environment_sha256)
+        verify_selected_named_network(candidate,net,installed_name=install.public_network,
+                                      expected_id=row['network_id'],running=False)
         require(candidate['Id']==row['candidate_cid'] and candidate['Image']=='sha256:'+row['candidate_image']
                 and candidate['State']['Status']=='created' and candidate['State']['Pid']==0
                 and candidate['State']['Running'] is False and candidate['Config']['User']=='1000:2000'
                 and candidate['HostConfig']['RestartPolicy']['Name']=='no'
-                and candidate['HostConfig']['ReadonlyRootfs'] is True
-                and candidate['HostConfig']['NetworkMode']=='none')
+                and candidate['HostConfig']['ReadonlyRootfs'] is True)
         for key in ('candidate_image','rollback_image'):
             image='sha256:'+row[key]
             result=_call(('image','inspect','--format','{{.Id}} {{.Os}} {{.Architecture}}',image))

@@ -81,7 +81,7 @@ class SelectedGrant(unittest.TestCase):
             with self.subTest(corrupt=set(corrupt)),self.assertRaises(PermissionError):
                 host['verify_capsule_signatures'](corrupt,public,policy)
 
-        for k in ('image','prior_cid','old_image','backup_sha','bootproof_sha'):
+        for k in ('image','prior_cid','old_image','backup_sha','bootproof_sha','network_id'):
             with self.subTest(field=k),self.assertRaisesRegex(Hold,selected.DENIED):
                 selected.verify_boot(data,proof,policy=policy,row=row|{k:'a'*64},grant_sha=grant_sha)
         with self.assertRaisesRegex(Hold,selected.DENIED):
