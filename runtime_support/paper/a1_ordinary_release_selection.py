@@ -152,8 +152,11 @@ def guarded_entry(operation, argv):
     """The packaged installed owner launchers share the same exact lock."""
     import sys
     try:
-        with release_serialization() as (_root, recheck):
+        from .a1_ordinary_owner_install import instance_record, require_no_legacy_launch_entry
+        with release_serialization() as (root, recheck):
             recheck()
+            instance_record(root)
+            require_no_legacy_launch_entry()
             status = operation(argv)
             recheck()
             return status

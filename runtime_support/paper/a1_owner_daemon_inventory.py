@@ -197,6 +197,24 @@ def _volume_paths(volume):
 
 def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
                 scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False, retired=()):
+    # Existing same-account contract still requires an actual distinct successor.
+    need(type(successor) is str and CID.fullmatch(successor) and predecessor != successor)
+    return _check_scope(snapshot, namespace_roots=namespace_roots, state_ancestor_chain=state_ancestor_chain,
+                        protected=protected, scoped_daemon=scoped_daemon, scoped_volume=scoped_volume,
+                        predecessor=predecessor, successor=successor, predecessor_running=predecessor_running,
+                        retired=retired)
+
+
+def check_retired_ordinary_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
+                                 scoped_daemon, scoped_volume, predecessor):
+    """Only the exact stopped historical account may see this ledger for a new-epoch release."""
+    return _check_scope(snapshot, namespace_roots=namespace_roots, state_ancestor_chain=state_ancestor_chain,
+                        protected=protected, scoped_daemon=scoped_daemon, scoped_volume=scoped_volume,
+                        predecessor=predecessor, successor=None)
+
+
+def _check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
+                 scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False, retired=()):
     """Check exact cross-daemon volumes and aliases against the native account.
 
     This rejects unidentified mounts, including existing stopped/RO aliases.
@@ -209,11 +227,15 @@ def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
          and type(scoped_daemon) is int and scoped_daemon in snapshot
          and type(scoped_volume) is str and VOLUME.fullmatch(scoped_volume)
          and type(predecessor) is str and CID.fullmatch(predecessor)
-         and type(successor) is str and CID.fullmatch(successor) and predecessor!=successor)
+         and (successor is None or type(successor) is str and CID.fullmatch(successor) and predecessor!=successor))
     need(type(predecessor_running) is bool)
     need(type(retired) is tuple and len(retired)<=1
          and all(type(cid) is str and CID.fullmatch(cid) and cid not in (predecessor,successor) for cid in retired))
-    expected={predecessor:'running' if predecessor_running else 'exited',successor:'created'}
+    expected={predecessor:'running' if predecessor_running else 'exited'}
+    if successor is not None:
+        expected[successor]='created'
+    else:
+        need(not predecessor_running and not retired)
     expected.update({cid:'exited' for cid in retired})
     seen=set()
     root_ancestors=set(state_ancestor_chain)

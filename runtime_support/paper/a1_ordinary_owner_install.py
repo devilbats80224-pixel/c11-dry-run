@@ -1,0 +1,272 @@
+"""Fixed installed-owner entry for an ordinary fresh release selection, never start."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tarfile
+from contextlib import ExitStack
+import fcntl
+
+from . import a1_ordinary_release_selection as change
+
+POLICY = "ordinary-release-review.json"
+NEXT = "ordinary-next-installed.json"
+FENCE = "ordinary-active-entry.json"
+ARCHIVES = "ordinary-retirement"
+HEX32 = re.compile(r"[0-9a-f]{32}", re.ASCII)
+EPOCHS = Path("/data/trading/c11-supervisor-fresh/epochs")
+NAMES = {
+    "causal-candles.sqlite", "observer-native-owned-v1.sqlite", "trades.c11.paper.sqlite",
+    "hard-stop.sqlite", "docker-observer.sqlite", "intents.sqlite", "paper-evidence.sqlite",
+    "c11-native-owned-startup-status.json", "c11-supervisor-fresh.consumed", "c11-paper.writer.lock",
+}
+SIDECARS = {"trades.c11.paper.sqlite-wal", "trades.c11.paper.sqlite-shm"}
+PLAN = {
+    "schema", "epoch", "old_cid", "old_installed_sha", "next_installed_sha", "old_fallback_sha",
+    "final_archive_sha", "external_restore_sha", "daemon_pins", "owner_daemon", "entry_custody_sha",
+}
+
+
+def require(ok):
+    change.require(ok)
+
+
+def opened_directory(name, cleanup, *, relative=None):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=relative)
+    cleanup.callback(os.close, fd)
+    return fd
+
+
+def exact_owner_directory(fd):
+    st = os.fstat(fd)
+    require((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (0, 0, 0o700))
+
+
+def small_approval(fd, name):
+    raw, _ = change._read(fd, name)
+    body = json.loads(raw)
+    require(type(body) is dict and change.canonical(body) == raw)
+    return raw, body
+
+
+def instance_record(install_fd, expected_sha=None):
+    raw, row = small_approval(install_fd, FENCE)
+    require((expected_sha is None or change.digest(raw) == expected_sha)
+            and set(row) == {"schema", "package_path", "package_sha"})
+    require(row["schema"] == "C11_ORDINARY_EXCLUSIVE_OWNER_ENTRY_V1" and change.is_hex(row["package_sha"]))
+    # Operational launchers are installed only at the fixed root control path.
+    # The release review must separately prove no existing legacy launch alias
+    # remains eligible. This check does not purport to constrain arbitrary root.
+    expected = change.INSTALL / "ordinary-owner.pyz"
+    require(row["package_path"] == str(expected) and Path(sys.argv[0]) == expected)
+    fd = os.open(expected, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as file:
+        s = os.fstat(file.fileno())
+        require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode))
+                == (0, 0, 0o444) and 0 < s.st_size <= 2 * 1024 * 1024)
+        require(change.digest(file.read(2 * 1024 * 1024 + 1)) == row["package_sha"]
+                and change._identity(s) == change._identity(expected.lstat()))
+
+
+def require_no_legacy_launch_entry():
+    """Registered versioned native launch aliases must have been retired.
+
+    Do not uninstall/move them here. Immutable archived packages remain
+    available as evidence; old strategy fallback uses the guarded package
+    with the prior approved immutable worker image.
+    """
+    from .a1_fresh_install_bridge import ROOT
+    st = ROOT.lstat()
+    require(stat.S_ISDIR(st.st_mode) and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (0, 0, 0o700))
+    for item in ROOT.iterdir():
+        require(not (item.name == "a1-fresh-supervise.pyz"
+                     or re.fullmatch(r"a1-fresh-(?:start|prepare)-[A-Za-z0-9_.-]+[.]pyz", item.name)))
+    for item in Path("/proc").iterdir():
+        if not item.name.isascii() or not item.name.isdecimal() or int(item.name) == os.getpid():
+            continue
+        try:
+            args = (item / "cmdline").read_bytes().split(b"\x00")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        launch = {b"--prepare-native-epoch", b"--native-supervisor-start", b"--install-ordinary-release"}
+        require(not launch.intersection(args) or not any(b"/a1-fresh-" in arg and arg.endswith(b".pyz") for arg in args))
+
+
+def _file_digest(stream, upper=2**31):
+    sha = hashlib.sha256()
+    length = 0
+    for blob in iter(lambda: stream.read(1024 * 1024), b""):
+        length += len(blob)
+        require(length <= upper)
+        sha.update(blob)
+    return sha.hexdigest(), length
+
+
+def verify_quiescent_archive(state_fd, archive_fd, approval):
+    """Exact entire stopped epoch, preserving the immutable native consumed marker."""
+    listing = set(os.listdir(state_fd))
+    require(listing in (NAMES, NAMES | SIDECARS))
+    fd = os.open("old-final.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=archive_fd)
+    verified = {}
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        require(stat.S_ISREG(st.st_mode) and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_nlink)
+                == (0, 0, 0o400, 1))
+        require(_file_digest(stream)[0] == approval["final_archive_sha"])
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:") as archive:
+            nodes = archive.getmembers()
+            require(len(nodes) == len(listing) and {node.name for node in nodes} == listing)
+            for node in nodes:
+                require(node.isreg() and 0 <= node.size <= 2**30)
+                item = os.open(node.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=state_fd)
+                with os.fdopen(item, "rb") as native, archive.extractfile(node) as copied:
+                    s = os.fstat(native.fileno())
+                    require(stat.S_ISREG(s.st_mode) and (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode), s.st_nlink)
+                            == (1000, 2000, 0o600, 1))
+                    recovered, length = _file_digest(native)
+                    require((recovered, length) == _file_digest(copied)
+                            and length == node.size == s.st_size
+                            and change._identity(s) == change._identity(os.stat(
+                                node.name, dir_fd=state_fd, follow_symlinks=False)))
+                    verified[node.name] = recovered
+        require(change._identity(st) == change._identity(os.stat("old-final.tar", dir_fd=archive_fd, follow_symlinks=False)))
+    require(set(os.listdir(state_fd)) == listing)
+    raw, external = small_approval(archive_fd, "independent-final-restore.json")
+    require(change.digest(raw) == approval["external_restore_sha"]
+            and set(external) == {"schema", "epoch", "archive_sha", "files", "device_uuid", "database_count", "held",
+                                  "active_slots", "pending", "orders", "precommit", "unconfirmed_exit"}
+            and external["schema"] == "C11_ORDINARY_OWNER_INDEPENDENT_FINAL_RESTORE_V1"
+            and external["epoch"] == approval["epoch"] and external["archive_sha"] == approval["final_archive_sha"]
+            and external["files"] == verified and type(external["device_uuid"]) is str
+            and re.fullmatch(r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", external["device_uuid"])
+            and type(external["database_count"]) is int and external["database_count"] == 7
+            and all(type(external[k]) is int for k in ("held", "active_slots", "pending", "orders", "precommit", "unconfirmed_exit"))
+            and external["held"] == external["active_slots"] and external["held"] >= 0
+            and all(external[k] == 0 for k in ("pending", "orders", "precommit", "unconfirmed_exit")))
+    return external["held"]
+
+
+def select():
+    """No CLI identities/paths, root review and current independent sources only."""
+    from .a1_owner_daemon_inventory import (installed_snapshot, require_fixed_cli_daemon,
+                                           _path_components, check_retired_ordinary_scope)
+    from .a1_supervisor_runtime import _call
+    from .a1_independent_restore_review import _source_read
+
+    with change.release_serialization() as (root, lease), ExitStack() as close:
+        receipt, plan = small_approval(root, POLICY)
+        require(set(plan) == PLAN and plan["schema"] == "C11_ORDINARY_OWNER_RELEASE_REVIEW_V1"
+                and type(plan["epoch"]) is str and HEX32.fullmatch(plan["epoch"])
+                and all(change.is_hex(plan[k]) for k in ("old_cid", "old_installed_sha", "next_installed_sha",
+                        "old_fallback_sha", "final_archive_sha", "external_restore_sha", "entry_custody_sha")))
+        current, identity = change._read(root, change.PROFILE)
+        proposed, _ = change._read(root, NEXT)
+        require(change.digest(current) == plan["old_installed_sha"] and change.digest(proposed) == plan["next_installed_sha"])
+        old, new = change.profile_transition(current, proposed)
+        instance_record(root, plan["entry_custody_sha"])
+        require_no_legacy_launch_entry()
+        require(type(plan["daemon_pins"]) is dict and all(type(k) is str and k.isascii() and k.isdigit()
+                and str(int(k)) == k and type(v) is list for k, v in plan["daemon_pins"].items())
+                and type(plan["owner_daemon"]) is int)
+        pins = {int(k): tuple(v) for k, v in plan["daemon_pins"].items()}
+        require(plan["owner_daemon"] in pins)
+        archives = opened_directory(ARCHIVES, close, relative=root)
+        exact_owner_directory(archives)
+        archive = opened_directory(plan["epoch"], close, relative=archives)
+        exact_owner_directory(archive)
+        fallback_raw, fallback = small_approval(archive, "old-fresh-fallback.json")
+        require(change.digest(fallback_raw) == plan["old_fallback_sha"]
+                and fallback == {"schema": "C11_ORDINARY_VERIFIED_OLD_FRESH_FALLBACK_V1",
+                                 "image": old["worker_image"], "profile_sha256": old["profile_sha256"],
+                                 "reuse_old_account": False, "verified": True})
+        parents = opened_directory(EPOCHS, close)
+        exact_owner_directory(parents)
+        epoch = opened_directory(plan["epoch"], close, relative=parents)
+        exact_owner_directory(epoch)
+        state = opened_directory("state", close, relative=epoch)
+        ident = os.fstat(state)
+        require((ident.st_uid, ident.st_gid, stat.S_IMODE(ident.st_mode)) == (1000, 2000, 0o700))
+        writer = os.open("c11-paper.writer.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=state)
+        close.callback(os.close, writer)
+        lock = os.fstat(writer)
+        require(stat.S_ISREG(lock.st_mode) and (lock.st_uid, lock.st_gid, stat.S_IMODE(lock.st_mode), lock.st_nlink)
+                == (1000, 2000, 0o600, 1))
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state_path = EPOCHS / plan["epoch"] / "state"
+
+        def reobserve():
+            lease()
+            require(change._read(root, POLICY)[0] == receipt
+                    and change._same(ident, state_path.lstat())
+                    and change._same(lock, os.stat("c11-paper.writer.lock", dir_fd=state, follow_symlinks=False)))
+            instance_record(root, plan["entry_custody_sha"])
+            require_no_legacy_launch_entry()
+            daemon = plan["owner_daemon"]
+            require_fixed_cli_daemon(daemon, pins[daemon])
+            r, = json.loads(_call(("inspect", "--type", "container", plan["old_cid"])))
+            require(r["Id"] == plan["old_cid"] and r["Image"] == old["worker_image"] and r["State"]["Running"] is False
+                    and r["State"]["Status"] == "exited" and r["State"]["Pid"] == 0
+                    and r["HostConfig"]["RestartPolicy"]["Name"] == "no" and r["Config"]["User"] == "1000:2000")
+            account, = [m for m in r["Mounts"] if m["Destination"] == "/c11-paper"]
+            require(account["Type"] == "volume" and account["RW"] is True)
+            roots = {p: Path("/proc") / str(p) / "root" for p in pins}
+            chain = _path_components(roots[daemon], str(state_path))
+            require(chain[-1] == (ident.st_dev, ident.st_ino))
+            st = installed_snapshot(pins)
+            check_retired_ordinary_scope(st, namespace_roots=roots, state_ancestor_chain=chain,
+                    protected={chain[-1]}, scoped_daemon=daemon, scoped_volume=account["Name"], predecessor=r["Id"])
+            for engine in st.values():
+                require(all(status not in ("created", "running", "restarting", "paused")
+                    for _, (status, mounts) in engine["containers"].items()
+                    if any(destination == "/c11-paper" for _, _, destination, _, _ in mounts)))
+            config, = json.loads(_call(("image", "inspect", new["worker_image"])))
+            require(config["Id"] == new["worker_image"] and config["Architecture"] == "arm64" and config["Os"] == "linux"
+                    and config["Config"]["User"] == "1000:2000" and config["Config"]["Entrypoint"] ==
+                    ["python", "-B", "/opt/c11_owned_modules/release_stage.py"]
+                    and type(config["Config"].get("Env")) is list
+                    and change.digest(json.dumps(config["Config"]["Env"], separators=(",", ":")).encode())
+                    == new["environment_sha256"]
+                    and not any(config["Config"].get(k) for k in ("Volumes", "ExposedPorts", "Healthcheck")))
+            # Existing physical owner VFS store. No container start or reprobe at commit.
+            source = config["GraphDriver"]["Data"]["SourceDir"]
+            require(config["GraphDriver"]["Name"] == "vfs"
+                    and type(source) is str and re.fullmatch(r"/data/trading/c11-supervisor-fresh/engine-data/vfs/dir/[a-f0-9]{64}", source))
+            stage = roots[daemon] / source.lstrip("/") / "opt/c11_owned_modules"
+            sfd = opened_directory(stage, close)
+            raw, _ = change._read(sfd, "paper_supervisor_install.json")
+            require(raw == change.canonical(new["profile"]))
+            startup, _ = change._read(sfd, "stage_pin.py")
+            import ast
+            specs = ast.parse(startup).body
+            keys = {}
+            for row in specs:
+                require(isinstance(row, ast.Assign) and len(row.targets) == 1
+                        and isinstance(row.targets[0], ast.Name) and row.targets[0].id not in keys)
+                keys[row.targets[0].id] = ast.literal_eval(row.value)
+            require(keys.get("SUPERVISOR_TRUST_SHA") == new["profile_sha256"]
+                    and keys.get("RUNTIME_SHA") == new["profile"]["manifest"]
+                    and keys.get("CATALOG_SHA") == new["profile"]["catalog"]
+                    and "AUTH_SHA" in keys and keys["AUTH_SHA"] is None
+                    and not any(k.startswith("OPERATIONAL_") or k == "ACCOUNT_RESERVATION_SHA" for k in keys))
+            held = _source_read(state_path/"trades.c11.paper.sqlite")[1]["held"]
+            slots = _source_read(state_path/"intents.sqlite")[1]["active_slots"]
+            require(held == slots)
+            require(verify_quiescent_archive(state, archive, plan) == held)
+            require(installed_snapshot(pins) == st)
+
+        return change.commit_verified_profile(root, lease, old=current, expected_identity=identity,
+                                               candidate=proposed, final_owner_verification=reobserve)
+
+
+def main(argv):
+    try:
+        require(argv == [])
+        print("PAPER_ORDINARY_PROFILE_SELECTED_NO_START", select())
+        return 0
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        print(change.DENIED, file=sys.stderr)
+        return 2

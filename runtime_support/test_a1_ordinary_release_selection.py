@@ -2,11 +2,8 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import fcntl
-import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -59,6 +56,52 @@ class OrdinarySelection(unittest.TestCase):
                         exec(compile(entry,"__main__.py","exec"),{"__name__":"__main__"})
                     self.assertEqual(caught.exception.code,2)
                     f.assert_not_called()
+
+    def test_packaged_owner_install_rejects_all_caller_configuration(self):
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"candidate.pyz"
+            build(p, supervisor=True)
+            with ZipFile(p) as z: entry=z.read("__main__.py")
+            with patch("sys.argv",["candidate.pyz","--install-ordinary-release","foreign-profile.json"]), patch(
+                    "runtime_support.paper.a1_ordinary_owner_install.select",
+                    side_effect=AssertionError("unexpected installation")) as selected:
+                with self.assertRaises(SystemExit) as caught:
+                    exec(compile(entry,"__main__.py","exec"),{"__name__":"__main__"})
+                self.assertEqual(caught.exception.code,2)
+                selected.assert_not_called()
+
+    def test_actual_atomic_compare_and_checkpoint_with_refused_changes(self):
+        def read(fd, name):
+            # Synthetic filesystem owner only; bytes, ino/ctime and atomic replacement are actual.
+            child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(child,"rb") as handle:
+                st=os.fstat(handle.fileno())
+                assert m._identity(st) == m._identity(os.stat(name, dir_fd=fd, follow_symlinks=False))
+                return handle.read(), m._identity(st)
+        old,new=form(),form("1","2")
+        with tempfile.TemporaryDirectory() as d:
+            root=os.open(d,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                m._write_new(root,m.PROFILE,old)
+                _, ident=read(root,m.PROFILE)
+                def refuse():
+                    raise PermissionError("independent proof absent")
+                with patch.object(m,"_read",read):
+                    with self.assertRaisesRegex(PermissionError,"independent proof absent"):
+                        m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
+                                                  candidate=new,final_owner_verification=refuse)
+                    self.assertEqual(read(root,m.PROFILE),(old,ident))
+                    result=m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
+                                                     candidate=new,final_owner_verification=lambda:None)
+                    self.assertEqual(result,m.digest(new))
+                    self.assertEqual(read(root,m.PROFILE)[0],new)
+                    self.assertEqual(read(root,"installed.before."+m.digest(old)+".json")[0],old)
+                    with self.assertRaises(PermissionError):
+                        m.commit_verified_profile(root,lambda:None,old=old,expected_identity=ident,
+                                                  candidate=new,final_owner_verification=lambda:None)
+            finally:
+                os.close(root)
 
     def test_busy_real_ofd_and_no_profile_replacement(self):
         # Real kernel flock over two separately opened descriptors, with only
