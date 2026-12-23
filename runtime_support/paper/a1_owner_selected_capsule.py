@@ -13,7 +13,7 @@ import re
 import stat
 
 from .a1_owner_enrollment_plan import _read_fixed_owner_record, _canonical
-from .a1_owner_daemon_inventory import installed_snapshot
+from .a1_owner_daemon_inventory import installed_snapshot,check_scope,_path_components
 from .a1_owner_public_signature import pinned_keys, verify_capsule_signatures
 
 DENIED='PAPER_OWNER_SELECTED_CAPSULE_REFUSED'
@@ -117,14 +117,18 @@ def _owner_pointer(directory, name, cap):
 def _advance_verified_hold(review, control, policy, recheck, inventory):
     desired=(policy['grant_sha']+'\n').encode()
     if policy['role']=='candidate':
-        _create_exact(control,HOLD,desired)
-        return
+        try:
+            os.stat(HOLD,dir_fd=control,follow_symlinks=False)
+        except FileNotFoundError:
+            _create_exact(control,HOLD,desired)
+            return
     retired=_read_fixed_owner_record(review,'verified-retired-selected-capsule.json')
     require(set(retired)=={'schema','epoch','old_grant_sha','old_capsule_sha','old_selected_cid',
-                          'new_grant_sha','new_backup_sha','census_sha'}
+                          'new_grant_sha','new_backup_sha','census_sha','outcome','consumed_sha'}
             and retired['schema']=='C11_OWNER_SELECTED_PRIOR_RETIRED_V1'
             and all(type(retired[k]) is str and HEX.fullmatch(retired[k]) for k in
-                    ('old_grant_sha','old_capsule_sha','old_selected_cid'))
+                    ('old_grant_sha','old_capsule_sha','old_selected_cid','consumed_sha'))
+            and retired['outcome']==('candidate-failed-held' if policy['role']=='rollback' else 'completed-retired')
             and retired['old_selected_cid']==policy['prior_cid']
             and retired['epoch']==policy['epoch'] and retired['new_grant_sha']==policy['grant_sha']
             and retired['new_backup_sha']==policy['backup_sha'] and retired['census_sha']==policy['census_sha']
@@ -136,6 +140,18 @@ def _advance_verified_hold(review, control, policy, recheck, inventory):
     require(old_pointer[0]==(retired['old_grant_sha']+'\n').encode())
     old_capsule,_=_owner_pointer(control,FILE.format(retired['old_grant_sha']),19000)
     require(sha256(old_capsule).hexdigest()==retired['old_capsule_sha'])
+    outer=json.loads(old_capsule)
+    require(type(outer) is dict and _canonical(outer)==old_capsule
+            and set(outer)=={'grant','signature','boot','boot_signature'})
+    grant_raw=bytes.fromhex(outer['grant'])
+    previous=json.loads(grant_raw)
+    require(type(previous) is dict and _canonical(previous)==grant_raw
+            and sha256(grant_raw).hexdigest()==retired['old_grant_sha']
+            and previous.get('cid')==retired['old_selected_cid'] and previous.get('epoch')==retired['epoch'])
+    outcome=_read_fixed_owner_record(review,'verified-retired-selected-outcome.json')
+    require(outcome==dict(schema='C11_OWNER_NATIVE_SELECTED_OUTCOME_V1',epoch=retired['epoch'],
+                          cid=retired['old_selected_cid'],grant_sha=retired['old_grant_sha'],
+                          consumed_sha=retired['consumed_sha'],outcome=retired['outcome']))
     # Keep both the old capsule and a durable literal copy of its pointer.
     _create_exact(control,'operational-selected.'+retired['old_grant_sha']+'.retired-hold',old_pointer[0])
     staged='operational-selected.'+policy['grant_sha']+'.next-hold'
@@ -161,7 +177,7 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
     control,reservation=_same_physical_owner_lease(control_fd,reservation_fd)
     policy=_read_fixed_owner_record(review_fd,'verified-operational-capsule-readback.json')
     required={'schema','epoch','role','control','reservation','capsule_sha','grant_sha',
-              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin'}
+              'cid','image','prior_cid','old_image','backup_sha','bootproof_sha','daemon_identities','census_sha','trust_pin','selected_daemon','state_volume'}
     require(set(policy)==required and policy['schema']=='C11_OWNER_SELECTED_VERIFIED_CAPSULE_V1'
             and policy['role'] in ('candidate','rollback') and policy['control']==control
             and policy['reservation']==reservation
@@ -182,6 +198,21 @@ def publish_selected_capsule(*, review_fd, control_fd, reservation_fd, verified_
         # is never accepted as a universal writer fence.
         actual=installed_snapshot(pins)
         require(sha256(_canonical(actual)).hexdigest()==policy['census_sha'])
+        roots={pid:Path('/proc')/str(pid)/'root' for pid in pins}
+        daemon=policy['selected_daemon']
+        require(type(daemon) is int and daemon in roots)
+        from .a1_fresh_install_bridge import EPOCHS
+        state=str(EPOCHS/policy['epoch']/'state')
+        parent=_path_components(roots[daemon],state)
+        protected={parent[-1]}
+        for name in ('c11-paper.writer.lock','trades.c11.paper.sqlite','intents.sqlite'):
+            chain=_path_components(roots[daemon],state+'/'+name)
+            require(chain[:-1]==parent)
+            protected.add(chain[-1])
+        require(len(protected)==4)
+        check_scope(actual,namespace_roots=roots,state_ancestor_chain=parent,protected=frozenset(protected),
+                    scoped_daemon=daemon,scoped_volume=policy['state_volume'],
+                    predecessor=policy['prior_cid'],successor=policy['cid'])
         return actual
     recheck()
     blob=_readonly_capsule(review_fd,policy['capsule_sha'])

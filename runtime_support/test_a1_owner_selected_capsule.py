@@ -32,16 +32,19 @@ class CapsuleContent(unittest.TestCase):
             root=Path(tmp)
             directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
             try:
-                old='b'*64;new='c'*64;cid='d'*64
+                new='c'*64;cid='d'*64
+                prior=_canonical(dict(cid=cid,epoch='e'*32))
+                previous=_canonical(dict(grant=prior.hex(),signature='11',boot='22',boot_signature='33'))
+                old=sha256(prior).hexdigest()
                 pointer=old.encode()+b"\n"
                 (root/capsule.HOLD).write_bytes(pointer)
-                (root/capsule.FILE.format(old)).write_bytes(b'synthetic immutable old capsule')
+                (root/capsule.FILE.format(old)).write_bytes(previous)
                 policy=dict(prior_cid=cid,epoch='e'*32,grant_sha=new,backup_sha='f'*64,
                             census_sha='a'*64,role='rollback')
                 review=dict(schema='C11_OWNER_SELECTED_PRIOR_RETIRED_V1',epoch=policy['epoch'],
-                            old_grant_sha=old,old_capsule_sha=sha256(b'synthetic immutable old capsule').hexdigest(),
+                            old_grant_sha=old,old_capsule_sha=sha256(previous).hexdigest(),
                             old_selected_cid=cid,new_grant_sha=new,new_backup_sha=policy['backup_sha'],
-                            census_sha=policy['census_sha'])
+                            census_sha=policy['census_sha'],outcome='candidate-failed-held',consumed_sha='b'*64)
                 def exact_write(fd,name,raw):
                     f=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o440,dir_fd=fd)
                     try:os.write(f,raw);os.fsync(f)
@@ -52,7 +55,10 @@ class CapsuleContent(unittest.TestCase):
                     raw=path.read_bytes()
                     self.assertLessEqual(len(raw),cap)
                     return raw,(st.st_dev,st.st_ino,st.st_mtime_ns,st.st_ctime_ns)
-                with patch.object(capsule,'_read_fixed_owner_record',return_value=review), \
+                outcome=dict(schema='C11_OWNER_NATIVE_SELECTED_OUTCOME_V1',epoch=policy['epoch'],
+                             cid=cid,grant_sha=old,consumed_sha='b'*64,outcome='candidate-failed-held')
+                records={'verified-retired-selected-capsule.json':review,'verified-retired-selected-outcome.json':outcome}
+                with patch.object(capsule,'_read_fixed_owner_record',side_effect=lambda fd,name:records[name]), \
                         patch.object(capsule,'_owner_pointer',side_effect=exact_read), \
                         patch.object(capsule,'_create_exact',side_effect=exact_write):
                     def inventory(state):return {1:{'containers':{cid:(state,())}}}
@@ -61,7 +67,7 @@ class CapsuleContent(unittest.TestCase):
                     capsule._advance_verified_hold(directory,directory,policy,lambda:None,inventory('exited'))
                     self.assertEqual((root/capsule.HOLD).read_bytes(),new.encode()+b"\n")
                     self.assertEqual((root/f'operational-selected.{old}.retired-hold').read_bytes(),pointer)
-                    self.assertEqual((root/capsule.FILE.format(old)).read_bytes(),b'synthetic immutable old capsule')
+                    self.assertEqual((root/capsule.FILE.format(old)).read_bytes(),previous)
                     with self.assertRaises(PermissionError):
                         capsule._advance_verified_hold(directory,directory,policy,lambda:None,inventory('exited'))
             finally:os.close(directory)

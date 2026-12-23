@@ -39,9 +39,11 @@ def build_plan(*, control,state,reservation,writer,authority,registry_account):
                 sha=hashlib.sha256(profile).hexdigest(),activation_authorized=False)
 
 
-def _read_fixed_owner_record(directory_fd,name,*,owner=0):
+def _read_fixed_owner_record(directory_fd,name,*,owner=0,limit=4096):
     """Read a named pre-existing owner custody file, never create authority."""
     import os
+    if type(limit) is not int or not 0<limit<=16384:
+        raise PermissionError("PAPER_OWNER_ENROLLMENT_CUSTODY_REFUSED")
     dirinfo=os.fstat(directory_fd)
     if (not stat.S_ISDIR(dirinfo.st_mode) or dirinfo.st_uid!=owner
             or stat.S_IMODE(dirinfo.st_mode)!=0o700):
@@ -50,9 +52,9 @@ def _read_fixed_owner_record(directory_fd,name,*,owner=0):
     try:
         before=os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid!=owner or before.st_nlink!=1
-                or stat.S_IMODE(before.st_mode)!=0o400 or not 0<before.st_size<=4096):
+                or stat.S_IMODE(before.st_mode)!=0o400 or not 0<before.st_size<=limit):
             raise PermissionError("PAPER_OWNER_ENROLLMENT_CUSTODY_REFUSED")
-        raw=os.pread(fd,4097,0)
+        raw=os.pread(fd,limit+1,0)
         after=os.fstat(fd)
         if (len(raw)!=before.st_size or not os.path.samestat(before,after)
                 or not os.path.samestat(before,os.stat(name,dir_fd=directory_fd,follow_symlinks=False))

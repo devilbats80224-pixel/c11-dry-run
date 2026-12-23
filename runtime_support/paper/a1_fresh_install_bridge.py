@@ -477,6 +477,10 @@ def main(argv):
             result=backup_operational_enrollment(argv[1],sys.stdin.buffer,sys.stdout.buffer)
             print(json.dumps(result,sort_keys=True),file=sys.stderr)
             return 0
+        if len(argv)==2 and argv[0]=="--verify-operational-selected-preboot":
+            from .a1_owner_selected_preboot import verify_running_preboot
+            print(json.dumps(verify_running_preboot(argv[1]),sort_keys=True))
+            return 0
         if len(argv)==2 and argv[0]=="--verify-operational-enrollment":
             print(json.dumps(prepare_operational_enrollment(argv[1]),sort_keys=True))
             return 0

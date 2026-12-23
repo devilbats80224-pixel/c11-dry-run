@@ -182,7 +182,15 @@ def stage_selected_owner_overlay(*, out_fd, review_directory_fd, observed_accoun
     role_raw=verify_role_signature(scope,*pinned_keys(trust,policy["trust_pin"],_canonical))
     role=json.loads(role_raw)
     installed=json.loads(profile_bytes)
-    require(_canonical(role)==role_raw and sha256(role_raw).hexdigest()==policy["role_pin"]
+    role_fields={"schema","epoch","role","install_sha","reservation_sha","runtime","catalog","scope_digest",
+                 "state","ledger","journal","writer","control","old_image"}
+    observed=json.loads(account_raw)
+    require(type(role) is dict and set(role)==role_fields
+            and _canonical(role)==role_raw and sha256(role_raw).hexdigest()==policy["role_pin"]
+            and type(observed_account.get("native_objects")) is dict
+            and set(observed_account["native_objects"])=={"ledger","journal"}
+            and all(role[k]==observed[k] for k in ("state","writer","control"))
+            and all(role[k]==observed_account["native_objects"][k] for k in ("ledger","journal"))
             and role["schema"]=="C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1"
             and role["role"]==policy["role"] and role["epoch"]==policy["epoch"]
             and "sha256:"+role["old_image"]==policy["old_image"]

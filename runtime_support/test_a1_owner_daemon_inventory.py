@@ -1,6 +1,8 @@
+import tempfile
+from pathlib import Path
 import unittest
 
-from runtime_support.paper.a1_owner_daemon_inventory import _container_mounts, _volumes
+from runtime_support.paper.a1_owner_daemon_inventory import _container_mounts, _volumes, _path_components, check_scope
 
 
 class Fixture:
@@ -35,3 +37,33 @@ class DaemonReadProjection(unittest.TestCase):
                         dict(Volumes=[item|dict(Options={'opaque_plugin':'unverified'})])):
             with self.assertRaises(PermissionError):
                 _volumes(Fixture(records))
+
+
+    def test_ancestor_foreign_mount_and_overlay_alias_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            state=root/'parent'/'account';state.mkdir(parents=True)
+            other=root/'separate';other.mkdir()
+            for name in ('writer','ledger','intent'):
+                (state/name).touch()
+            def rel(p):return '/'+str(p.relative_to(root))
+            state_name=rel(state)
+            parents=_path_components(root,state_name)
+            protected=frozenset([parents[-1],*[_path_components(root,state_name+'/'+n)[-1] for n in ('writer','ledger','intent')]])
+            a,b,c='a'*64,'b'*64,'c'*64
+            scoped=('local',state_name,(('device',state_name),('o','bind'),('type','none')))
+            exact=('volume',state_name,'/c11-paper',True,'account')
+            current={1:{'containers':{a:('exited',(exact,)),b:('created',(exact,))},'volumes':{'account':scoped}},
+                     2:{'containers':{},'volumes':{}}}
+            params=dict(namespace_roots={1:root,2:root},state_ancestor_chain=parents,
+                        protected=protected,scoped_daemon=1,scoped_volume='account',predecessor=a,successor=b)
+            self.assertTrue(check_scope(current,**params))
+            for alias in (('bind',rel(state.parent),'/foreign',False,None),
+                          ('bind',rel(state/'ledger'),'/foreign',True,None),
+                          ('bind',state_name,'/foreign',True,None)):
+                with self.assertRaises(PermissionError):
+                    check_scope(current|{2:{'containers':{c:('exited',(alias,))},'volumes':{}}},**params)
+            overlay=('local',rel(other),(('device','overlay'),('o','lowerdir='+state_name+',upperdir='+rel(other)+
+                ',workdir='+rel(other)),('type','overlay')))
+            with self.assertRaises(PermissionError):
+                check_scope(current|{2:{'containers':{},'volumes':{'shadow':overlay}}},**params)

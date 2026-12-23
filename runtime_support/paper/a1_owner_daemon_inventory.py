@@ -136,3 +136,106 @@ def installed_snapshot(expected):
         result[pid]={'containers':containers,'volumes':storage}
     need(_pids(proc)==set(expected) and all(_process(proc,pid)==pin for pid,pin in expected.items()))
     return result
+
+
+def _path_components(root, name):
+    """Exact daemon-namespace path, refusing symlink/unknown traversal."""
+    need(type(name) is str and name.startswith('/') and name!='/' and '\x00' not in name)
+    atoms=name[1:].split('/')
+    need(all(atom not in ('','.','..') for atom in atoms))
+    chosen=root
+    chain=[]
+    for index,part in enumerate(atoms):
+        chosen=chosen/part
+        info=chosen.lstat()
+        need(not stat.S_ISLNK(info.st_mode) and
+             (index==len(atoms)-1 or stat.S_ISDIR(info.st_mode)))
+        chain.append((info.st_dev,info.st_ino))
+    return tuple(chain)
+
+
+def _volume_paths(volume):
+    driver,mount,options=volume
+    need(driver=='local')
+    opts=dict(options)
+    if not opts:
+        return (mount,)
+    kind=opts.get('type')
+    if kind=='tmpfs':
+        need(opts.get('device')=='tmpfs')
+        return (mount,)
+    if kind in ('none','bind'):
+        need('bind' in (opts.get('o') or '').split(','))
+        return mount,opts.get('device')
+    if kind=='overlay':
+        need(opts.get('device') in ('overlay','none'))
+        layers={}
+        for item in opts.get('o','').split(','):
+            key,sep,value=item.partition('=')
+            if key in ('lowerdir','upperdir','workdir'):
+                need(sep and key not in layers and value)
+                layers[key]=value
+            else:
+                need(item in ('rw','ro','nosuid','nodev','noexec','relatime'))
+        need(set(layers)=={'lowerdir','upperdir','workdir'})
+        return (mount,*layers['lowerdir'].split(':'),layers['upperdir'],layers['workdir'])
+    raise PermissionError(DENIED)
+
+
+def check_scope(snapshot, *, namespace_roots, state_ancestor_chain, protected,
+                scoped_daemon, scoped_volume, predecessor, successor, predecessor_running=False):
+    """Check exact cross-daemon volumes and aliases against the native account.
+
+    This rejects unidentified mounts, including existing stopped/RO aliases.
+    It is only an observed proof; installed controller must separately fence
+    every eligible writer and compare the same evidence under that fence.
+    """
+    need(type(snapshot) is dict and set(snapshot)==set(namespace_roots)
+         and type(state_ancestor_chain) is tuple and len(state_ancestor_chain)>1
+         and state_ancestor_chain[-1] in protected
+         and type(scoped_daemon) is int and scoped_daemon in snapshot
+         and type(scoped_volume) is str and VOLUME.fullmatch(scoped_volume)
+         and type(predecessor) is str and CID.fullmatch(predecessor)
+         and type(successor) is str and CID.fullmatch(successor) and predecessor!=successor)
+    need(type(predecessor_running) is bool)
+    expected={predecessor:'running' if predecessor_running else 'exited',successor:'created'}
+    seen=set()
+    root_ancestors=set(state_ancestor_chain)
+    def inspect(root,name):
+        chain=_path_components(root,name)
+        direct=chain[-1]
+        intersects=bool(set(chain)&protected or direct in root_ancestors)
+        return direct,intersects
+    for pid,selection in sorted(snapshot.items()):
+        root=namespace_roots[pid]
+        storage=selection['volumes']
+        resolved={}
+        for volume,description in storage.items():
+            paths=_volume_paths(description)
+            hits=[ident for path in paths for ident,hit in (inspect(root,path),) if hit]
+            if pid==scoped_daemon and volume==scoped_volume:
+                need(bool(hits) and all(x==state_ancestor_chain[-1] for x in hits))
+            else:
+                need(not hits)
+            resolved[volume]=hits
+        for cid,(status,mounts) in selection['containers'].items():
+            if cid in expected:
+                need(pid==scoped_daemon and cid not in seen and expected[cid]==status)
+                seen.add(cid)
+            state_mounts=0
+            for kind,source,destination,rw,name in mounts:
+                if kind=='tmpfs':
+                    need(not source and name is None and destination!='/c11-paper')
+                    continue
+                need(kind in ('volume','bind') and (kind!='volume' or name in storage))
+                direct,hit=inspect(root,source)
+                if kind=='volume':
+                    hit=bool(hit or resolved[name])
+                if hit:
+                    need(cid in expected and pid==scoped_daemon and kind=='volume'
+                         and destination=='/c11-paper' and rw is True and name==scoped_volume
+                         and direct==state_ancestor_chain[-1])
+                    state_mounts+=1
+            need(state_mounts==(1 if cid in expected else 0))
+    need(seen==set(expected))
+    return True
