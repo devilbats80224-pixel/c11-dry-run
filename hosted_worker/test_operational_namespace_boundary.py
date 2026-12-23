@@ -14,7 +14,7 @@ import tempfile
 
 # The child has a different PID namespace, NO host /proc bind and no privilege.
 CHILD = r"""
-import fcntl,os,socket,struct,json,sys
+import fcntl,os,socket,struct,json,sys,site,sysconfig
 from pathlib import Path
 from unittest.mock import patch
 sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules','/opt/c11_worker']
@@ -56,6 +56,19 @@ try:
         pass
     else:
         raise AssertionError('C11_OPERATIONAL_OLD_DISPATCH_AUTHORIZED_PRIVATE_CGROUP')
+    stage='signature-dependency'
+    # Match the sealed entry's normal dependency discovery without admitting
+    # the caller's cwd or any fixture bind as a Python import root.
+    assert sys.flags.safe_path and not sys.flags.isolated
+    import cryptography
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    deps={Path(p).resolve(strict=True) for p in
+          (sysconfig.get_path('purelib'),sysconfig.get_path('platlib'),site.getusersitepackages())
+          if p and Path(p).is_dir()}
+    origin=Path(cryptography.__file__).resolve(strict=True)
+    assert origin in {p/'cryptography'/'__init__.py' for p in deps}
+    assert not origin.is_relative_to(Path('/c11-op-test'))
     stage='grant'
     grant=verify(raw,signature,release_key=release,expected=pins['expected'],
                  cgroup=json.loads(witness)['host_cgroup'],now=now)
@@ -94,6 +107,7 @@ except Exception as exc:
     kind=('HOLD' if isinstance(exc,Hold) else
           'ASSERTION' if isinstance(exc,AssertionError) else
           'SOCKET_TIMEOUT' if isinstance(exc,TimeoutError) else
+          'IMPORT_ERROR' if isinstance(exc,ImportError) else
           'WIRE_FORMAT' if isinstance(exc,(ValueError,KeyError,TypeError)) else
           'RUNTIME_ERROR')
     diagnostic=f'C11_PRIVATE_WITNESS_CHILD_FAILED {stage} {kind}'
@@ -222,7 +236,7 @@ def probe(image, scratch):
                    '--security-opt=no-new-privileges','--user',f'{os.getuid()}:{os.getgid()}',
                    '--mount',f'type=bind,src={tmp},dst=/c11-op-test,readonly',
                    '--mount',f'type=bind,src={writer_path},dst=/c11-op-test/writer.lock',
-                   '--entrypoint','python',image,'-I','-B','-c',CHILD)
+                   '--entrypoint','python',image,'-P','-B','-c',CHILD)
         if re.fullmatch('[a-f0-9]{64}',cid) is None:
             raise AssertionError('C11_OPERATIONAL_NAMESPACE_UNBOUND_FIXTURE')
         try:
@@ -294,7 +308,7 @@ def probe(image, scratch):
                     else:
                         actual='EOF' if not ack else 'unexpected-object'
                     if ack!=expected:
-                        marker=rb'C11_PRIVATE_WITNESS_CHILD_FAILED (?:packet|legacy-private-refusal|grant|role|boot|witness|negative-bindings|negative-signature|ready-ack) (?:HOLD|ASSERTION|SOCKET_TIMEOUT|WIRE_FORMAT|RUNTIME_ERROR)'
+                        marker=rb'C11_PRIVATE_WITNESS_CHILD_FAILED (?:packet|legacy-private-refusal|signature-dependency|grant|role|boot|witness|negative-bindings|negative-signature|ready-ack) (?:HOLD|ASSERTION|SOCKET_TIMEOUT|IMPORT_ERROR|WIRE_FORMAT|RUNTIME_ERROR)'
                         log=docker('logs','--tail','12',cid).encode('utf-8')
                         hit=re.fullmatch(marker,ack) or next((m for row in log.splitlines() if (m:=re.fullmatch(marker,row))),None)
                         failure=hit.group().decode('ascii') if hit else 'C11_PRIVATE_WITNESS_CHILD_NO_TYPED_ERROR'
