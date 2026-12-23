@@ -14,7 +14,7 @@ import tempfile
 
 # The child has a different PID namespace, NO host /proc bind and no privilege.
 CHILD = r"""
-import fcntl,os,socket,struct,json,sys,site,sysconfig
+import fcntl,os,socket,struct,json,sys,site,sysconfig,pwd
 from pathlib import Path
 from unittest.mock import patch
 sys.path[:0]=['/opt/c11','/opt/c11/transport','/opt/c11_owned_modules','/opt/c11_worker']
@@ -60,6 +60,10 @@ try:
     # Match the sealed entry's normal dependency discovery without admitting
     # the caller's cwd or any fixture bind as a Python import root.
     assert sys.flags.safe_path and not sys.flags.isolated
+    installed_home=Path(pwd.getpwnam('ftuser').pw_dir).resolve(strict=True)
+    assert installed_home==Path('/home/ftuser') and os.environ.get('HOME')==str(installed_home)
+    version=f'python{sys.version_info.major}.{sys.version_info.minor}'
+    assert Path(site.getusersitepackages())==installed_home/'.local'/'lib'/version/'site-packages'
     import cryptography
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -234,6 +238,7 @@ def probe(image, scratch):
             release=release_pub,policy=policy_pub,expected=expected,role_sha=sha256(role).hexdigest(),host=host,daemon=daemon)))
         cid=docker('create','--pull','never','--network','none','--read-only','--cgroupns','private','--cap-drop','ALL',
                    '--security-opt=no-new-privileges','--user',f'{os.getuid()}:{os.getgid()}',
+                   '--env','HOME=/home/ftuser',
                    '--mount',f'type=bind,src={tmp},dst=/c11-op-test,readonly',
                    '--mount',f'type=bind,src={writer_path},dst=/c11-op-test/writer.lock',
                    '--entrypoint','python',image,'-P','-B','-c',CHILD)
