@@ -260,5 +260,37 @@ class FreshFullContract(unittest.TestCase):
                 m.approved_native_entry_diagnostic_graph(base,exact)
 
 
+    def test_incumbent_detail_exact_new_scope_requires_fresh_full(self):
+        import c11_archival_reuse as archive
+        base=m.INCUMBENT_DETAIL_BASE
+        lineage=subprocess.check_output(['git','rev-list','--first-parent','HEAD'],text=True).splitlines()
+        self.assertIn(base,lineage);exact=None
+        for candidate in lineage[:lineage.index(base)]:
+            try:graph=m.approved_incumbent_detail_graph(base,candidate)
+            except ValueError:continue
+            exact=candidate;break
+        self.assertIsNotNone(exact,'current independent reviewed diagnostic and exact mandatory runner must be in lineage')
+        self.assertEqual(archive.select_archive_mode(base,exact),('fresh-full',graph))
+        with self.assertRaisesRegex(ValueError,'PROTECTED_BASE'):
+            m.approved_incumbent_detail_graph('a'*40,exact)
+        with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
+            m.approved_incumbent_detail_graph(base,base)
+        original=archive.run
+        for path in m.INCUMBENT_DETAIL_SCOPE:
+            def changed(*args):
+                data=original(*args)
+                if args==('git','show',exact+':'+path):return data+b'\n# unreviewed change\n'
+                return data
+            with self.subTest(path=path),patch.object(archive,'run',side_effect=changed):
+                with self.assertRaisesRegex(ValueError,'LEAF_DIGEST'):
+                    m.approved_incumbent_detail_graph(base,exact)
+        def adjacent(*args):
+            data=original(*args)
+            if args==('git','diff','--name-only','-z',base,exact):return data+b'hosted_worker/source/c11_worker/native_worker.py\0'
+            return data
+        with patch.object(archive,'run',side_effect=adjacent):
+            with self.assertRaisesRegex(ValueError,'CHANGED_PATHS'):
+                m.approved_incumbent_detail_graph(base,exact)
+
 if __name__ == '__main__':
     unittest.main()
