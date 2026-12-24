@@ -229,10 +229,13 @@ class StandalonePolicy:
             positions = []
             for trade in trades:
                 state = self.facts.position_state(bot, trade, end)
-                if type(state) is not PositionFacts or not state.valid() or (
-                    state.pair, state.quantity, state.entry, state.initial_stop, state.funding) != (
+                if type(state) is not PositionFacts:
+                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE','INCUMBENT_POSITION_TYPE_UNAVAILABLE')
+                if not state.valid():
+                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE','INCUMBENT_POSITION_FACTS_INVALID')
+                if (state.pair, state.quantity, state.entry, state.initial_stop, state.funding) != (
                     trade.pair, trade.amount, trade.open_rate, trade.initial_stop_loss, trade.funding_fees):
-                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE')
+                    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE','INCUMBENT_POSITION_NATIVE_BINDING_MISMATCH')
                 positions.append(state)
             bot._entry_open_clock = clock
             wallet = bot.wallets.get_total_stake_amount()

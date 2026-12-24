@@ -1,5 +1,6 @@
 """Bind exact supported C11 clocks to the native paper campaign."""
 from dataclasses import dataclass
+from contextvars import ContextVar
 import json
 import math
 import sqlite3
@@ -14,6 +15,17 @@ from c11_native_rules import PositionFacts, archived_buffered_liquidation
 from no_sqlite_busy import no_sqlite_busy
 from paper_holding_continuity import PaperHoldingContinuity
 from native_protection import FeatureSpan, active_minute_open, archived_half_window, replay_early, wall_ms
+
+
+# Observational context only: the shared early replay is also used by exit
+# protection and must not label those unrelated calls as an entry denial.
+_INCUMBENT_REPLAY=ContextVar('c11_incumbent_replay_detail',default=False)
+
+def incumbent_unavailable(detail):
+    return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_UNAVAILABLE',detail)
+
+def _early_unavailable(detail):
+    return incumbent_unavailable(detail) if _INCUMBENT_REPLAY.get() else None
 
 
 @dataclass(frozen=True)
@@ -259,7 +271,7 @@ class NativeEvidence:
         entered, qty = campaign
         first = self.risk_replay_start(trade, entered)
         if not first < end < entered + 15*MINUTE:
-            return None
+            return _early_unavailable('INCUMBENT_EARLY_REPLAY_WINDOW')
         market = bot.exchange.markets[trade.pair]
         symbol = market['id']
         meta, tiers = self.market_meta(bot.exchange, trade.pair)
@@ -267,15 +279,16 @@ class NativeEvidence:
         buffer = archived_buffered_liquidation(SimpleNamespace(price=trade.open_rate, tiers=tiers, meta=meta),
                                                 qty, stake)
         if not 0 < buffer < trade.initial_stop_loss < trade.open_rate:
-            return None
+            return _early_unavailable('INCUMBENT_EARLY_BUFFER_BOUNDARY')
         store, candles = self.policy.bars, self.policy.candles
         history = store.range(symbol, MINUTE, first, end, wall_ms())
         if not history:
             candles.query(bot, symbol, MINUTE, first, end, (end-first)//MINUTE, contiguous=True)
             history = store.range(symbol, MINUTE, first, end, wall_ms())
-        if (not history or (history[0].op != trade.open_rate
-                            and not self._paper_fill_uses_executable_quote(trade))):
-            return None
+        if not history:
+            return _early_unavailable('INCUMBENT_EARLY_MINUTE_HISTORY_UNAVAILABLE')
+        if history[0].op != trade.open_rate and not self._paper_fill_uses_executable_quote(trade):
+            return _early_unavailable('INCUMBENT_EARLY_FILL_BASIS_MISMATCH')
         features = [self.features.read(bot, trade.pair, row.open_ms+MINUTE) for row in history]
 
         def hour_evidence(close_ms):
@@ -290,51 +303,61 @@ class NativeEvidence:
 
         replay = replay_early(trade.open_rate, trade.initial_stop_loss, entered, history, features,
                               hour_evidence, meta['tick'], buffer, first_open=first)
-        return (replay, history, buffer) if replay else None
+        return (replay, history, buffer) if replay else _early_unavailable('INCUMBENT_EARLY_REPLAY_REJECTED')
 
     def position_state(self, bot, trade, end_ms):
-        if not bot.native_paper_exchange() or (campaign := self.campaign_entry(trade)) is None:
-            return None
+        if not bot.native_paper_exchange():
+            return incumbent_unavailable('INCUMBENT_NOT_NATIVE_PAPER')
+        if (campaign := self.campaign_entry(trade)) is None:
+            return incumbent_unavailable('INCUMBENT_CAMPAIGN_ENTRY_UNBOUND')
         entered, original_quantity = campaign
         if end_ms < entered + 15*MINUTE and trade.amount == original_quantity:
-            evidence = self._early(bot, trade, end_ms, campaign)
+            token=_INCUMBENT_REPLAY.set(True)
+            try:
+                evidence = self._early(bot, trade, end_ms, campaign)
+            finally:
+                _INCUMBENT_REPLAY.reset(token)
             if evidence is None:
-                return None
+                return incumbent_unavailable('INCUMBENT_EARLY_REPLAY_UNAVAILABLE')
             (state, atr), history, _ = evidence
             mark = history[-1].close
         else:
             # Once the early subset ends, use the active campaign's real
             # chronological holding evidence, not a restarted early replay.
             if owned_priority(bot,trade)!='NATIVE_HARD_CHECK_ONLY':
-                return None
+                return incumbent_unavailable('INCUMBENT_NATIVE_PRIORITY_NOT_READY')
             as_of=wall_ms()
             if as_of>=end_ms+MINUTE:
                 reader=bot.archived_routes.evidence
                 if type(reader) is not PaperSizingRouteEvidence:
-                    return None
+                    return incumbent_unavailable('INCUMBENT_SIZING_READER_UNAVAILABLE')
                 sized=reader.entry_sizing(bot,trade,end_ms,entered,original_quantity,as_of)
                 if sized is None:
-                    return None
+                    return incumbent_unavailable('INCUMBENT_PRIOR_SIZING_EVIDENCE_UNAVAILABLE')
                 held,mark=sized
             else:
                 basis = bot.archived_routes.evidence.exit(bot,trade,end_ms)
-                if (type(basis) is not CausalExitBasis or
-                        (basis.trade_id,basis.pair,basis.entry_ms,basis.active)!=(trade.id,trade.pair,entered,end_ms)):
-                    return None
+                if type(basis) is not CausalExitBasis:
+                    return incumbent_unavailable('INCUMBENT_CURRENT_EXIT_BASIS_UNAVAILABLE')
+                if (basis.trade_id,basis.pair,basis.entry_ms,basis.active)!=(trade.id,trade.pair,entered,end_ms):
+                    return incumbent_unavailable('INCUMBENT_CURRENT_EXIT_BASIS_MISMATCH')
                 held,mark=basis.state,basis.previous_close
             state,atr = held.old,held.atr
-            if (held.blocked or held.queue() or state.pending or atr.pending
-                    or not state.held
-                    or (state.last_E,atr.last_E)!=(end_ms,end_ms)
-                    or state.entry!=trade.open_rate or state.hard_stop!=trade.initial_stop_loss):
-                return None
+            if held.blocked:return incumbent_unavailable('INCUMBENT_HOLDING_BLOCKED')
+            if held.queue():return incumbent_unavailable('INCUMBENT_HOLDING_QUEUE_PENDING')
+            if state.pending:return incumbent_unavailable('INCUMBENT_HOLDING_STATE_PENDING')
+            if atr.pending:return incumbent_unavailable('INCUMBENT_HOLDING_ATR_PENDING')
+            if not state.held:return incumbent_unavailable('INCUMBENT_HOLDING_NOT_HELD')
+            if (state.last_E,atr.last_E)!=(end_ms,end_ms):return incumbent_unavailable('INCUMBENT_HOLDING_CLOSE_MISMATCH')
+            if state.entry!=trade.open_rate:return incumbent_unavailable('INCUMBENT_HOLDING_ENTRY_MISMATCH')
+            if state.hard_stop!=trade.initial_stop_loss:return incumbent_unavailable('INCUMBENT_HOLDING_STOP_MISMATCH')
             if mark is None:
                 return unavailable_order_fact('ENTRY_FACTS_INCUMBENT_CURRENT_MARK_UNAVAILABLE')
         result=PositionFacts(trade.pair,trade.amount,trade.open_rate,mark,trade.initial_stop_loss,
                              state.passed_stage,atr.published,atr.guard.loss.author_armed,trade.funding_fees)
         # The frozen entry sizing uses hard/hour/ARM floors. Mature line
         # ranking belongs to the separate exit policy.
-        return result if result.valid() else None
+        return result if result.valid() else incumbent_unavailable('INCUMBENT_POSITION_FACTS_INVALID')
 
     def exit_clock(self, bot, trade):
         if (not bot.native_paper_exchange() or (campaign := self.campaign_entry(trade)) is None
