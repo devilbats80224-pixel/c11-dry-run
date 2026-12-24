@@ -223,7 +223,65 @@ NATIVE_ENTRY_DIAGNOSTIC_CONTRACT_FILES = frozenset((
 ))
 NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD = 'docs/version-records/a1-native-entry-refusal-detail.md'
 NATIVE_ENTRY_DIAGNOSTIC_VERSION_RECORD_SHA = '5bc95da1d96145f4145595b2e93ec241d8d2009aac451ca39fe88948c8064729'
-FRESH_FULL_BASES = (NATIVE_ENTRY_DIAGNOSTIC_BASE, A1_DIAGNOSTIC_BASE)
+# Exact independently reviewed incumbent-detail diagnostics and additive
+# mandatory packaged fixture. Not compatible with historical reuse.
+INCUMBENT_DETAIL_BASE='b8ad0dbc63eccf431c832a8a122d215b55859802'
+INCUMBENT_DETAIL_SCOPE={
+    'hosted_worker/source/c11_owned_modules/entry_verdict_receipt.py':(
+        'c52cbe8e49bdde36a31b3c2cbf2863f34e267b9dd4d092cd8a06bbc1720130bd',
+        'ecb5c68e3bb0e2bb1e8331904da7f4a2046607ea1bbfe63841cda2c115a579cb'),
+    'hosted_worker/source/c11_worker/runtime_facts.py':(
+        '21d42e35d10ca04f4c93676fb8ed41fe0e05909b11313242627c661e9b4b7c49',
+        '8245a8e31247561d12c054a07ec5bea31d86509bee4fe40d0c0bed9af5b5a88a'),
+    'hosted_worker/source/c11_worker/standalone_policy.py':(
+        '38b3080c11b6a6811ea04eaefad43be004ee4f183d5ae4e98576833695093791',
+        '1a7bd11441ec082575a8048da7987789c88dd393302389ee2072ebe11d324765'),
+    'hosted_worker/run-github-replay.sh':(
+        '4701665a09df06a8a91711e675bb073bc9b12e9d35d728065fd8a5091b8bcb6d',
+        'd468a59bc0dda2e0a5d7a411979fb998d7e994acc53accaee0e323e0cd090dec'),
+    'hosted_worker/test_incumbent_position_detail.py':(
+        None,'460e6c213d6b7e930fb63e970e66a59b39c87cf91cc494764ce9b4691823ded4'),
+    'docs/version-records/a1-incumbent-position-detail.md':(
+        None,'acccec6093d209b662e5064b78e77eca70c9ba92608251cf5f80a396ad14ffd8'),
+}
+INCUMBENT_DETAIL_CONTRACT_FILES=frozenset(('hosted_worker/c11_fresh_full_contract.py',
+                                           'hosted_worker/test_c11_fresh_full_contract.py'))
+FRESH_FULL_BASES = (INCUMBENT_DETAIL_BASE,NATIVE_ENTRY_DIAGNOSTIC_BASE,A1_DIAGNOSTIC_BASE)
+
+
+def approved_incumbent_detail_graph(base,exact):
+    from c11_archival_reuse import ENTRY,INPUTS,checkout,describe,run
+    need(base==INCUMBENT_DETAIL_BASE and type(exact) is str and SHA40.fullmatch(exact),
+         'C11_FRESH_FULL_INCUMBENT_PROTECTED_BASE_MISMATCH')
+    show=lambda revision,path:run('git','show',revision+':'+path)
+    changed=set(run('git','diff','--name-only','-z',base,exact).decode().split('\0')[:-1])
+    need(changed==set(INCUMBENT_DETAIL_SCOPE)|INCUMBENT_DETAIL_CONTRACT_FILES,
+         'C11_FRESH_FULL_INCUMBENT_CHANGED_PATHS_MISMATCH')
+    for path,(old_sha,new_sha) in INCUMBENT_DETAIL_SCOPE.items():
+        if old_sha is None:
+            need(not run('git','ls-tree',base,'--',path),'C11_FRESH_FULL_INCUMBENT_LEAF_DIGEST_MISMATCH')
+        else:need(sha256(show(base,path)).hexdigest()==old_sha,'C11_FRESH_FULL_INCUMBENT_LEAF_DIGEST_MISMATCH')
+        need(sha256(show(exact,path)).hexdigest()==new_sha,'C11_FRESH_FULL_INCUMBENT_LEAF_DIGEST_MISMATCH')
+    need(all(show(base,p)==show(exact,p) for p in INPUTS+('hosted_worker/fetch_release_fixture.py',)),
+         'C11_FRESH_FULL_INCUMBENT_FIXTURE_CHANGED')
+    old,new=checkout(base),checkout(exact)
+    leaf='hosted_worker/source/c11_owned_modules/entry_verdict_receipt.py'
+    expected={root:{leaf} if root!='test_nov_modeled_route_trace' else set() for root in ENTRY}
+    graph={}
+    for root in ENTRY:
+        result=describe(old,new,root)
+        need(set(result['changed_direct_or_transitive_sources'])==expected[root],
+             'C11_FRESH_FULL_INCUMBENT_REACHABLE_SOURCE_MISMATCH')
+        unresolved=[]
+        for flag in result['unresolved']:
+            need(flag.startswith('ambiguous:'),'C11_FRESH_FULL_GRAPH_OPEN')
+            module=flag.split(':',1)[1]
+            a={p:v for p,v in old.items() if p.endswith('/'+module+'.py')}
+            b={p:v for p,v in new.items() if p.endswith('/'+module+'.py')}
+            need(len(a)>1 and a==b,'C11_FRESH_FULL_GRAPH_RESOLUTION_CHANGED')
+            unresolved.append(flag)
+        graph[root]={'changed':sorted(expected[root]),'unchanged_ambiguous':sorted(unresolved)}
+    return sha256(canon(graph)).hexdigest()
 
 
 def approved_native_entry_diagnostic_graph(base, exact):
@@ -266,6 +324,8 @@ def approved_native_entry_diagnostic_graph(base, exact):
 
 def approved_a1_graph(base, exact):
     """Reviewed source leaf tuples, never permission for arbitrary historical code."""
+    if base == INCUMBENT_DETAIL_BASE:
+        return approved_incumbent_detail_graph(base,exact)
     if base == NATIVE_ENTRY_DIAGNOSTIC_BASE:
         return approved_native_entry_diagnostic_graph(base, exact)
     from c11_archival_reuse import ENTRY, INPUTS, checkout, describe, run
