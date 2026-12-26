@@ -59,6 +59,98 @@ class PublicDiagnosticsTest(unittest.TestCase):
         else:
             self.fail('expected the synthetic Worker timeout')
 
+    def test_known_native_worker_call_boundaries_are_safe_and_specific(self):
+        worker = Path(__file__).resolve().parent / "source" / "c11_worker"
+        sys.path.insert(0, str(worker))
+        self.addCleanup(sys.path.pop, 0)
+        import startup_status
+
+        secret = "PRIVATE_FIXTURE_VALUE_DO_NOT_PRINT"
+        methods = {
+            "primary_inputs": "PRIMARY_FACTS",
+            "create_trade": "TRADE_CREATION",
+            "_offer_owned_after_protection": "POST_PROTECTION_OFFER",
+            "_owned_exit_projection": "EXIT_PROJECTION",
+            "_owned_exit_projection_unchanged": "EXIT_PROJECTION_CURRENT",
+            "_flush_sizing_after_protection": "POST_PROTECTION_SIZING",
+            "_check_depth_of_market": "DEPTH_CHECK",
+            "enter_nw5": "NW5_ENTRY", "nw5_inputs": "NW5_FACTS",
+            "supplement_inputs": "SUPPLEMENT_FACTS",
+            "observed_ranked": "RANK_OBSERVATION",
+            "capture_primary_clock": "PRIMARY_CLOCK",
+            "get_valid_enter_price_and_stake": "ENTRY_PRICE_STAKE",
+        }
+        for method, label in methods.items():
+            with self.subTest(method=method):
+                namespace = {"secret": secret}
+                # Actual Python traceback shape follows a class method inside
+                # the existing allowlisted owned module, not a fake traceback.
+                exec(compile(f"class PaperBot:\n def {method}(self): raise ValueError(secret)\n",
+                             "/private/path/native_worker.py", "exec"), namespace)
+                try:
+                    getattr(namespace["PaperBot"](), method)()
+                except ValueError as exc:
+                    actual = startup_status.runtime_fault(exc)
+                else:
+                    self.fail("expected synthetic site failure")
+                self.assertEqual(actual, "VALUE_ERROR_NATIVE_WORKER_" + label)
+                self.assertNotIn(secret, actual)
+                self.assertNotIn("/private", actual)
+        # Unknown method/qualname and unknown exception classes retain
+        # generic allowlisted categories; arbitrary names never get emitted.
+        namespace = {"secret": secret}
+        exec(compile("class PaperBot:\n def private_unlisted_method(self): raise Exception(secret)\n",
+                     "/private/path/native_worker.py", "exec"), namespace)
+        try:
+            namespace["PaperBot"]().private_unlisted_method()
+        except Exception as exc:
+            self.assertEqual(startup_status.runtime_fault(exc),
+                             "UNCLASSIFIED_ERROR_NATIVE_WORKER")
+        else:
+            self.fail("expected synthetic unknown site failure")
+
+    def test_native_static_site_registry_covers_current_source_and_nested_qualification(self):
+        import ast
+        worker = Path(__file__).resolve().parent / "source" / "c11_worker"
+        sys.path.insert(0, str(worker))
+        self.addCleanup(sys.path.pop, 0)
+        import startup_status
+
+        names = set()
+        qualified = set()
+        def visit(body, prefix=""):
+            for node in body:
+                if isinstance(node, ast.ClassDef):
+                    visit(node.body, prefix + node.name + ".")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qualified.add(prefix + node.name)
+                    names.add(node.name)
+                    visit(node.body, prefix + node.name + ".<locals>.")
+        visit(ast.parse((worker / "native_worker.py").read_text(encoding="utf-8")).body)
+        self.assertTrue(set(startup_status.NATIVE_RUNTIME_SITES) <= names)
+        self.assertTrue(set(startup_status.NATIVE_QUALIFIED_RUNTIME_SITES) <= qualified)
+        self.assertTrue(qualified <= set(startup_status.NATIVE_QUALIFIED_RUNTIME_SITES) |
+                        {q for q in qualified if q.rsplit(".", 1)[-1] in startup_status.NATIVE_RUNTIME_SITES})
+
+        for snippet, call, expected in [
+            ("class PaperBot:\n def __init__(self): raise ValueError('private')", "PaperBot", "BOT_CONSTRUCTION"),
+            ("class PaperWorker:\n def __init__(self): raise ValueError('private')", "PaperWorker", "WORKER_CONSTRUCTION"),
+            ("class PaperBot:\n def _owned_exit_projection(self):\n  def check(): raise ValueError('private')\n  check()",
+             "run", "EXIT_PROJECTION_CHECK"),
+            ("def check(): raise ValueError('private')", "check", ""),
+        ]:
+            space = {}
+            exec(compile(snippet, "/private/native_worker.py", "exec"), space)
+            if call == "run":
+                space["run"] = space["PaperBot"]()._owned_exit_projection
+            try:
+                space[call]()
+            except ValueError as exc:
+                self.assertEqual(startup_status.runtime_fault(exc),
+                                 "VALUE_ERROR_NATIVE_WORKER" + ("_" + expected if expected else ""))
+            else:
+                self.fail("expected a synthetic qualified failure")
+
     def test_failed_persistence_counts_and_reports_first_safe_reason(self):
         sensitive = "PRIVATE_FIXTURE_VALUE_DO_NOT_PRINT"
         with tempfile.TemporaryDirectory() as temp:
