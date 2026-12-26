@@ -588,6 +588,41 @@ def operational_predecessor_transition(base, exact, changed, show):
     return True
 
 
+# Exactly this incident validation-only module is a new source leaf.
+# It may not be referenced by any runtime or deployment code. Historical
+# input, recipe and transitive closure checks remain mandatory below.
+INCIDENT_VALIDATION_PATH='hosted_worker/source/c11_worker/paper_incident_validation.py'
+INCIDENT_VALIDATION_SHA='fd0fc5ca8145d8141e286b6a4dbc1c2ee2c486256cd8e6d457cbee8f99df16b3'
+INCIDENT_VALIDATION_REFERENCES=frozenset((
+    'hosted_worker/test_paper_held_current_risk_resume.py',
+    'release_regressions/test_paper_incident_validation.py',
+    '.github/workflows/c11-ci.yml',
+    'hosted_worker/c11_archival_reuse.py',
+    'hosted_worker/test_c11_archival_reuse.py',
+))
+
+def incident_validation_new_leaf(base, exact, path, show):
+    if path!=INCIDENT_VALIDATION_PATH or run('git','ls-tree',base,'--',path):
+        return False
+    if sha256(show(exact,path)).hexdigest()!=INCIDENT_VALIDATION_SHA:
+        return False
+    # Read exact committed tree only, not a mutable checkout. Refuse any
+    # newly introduced reference except the exact proof/CI paths above.
+    grep=subprocess.run(['git','grep','-l','-F','paper_incident_validation',exact,'--'],
+                        capture_output=True,check=False,timeout=15)
+    if grep.returncode not in (0,1):
+        return False
+    refs=set()
+    for line in grep.stdout.decode().splitlines():
+        if not line.startswith(exact+':'):return False
+        refs.add(line[len(exact)+1:])
+    return refs<=INCIDENT_VALIDATION_REFERENCES and {
+        'hosted_worker/test_paper_held_current_risk_resume.py',
+        'release_regressions/test_paper_incident_validation.py',
+        '.github/workflows/c11-ci.yml',
+    }<=refs
+
+
 def archive_replay_mode(base, exact):
     try:
         verify_scope(base, exact)
@@ -667,6 +702,9 @@ def verify_scope(base,exact,*,fresh_modeled=False):
                  ('8be008a99088ca1f53e493d9cbeacba530915ff82b0b16a560a42f0d012a92d5',
                   '41f73131d260e9c5ef3a344f1997c7c199f8bd6d7d2e2761dfa27e217688ca17'),
                  }, 'ARCHIVE_RUNTIME_SCOPE_CHANGED')
+            continue
+        if path==INCIDENT_VALIDATION_PATH:
+            need(incident_validation_new_leaf(base,exact,path,show),'ARCHIVE_RUNTIME_SCOPE_CHANGED')
             continue
         if path in PAPER_FRESH_EPOCH_NEW:
             need(not run('git','ls-tree',base,'--',path)
