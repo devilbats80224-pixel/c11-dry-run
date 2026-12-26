@@ -623,6 +623,33 @@ def incident_validation_new_leaf(base, exact, path, show):
     }<=refs
 
 
+# Exact held startup-only stopped-outage proposal. No general new module
+# allowance: all five source blobs, their old origin and all historical
+# dependency closures must match. In particular, the original incident leaf
+# exception still forbids runtime references on every other transition.
+STOPPED_OUTAGE_STARTUP_SCOPE={
+    'hosted_worker/source/c11_owned_modules/operational_outage_supplement.py':(None,'e807a4d31a76e3ada05d1dc3360936cdfb7f3a5bd40d44e0ae86a27939c4c16e'),
+    'hosted_worker/source/c11_owned_modules/stopped_outage_attestation.py':(None,'17449d6ea6895a0985f1b8d8050c81187e7d7b674399dcb3d97653c513c526fd'),
+    'hosted_worker/source/c11_owned_modules/stopped_outage_entry_preflight.py':(None,'3ea7cacebfe4b12c9fdb6b34a18c09621e5f5f30d86b3590faa9dd5a8e4e220b'),
+    INCIDENT_VALIDATION_PATH:(INCIDENT_VALIDATION_SHA,'75df029ace4f6384d254298fc8aa2a733fbdf2660fdc658567661f33d8be1dff'),
+    'hosted_worker/source/c11_worker/v4_entry.py':('672d4c689373271e91c3cca100a5cb837baf596bfe04f3c8a55fe10a985f3097','d3dd90eaebda2345a8eb13a40801827777e6e3643aacf935c0e6a9889dbdec8e'),
+}
+STOPPED_OUTAGE_REVIEW_BASES=frozenset(('3d09a5a5158602686db5d210e42278aa0211f613','2032cad335555dc955279ac8c7a43f3cfe6e78ec'))
+
+def stopped_outage_startup_transition(base,exact,changed,show):
+    if base not in STOPPED_OUTAGE_REVIEW_BASES or not set(STOPPED_OUTAGE_STARTUP_SCOPE)<=set(changed):
+        return False
+    for path,(before,after) in STOPPED_OUTAGE_STARTUP_SCOPE.items():
+        present=bool(run('git','ls-tree',base,'--',path))
+        if path==INCIDENT_VALIDATION_PATH and base=='2032cad335555dc955279ac8c7a43f3cfe6e78ec':
+            before=None
+        if present!=(before is not None) or (present and sha256(show(base,path)).hexdigest()!=before):
+            return False
+        if not run('git','ls-tree',exact,'--',path) or sha256(show(exact,path)).hexdigest()!=after:
+            return False
+    return True
+
+
 def archive_replay_mode(base, exact):
     try:
         verify_scope(base, exact)
@@ -660,8 +687,9 @@ def verify_scope(base,exact,*,fresh_modeled=False):
                      for path in changed), 'ARCHIVE_FRESH_MODELED_SCOPE_MISMATCH')
     startup_exact = not fresh_modeled and operational_predecessor_transition(base,exact,changed,show)
     ordinary_startup = not fresh_modeled and ordinary_initial_capture_transition(base,exact,changed,show)
+    outage_startup = not fresh_modeled and stopped_outage_startup_transition(base,exact,changed,show)
     for path in sorted(set(changed)-ALLOWED):
-        if fresh_modeled or startup_exact or (ordinary_startup and path in ORDINARY_INITIAL_CAPTURE_SCOPE):
+        if fresh_modeled or startup_exact or (ordinary_startup and path in ORDINARY_INITIAL_CAPTURE_SCOPE) or (outage_startup and path in STOPPED_OUTAGE_STARTUP_SCOPE):
             continue
         if path=='hosted_worker/source/c11_worker/fresh_epoch_readonly.py' and run('git','ls-tree',base,'--',path):
             # Current protected main already contains the signed fresh

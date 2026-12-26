@@ -33,7 +33,7 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base = '2032cad335555dc955279ac8c7a43f3cfe6e78ec'
-        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        exact = 'da5e8138740eb24fbaebb7d61a0471deec751d49'
         path = 'hosted_worker/source/c11_worker/startup_status.py'
         before,after = (mod.run('git','show',rev+':'+path) for rev in (base,exact))
         # Bind only this exact reviewed classifier successor. Future unrelated
@@ -61,7 +61,7 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base='2032cad335555dc955279ac8c7a43f3cfe6e78ec'
-        exact=mod.run('git','rev-parse','HEAD').decode().strip()
+        exact='3d09a5a5158602686db5d210e42278aa0211f613'
         path=mod.INCIDENT_VALIDATION_PATH
         if not mod.run('git','ls-tree',exact,'--',path):
             self.skipTest('Incident validation is not yet present')
@@ -78,6 +78,31 @@ class ArchiveEvidence(unittest.TestCase):
             with patch.object(mod,'run',return_value=b''):
                 self.assertFalse(mod.incident_validation_new_leaf(base,exact,path,show=lambda *_:payload))
         mod.verify_scope(base,exact)
+
+    def test_exact_stopped_outage_startup_historical_closure(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        exact='20178a79325006617e4838dcef984cf90d996c93'
+        if mod.run('git','merge-base',exact,'HEAD').decode().strip()!=exact:
+            self.skipTest('Stopped outage proposal is not in current history')
+        show=lambda rev,path:mod.run('git','show',rev+':'+path)
+        for base in mod.STOPPED_OUTAGE_REVIEW_BASES:
+            changed=mod.run('git','diff','--name-only',base,exact,'--','hosted_worker/source').decode().splitlines()
+            self.assertTrue(mod.stopped_outage_startup_transition(base,exact,changed,show))
+            self.assertFalse(mod.stopped_outage_startup_transition(base,exact,changed[:-1],show))
+            for target in mod.STOPPED_OUTAGE_STARTUP_SCOPE:
+                drift=lambda rev,path:show(rev,path)+(b'\n# unexpected source' if rev==exact and path==target else b'')
+                self.assertFalse(mod.stopped_outage_startup_transition(base,exact,changed,drift))
+            mod.verify_scope(base,exact)
+            self.assertEqual(mod.archive_replay_mode(base,exact),'reuse')
+            describe=mod.describe
+            def reachable(old,new,target):
+                result=describe(old,new,target)
+                return dict(result,changed_direct_or_transitive_sources=[mod.INCIDENT_VALIDATION_PATH])
+            with patch.object(mod,'describe',side_effect=reachable):
+                with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                    mod.verify_scope(base,exact)
+        self.assertFalse(mod.stopped_outage_startup_transition('f'*40,exact,list(mod.STOPPED_OUTAGE_STARTUP_SCOPE),show))
 
     def test_changed_modeled_route_requires_fresh_evidence(self):
         from unittest.mock import patch
