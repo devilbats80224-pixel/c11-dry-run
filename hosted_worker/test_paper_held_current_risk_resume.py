@@ -127,3 +127,33 @@ except IncidentRefused:
 else:
     raise AssertionError('unbound incident checkpoint accepted')
 print('C11_INCIDENT_NATIVE_HOLDING_VALIDATION_NO_ACTIVATION')
+
+# Actual packaged Holding roundtrip for an unarmed and an armed synthetic
+# outage position. Test time is a synthetic fixture only; the public entry
+# remains real wall-clock and neither proposal is applied to a database.
+from paper_incident_validation import plan_current_incident
+from unittest.mock import patch
+enc=lambda d:json.dumps(d,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+h=lambda b:sha256(b).hexdigest()
+last=15*M
+unarmed=replace(base,old=replace(base.old,last_E=last),atr=replace(base.atr,last_E=last))
+checkpoint=dict(schema='c11-paper-incident-checkpoint-v1',account_id='a'*64,ledger_sha='b'*64,
+    checkpoint_sha='c'*64,initial_balance=1000,mode='dry_run',first_missing_close=last+M,last_observed_close=last,
+    positions=[],open_orders=[],pending_intents=[],unknown_intents=[])
+observation={k:v for k,v in checkpoint.items() if k not in ('mode','initial_balance','positions')}
+observation.update(schema='c11-paper-incident-observation-v1',recovery_close=active,observed_ms=active+5,positions=[])
+for i,holding in enumerate((unarmed,old)):
+    payload=holding.pack();identity=dict(trade_id=i+1,symbol='SYNTHETIC'+str(i),binding=str(i+1)*64,account_row_sha=str(i+3)*64)
+    checkpoint['positions'].append(dict(identity,payload=payload))
+    feature=dict(loss_atr15=1.,guard_atr5=1.,guard_multiplier=2.,signed_er=.2,previous_signed_er=.1,source_at15=active,source_at5=active,source_at_er=active)
+    observation['positions'].append(dict(identity,payload_sha=h(payload.encode()),received_ms=active+1,bar_open_ms=active-M,bar_close_ms=active,price=110.,feature_sha=h(enc(feature)),feature_observed_ms=active+3,features=feature))
+cb,ob=enc(checkpoint),enc(observation)
+with patch('paper_incident_validation.time.time_ns',return_value=(active+10)*1000000):
+    candidate=plan_current_incident(cb,ob,checkpoint_sha=h(cb),observed_sha=h(ob))
+assert candidate['native_restore_proved'] and candidate['native_proposal_roundtrip'] and not candidate['activation_authorized']
+assert candidate['requires_current_venue'] and len(candidate['proposed_states'])==2 and not candidate['ledger_writes']
+for before,item in zip((unarmed,old),candidate['proposed_states']):
+    actual=Holding.restore(item['proposed_payload'])
+    assert actual==replace(before,old=replace(before.old,last_E=active),atr=replace(before.atr,last_E=active))
+    assert actual.floor()==before.floor() and actual.atr.guard==before.atr.guard
+print('C11_INCIDENT_TWO_NATIVE_CLOCK_BRIDGE_PROPOSALS_NO_ACTIVATION')

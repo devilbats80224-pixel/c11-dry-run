@@ -140,3 +140,55 @@ def validate_incident(checkpoint_bytes,observed_bytes,*,checkpoint_sha,observed_
     native_contract(checkpoint_bytes,checkpoint_sha)
     receipt['native_restore_proved']=True
     return receipt
+
+
+def _continuation_plan(checkpoint_bytes, observed_bytes, *, checkpoint_sha, observed_sha, now_ms, synthetic):
+    """Plan a two-holding clock bridge only; no historical state or trade is created.
+
+    A plan is never a startup authorization or a market execution decision. In
+    particular, a price point does not establish all intraminute venue evidence.
+    The native acceptance and operational writer must separately prove that.
+    """
+    receipt = _validate(checkpoint_bytes, observed_bytes, checkpoint_sha=checkpoint_sha,
+                        observed_sha=observed_sha, now_ms=now_ms, synthetic=synthetic)
+    base = parse(checkpoint_bytes, checkpoint_sha)
+    observed = parse(observed_bytes, observed_sha)
+    close = observed['recovery_close']
+    plan = dict(receipt, status='isolated-continuation-plan-only', proposed_states=[],
+                requires_current_venue=True, native_proposal_roundtrip=False)
+    # A current observed stop in either position is not permission to advance
+    # either incumbent clock. The whole pair is held for the native exit path.
+    if any(p['risk_observation'] != 'above-retained-thresholds' for p in receipt['positions']):
+        plan['status'] = 'current-risk-close-review-required'
+        return plan
+    for p in base['positions']:
+        prior = payload_state(p['payload'], base['last_observed_close'])
+        original = json.loads(p['payload'], object_pairs_hook=pairs)
+        original['old']['last_E'] = close
+        original['atr']['last_E'] = close
+        payload = json.dumps(original, sort_keys=True, allow_nan=False)
+        need(payload_state(payload, close) == prior, 'OUTAGE_PLAN_RISK_CHANGED')
+        plan['proposed_states'].append(dict(trade_id=p['trade_id'], binding=p['binding'],
+            account_row_sha=p['account_row_sha'], incumbent_hash=digest(p['payload'].encode()),
+            proposed_payload=payload, proposed_payload_sha=digest(payload.encode()),
+            original_last_close=base['last_observed_close'], proposed_active=close))
+    return plan
+
+
+def plan_current_incident(checkpoint_bytes, observed_bytes, *, checkpoint_sha, observed_sha):
+    """Real-clock native read-only continuation proposal for independent review."""
+    now = time.time_ns() // 1_000_000
+    plan = _continuation_plan(checkpoint_bytes, observed_bytes, checkpoint_sha=checkpoint_sha,
+                              observed_sha=observed_sha, now_ms=now, synthetic=False)
+    native_contract(checkpoint_bytes, checkpoint_sha)
+    from causal_exit_basis import Holding
+    for item in plan['proposed_states']:
+        try:
+            state = Holding.restore(item['proposed_payload'])
+            need(state.pack() == item['proposed_payload'], 'OUTAGE_PLAN_NATIVE_REFUSED')
+        except Exception as e:
+            raise IncidentRefused('OUTAGE_PLAN_NATIVE_REFUSED') from e
+    need(time.time_ns() // 1_000_000 < plan['gap']['end_exclusive'] + MINUTE, 'OUTAGE_OR_CURRENT_CLOCK')
+    plan['native_restore_proved'] = True
+    plan['native_proposal_roundtrip'] = bool(plan['proposed_states'])
+    return plan

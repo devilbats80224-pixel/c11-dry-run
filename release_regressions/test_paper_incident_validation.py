@@ -73,4 +73,31 @@ class TestIncident(unittest.TestCase):
         with self.assertRaisesRegex(IncidentRefused,'EVIDENCE_PIN'):
             _validate(bb,oo,checkpoint_sha='0'*64,observed_sha=h(oo),now_ms=now,synthetic=True)
 
+
+    def test_outage_continuation_plan_preserves_risk_and_marks_gap(self):
+        from paper_incident_validation import _continuation_plan
+        b,o,now=fixture();o['positions'][1]['price']=106.
+        before=copy.deepcopy((b,o));bb,oo=encode(b),encode(o)
+        r=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+        self.assertEqual((b,o),before)
+        self.assertEqual(r['status'],'isolated-continuation-plan-only')
+        self.assertFalse(r['activation_authorized']);self.assertFalse(r['native_restore_proved'])
+        self.assertEqual(r['gap'],{'first_missing_close':b['first_missing_close'],'end_exclusive':o['recovery_close'],'unobserved_minutes':9})
+        self.assertEqual(len(r['proposed_states']),2)
+        for base,proposal in zip(b['positions'],r['proposed_states']):
+            old=json.loads(base['payload']);new=json.loads(proposal['proposed_payload'])
+            self.assertEqual(proposal['incumbent_hash'],h(base['payload'].encode()))
+            self.assertEqual(new['old'].pop('last_E'),o['recovery_close']);self.assertEqual(new['atr'].pop('last_E'),o['recovery_close'])
+            old['old'].pop('last_E');old['atr'].pop('last_E');self.assertEqual(new,old)
+        self.assertEqual((r['historical_decisions_created'],r['fills_created'],r['ledger_writes']),(0,0,0))
+
+    def test_outage_continuation_plan_no_rebase_if_any_current_stop(self):
+        from paper_incident_validation import _continuation_plan
+        b,o,now=fixture();bb,oo=encode(b),encode(o)
+        r=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+        self.assertEqual(r['status'],'current-risk-close-review-required')
+        self.assertEqual(r['proposed_states'],[]);self.assertFalse(r['activation_authorized'])
+        with self.assertRaisesRegex(IncidentRefused,'OUTAGE_OR_CURRENT_CLOCK'):
+            _continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now+MINUTE,synthetic=True)
+
 if __name__=='__main__': unittest.main()
