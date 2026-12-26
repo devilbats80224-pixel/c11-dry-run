@@ -33,13 +33,13 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base = '2032cad335555dc955279ac8c7a43f3cfe6e78ec'
-        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        exact = 'da5e8138740eb24fbaebb7d61a0471deec751d49'  # Protected diagnostic-only control.
         path = 'hosted_worker/source/c11_worker/startup_status.py'
         before,after = (mod.run('git','show',rev+':'+path) for rev in (base,exact))
         # Bind only this exact reviewed classifier successor. Future unrelated
         # source changes use their own original verified scope, never this test.
-        if mod.sha256(after).hexdigest() != 'def37a5fe6dd95bc069bdde31010dee9c7e78e634ff28cd20d01158e57ea6e62':
-            self.skipTest('Current candidate is not the exact diagnostic successor')
+        self.assertEqual(mod.sha256(after).hexdigest(),
+                         'def37a5fe6dd95bc069bdde31010dee9c7e78e634ff28cd20d01158e57ea6e62')
         self.assertTrue(mod.runtime_fault_diagnostics_transition(path,before,after))
         self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before+b'# drift',after))
         self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before,after+b'# drift'))
@@ -61,10 +61,9 @@ class ArchiveEvidence(unittest.TestCase):
         from unittest.mock import patch
         import c11_archival_reuse as mod
         base='2032cad335555dc955279ac8c7a43f3cfe6e78ec'
-        exact=mod.run('git','rev-parse','HEAD').decode().strip()
+        exact='3d09a5a5158602686db5d210e42278aa0211f613'  # Protected incident-only control.
         path=mod.INCIDENT_VALIDATION_PATH
-        if not mod.run('git','ls-tree',exact,'--',path):
-            self.skipTest('Incident validation is not yet present')
+        self.assertTrue(mod.run('git','ls-tree',exact,'--',path))
         show=lambda rev,name:mod.run('git','show',rev+':'+name)
         self.assertTrue(mod.incident_validation_new_leaf(base,exact,path,show))
         self.assertFalse(mod.incident_validation_new_leaf(exact,exact,path,show))
