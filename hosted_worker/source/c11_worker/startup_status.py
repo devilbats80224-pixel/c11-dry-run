@@ -53,6 +53,25 @@ NATIVE_RUNTIME_SITES = {
     'handle_trade': 'POSITION_MANAGEMENT', 'execute_trade_exit': 'EXIT',
     'enter_positions': 'ENTRY', 'entry_inputs': 'ENTRY_FACTS',
     '_refresh_active_whitelist': 'WHITELIST_REFRESH',
+    # Fixed labels, never raw function names, exception messages or line data.
+    'primary_inputs': 'PRIMARY_FACTS', 'create_trade': 'TRADE_CREATION',
+    '_offer_owned_after_protection': 'POST_PROTECTION_OFFER',
+    '_owned_exit_projection': 'EXIT_PROJECTION',
+    '_owned_exit_projection_unchanged': 'EXIT_PROJECTION_CURRENT',
+    '_flush_sizing_after_protection': 'POST_PROTECTION_SIZING',
+    '_check_depth_of_market': 'DEPTH_CHECK',
+    'enter_nw5': 'NW5_ENTRY', 'nw5_inputs': 'NW5_FACTS',
+    'supplement_inputs': 'SUPPLEMENT_FACTS', 'observed_ranked': 'RANK_OBSERVATION',
+    'capture_primary_clock': 'PRIMARY_CLOCK',
+    'get_valid_enter_price_and_stake': 'ENTRY_PRICE_STAKE',
+    'config_for': 'CONFIG_CONSTRUCTION', 'create_worker': 'WORKER_CONSTRUCTION',
+    '_init': 'WORKER_INITIALIZATION', 'exit': 'WORKER_EXIT',
+
+}
+NATIVE_QUALIFIED_RUNTIME_SITES = {
+    'PaperBot.__init__': 'BOT_CONSTRUCTION',
+    'PaperWorker.__init__': 'WORKER_CONSTRUCTION',
+    'PaperBot._owned_exit_projection.<locals>.check': 'EXIT_PROJECTION_CHECK',
 }
 
 
@@ -68,7 +87,9 @@ def runtime_fault(exc):
         if label is not None:
             stage = label
             if name == 'native_worker.py':
-                method = NATIVE_RUNTIME_SITES.get(trace.tb_frame.f_code.co_name)
+                code_object = trace.tb_frame.f_code
+                method = (NATIVE_QUALIFIED_RUNTIME_SITES.get(getattr(code_object, 'co_qualname', None))
+                          or NATIVE_RUNTIME_SITES.get(code_object.co_name))
                 if method is not None:
                     stage += '_' + method
         trace = trace.tb_next
