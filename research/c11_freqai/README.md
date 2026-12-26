@@ -17,8 +17,10 @@ outside version control; never publish the data or credentials.
 - `candidate_model_pilot.py`: small LightGBM proxy; purged chronological
   training/validation, frozen threshold on November. A proxy is not a
   shared-wallet replay and not the native FreqAI training route.
+- `multihead_candidate_model.py` and `frozen_tail_size.py`: separate predeclared magnitude, downside and tail probability diagnostics, train-only frozen score scale, later candidate scoring without outcomes; native wallet must preserve original capital and match the fixed-risk comparator. No model promotion from the diagnostic.
 - `native/`: pinned native FreqAI image, causal data and bounded
-  single-symbol/multi-symbol offline probes. Synthetic Spot and real public
+  single-symbol/multi-symbol offline probes, including native multi-target
+  rolling downside and tail prediction with strictly complete forward labels. Synthetic Spot and real public
   futures probes are explicitly distinct; neither is a C11 wallet result.
   Keep one approved artifact, remove only this run's temporary caches.
 
