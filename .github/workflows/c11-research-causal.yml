@@ -27,7 +27,7 @@ jobs:
           set -o pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cd research/c11_freqai
-          if ! { C11_TEST_TMP="$RUNNER_TEMP" python -B -m unittest test_baseline_labels test_causal_trade_features test_candidate_panel test_candidate_model_pilot test_multihead_candidate_model test_frozen_tail_size test_native_later_feature_panel test_temporal_readiness test_position_panel test_position_learning test_risk_slack_learning && C11_TEST_TMP="$RUNNER_TEMP" python -B -m unittest discover -s native -p 'test_*.py'; } > "$RUNNER_TEMP/research-tests.log" 2>&1; then
+          if ! { C11_TEST_TMP="$RUNNER_TEMP" python -B -m unittest test_baseline_labels test_causal_trade_features test_candidate_panel test_candidate_model_pilot test_multihead_candidate_model test_frozen_tail_size test_native_later_feature_panel test_temporal_readiness test_position_panel test_position_learning test_risk_slack_learning test_sweep_warmup_readiness && C11_TEST_TMP="$RUNNER_TEMP" python -B -m unittest discover -s native -p 'test_*.py'; } > "$RUNNER_TEMP/research-tests.log" 2>&1; then
             {
               echo '### Causal research regression failed'
               echo 'Step: exact commit, synthetic source and temporal boundary cases.'
