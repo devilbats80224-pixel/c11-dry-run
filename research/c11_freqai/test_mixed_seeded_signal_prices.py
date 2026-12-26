@@ -1,4 +1,4 @@
-"""Execute exact native old/new method with controlled symbol-bound store."""
+"""Execute original native method and offline research adapter with controlled store."""
 import ast
 import math
 from dataclasses import dataclass
@@ -50,7 +50,8 @@ def project(store,s,w,start,end,a):
     return rows if len(rows)==(end-start)//FIVE and all(b.received_ms<=a for b in rows) else None
 
 NS['project_closed_minutes']=project
-extract(ROOT/'live_signal_evidence.py',{'read_seeded','SeededSignalPrice','read_seeded_signal_prices'},NS)
+extract(ROOT/'live_signal_evidence.py',{'read_seeded'},NS)
+extract(Path(__file__).with_name('mixed_seeded_signal_prices.py'),{'SeededSignalPrice','read_seeded_signal_prices'},NS)
 old=NS['read_seeded'];new=NS['read_seeded_signal_prices']
 
 class MixedTests(unittest.TestCase):
@@ -96,8 +97,11 @@ class MixedTests(unittest.TestCase):
     def test_scope_of_opt_in(self):
         a=(ROOT/'live_signal_evidence.py').read_text()
         b=(ROOT/'nw5_entry.py').read_text()
-        self.assertEqual(a.count('read_seeded_signal_prices('),2) # definition + price-only sweep
-        self.assertEqual(b.count('read_seeded_signal_prices('),1) # price-only first_offer
+        for production in (a,b):
+            self.assertNotIn('read_seeded_signal_prices',production)
+            self.assertNotIn('mixed_seeded_signal_prices',production)
+        self.assertIn('r5=read_seeded(store,symbol,origin.open_ms,FIVE,end,as_of)',a)
+        self.assertIn('rows=read_seeded(store,symbol,proof.open_ms,FIVE,end,now)',b)
         self.assertIn('needed=store.range(symbol,FIVE,last15-6*FIVE,last15,as_of)',a)
         self.assertIn('quote=dict(previous=float(sum(r.quote for r in needed[:3]))',a)
     def test_duplicate_and_wrong_clock(self):

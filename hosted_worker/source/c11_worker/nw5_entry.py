@@ -6,7 +6,7 @@ from causal_bars import FIVE, MINUTE, QUARTER
 from c11_closed5_rejected_break_port_v1.rejected_break import ClosedMinute, classify as rejected_break
 from c11_primary_decision_seam_v1.exact_rpd5_join import join
 from c11_primary_decision_seam_v1.primary_seam import Scope
-from live_signal_evidence import nw_flags, read_seeded_signal_prices
+from live_signal_evidence import nw_flags, read_seeded
 from native_protection import wall_ms
 from oi_deficit import read_owned_oi_tape
 
@@ -117,7 +117,7 @@ class Nw5Evidence:
             return None
         bot.policy.candles.update_rpd(bot,pair,symbol,end)
         now=wall_ms()
-        rows=read_seeded_signal_prices(store,symbol,proof.open_ms,end,now)
+        rows=read_seeded(store,symbol,proof.open_ms,FIVE,end,now)
         if not rows or now>=end+MINUTE:
             return None
         if not store.range(symbol,MINUTE,end-MINUTE,end,now):
