@@ -29,6 +29,34 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.verify_scope(base,exact)
 
+    def test_exact_expanded_runtime_labels_preserve_only_unreachable_archive_scope(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        base = '2032cad335555dc955279ac8c7a43f3cfe6e78ec'
+        exact = mod.run('git','rev-parse','HEAD').decode().strip()
+        path = 'hosted_worker/source/c11_worker/startup_status.py'
+        before,after = (mod.run('git','show',rev+':'+path) for rev in (base,exact))
+        # Bind only this exact reviewed classifier successor. Future unrelated
+        # source changes use their own original verified scope, never this test.
+        if mod.sha256(after).hexdigest() != 'def37a5fe6dd95bc069bdde31010dee9c7e78e634ff28cd20d01158e57ea6e62':
+            self.skipTest('Current candidate is not the exact diagnostic successor')
+        self.assertTrue(mod.runtime_fault_diagnostics_transition(path,before,after))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before+b'# drift',after))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition(path,before,after+b'# drift'))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition('other.py',before,after))
+        self.assertFalse(mod.runtime_fault_diagnostics_transition(path,after,before))
+        # Actual committed candidate against exact protected base: all archived
+        # fixture/recipe/entrypoint sources must still be independently equal.
+        mod.verify_scope(base,exact)
+        self.assertEqual(mod.archive_replay_mode(base,exact),'reuse')
+        describe=mod.describe
+        def reachable(old,new,target):
+            result=describe(old,new,target)
+            return dict(result,changed_direct_or_transitive_sources=[path])
+        with patch.object(mod,'describe',side_effect=reachable):
+            with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
+                mod.verify_scope(base,exact)
+
     def test_changed_modeled_route_requires_fresh_evidence(self):
         from unittest.mock import patch
         import c11_archival_reuse as mod

@@ -465,13 +465,20 @@ def startup_only_transition(path,before,after):
 def runtime_fault_diagnostics_transition(path,before,after):
     # Narrow source identity only. verify_scope still independently checks
     # all archived entrypoints and fixture/image recipe pins below.
-    return (path == 'hosted_worker/source/c11_worker/startup_status.py'
-            and sha256(before).hexdigest() in {
-                '479030d740186628c06629d87eb5dcf1bf2c50306be02463048cafbe52346536',
-                '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf',
-            }
-            and sha256(after).hexdigest() ==
-                'abdbb7a47741a9555248b0a2c8021e6fce22c348100edb93b9746ed71cd89a7c')
+    if path != 'hosted_worker/source/c11_worker/startup_status.py':
+        return False
+    previous = {
+        '479030d740186628c06629d87eb5dcf1bf2c50306be02463048cafbe52346536',
+        '6e412bb5b9281f190734cdfcafddb0849bf39e82307f0b8bf785433f4492a9cf',
+    }
+    original = 'abdbb7a47741a9555248b0a2c8021e6fce22c348100edb93b9746ed71cd89a7c'
+    exact_site_labels = 'def37a5fe6dd95bc069bdde31010dee9c7e78e634ff28cd20d01158e57ea6e62'
+    a,b = sha256(before).hexdigest(),sha256(after).hexdigest()
+    # PR308 expands only fixed diagnostic labels. Preserve the earlier
+    # transitions and exact independently reviewed diagnostic-only successor;
+    # archived graph/inputs/recipe and official receipt verification still run.
+    return ((a in previous and b == original) or
+            (a in previous | {original} and b == exact_site_labels))
 
 
 def checked_rows(log, part):
