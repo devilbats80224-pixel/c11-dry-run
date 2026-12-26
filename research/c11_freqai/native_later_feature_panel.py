@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 import numpy as np,pandas as pd
 from baseline_labels import sha
-from causal_trade_features import market_features
+from causal_trade_features import market_features,causal_oi_quality
 M=60000;F=5*M;Q=15*M;H=60*M
 PRICE_SHA='4733bffa030f8f384d0ae4922650c9462fcfc0632e3b43c249fa91de8f44fdcc'
 OI_SHA='1fc85ed88e232b1619f33148bfee898dfcc5fd6680a2085401d8f15c10ee1a0d'
@@ -68,6 +68,23 @@ def align(X,clock,w):
     t=X.reshape(-1,w,X.shape[1])
     return np.column_stack((t[:,0,0],t[:,:,1].max(axis=1),t[:,:,2].min(axis=1),t[:,-1,3],t[:,:,5].sum(axis=1))),clock[w-1::w]+M
 
+def oi_visible_at_dense_close(oi,close_E):
+    # Dense training row closes C; intended decision is D=C+1 minute.
+    # Roster archive labels are modeled visible at T+10 minutes, exactly as
+    # the dynamic OI replay, not at T+5 on arbitrary minute phases.
+    decision=int(close_E)+M
+    latest=(decision-2*F)//F*F
+    # Original quality function subtracts one five-minute interval itself.
+    # Give only the OI lookup its adjusted cutoff; price/ATR stay at C.
+    adjusted=decision-F
+    out={}
+    for name,n in [('5m',1),('15m',3),('1h',12),('24h',288)]:
+        q=causal_oi_quality(*oi,adjusted,n)
+        out[f'oi_change_{name}_pct']=q['endpoint_change_pct'] if q['interior_zero_count']==0 else None
+        out[f'oi_endpoint_change_{name}_pct']=q['endpoint_change_pct']
+        out[f'oi_interior_zero_count_{name}']=q['interior_zero_count']
+    return latest,out
+
 def make_features(X,clock,oi,indicator):
     ends=clock+M
     b5,e5=align(X,clock,5);b15,e15=align(X,clock,15);bh,eh=align(X,clock,60)
@@ -79,7 +96,17 @@ def make_features(X,clock,oi,indicator):
         if z0 and z1 and z2 and z0['known'] and z1['known'] and z2['known']:
             v[i]=(z1['atr'],z0['atr'],z1['multiplier'],z1['signed'],z2['signed']);known[i]=True
     quotes=[(b[:,4],np.r_[np.nan,b[:-1,4]],e) for b,e in ((b5,e5),(bh,eh))]
-    return [(int(E),market_features((ends,X[:,:4],ends,known,v,quotes),(oi,None),int(E))) for E in ends]
+    data=(ends,X[:,:4],ends,known,v,quotes)
+    rows=[]
+    for E in ends:
+        E=int(E)
+        f=market_features(data,None,E)
+        if f is not None:
+            latest,q=oi_visible_at_dense_close(oi,E)
+            if latest+2*F>E+M:raise ValueError('future OI availability')
+            f.update(q)
+        rows.append((E,f))
+    return rows
 
 def prepare(root,symbol,scratch):
     pr=read_checked(root/'dec20-22-modeled-price-full.owner.json',PRICE_SHA)
@@ -106,6 +133,6 @@ def prepare(root,symbol,scratch):
     for w in (5,15):
         a=raw.set_index('date').resample(f'{w}min',label='left',closed='left').agg({'open':'first','high':'max','low':'min','close':'last','volume':lambda v:float(sum((Decimal(str(x)) for x in v),Decimal(0)))}).reset_index()
         a.to_feather(scratch/f'{w}m.feather')
-    proof={'symbol':symbol,'offer_scope':[{'candidate_E':r['candidate_E'],'feature_cutoff_E':r['feature_cutoff_E']} for r in rows],'owner_feature_receipt':OFFER_SHA,'original_feature_source':feature_sha,'price_receipt':PRICE_SHA,'oi_receipts':[OLD_OI_SHA,OI_SHA],'raw_files':{n:sha(scratch/n) for n in ('panel.parquet','1m.feather','5m.feather','15m.feather')},'feature_keys':keys,'exact_preoffer_matches':len(rows)}
+    proof={'symbol':symbol,'offer_scope':[{'candidate_E':r['candidate_E'],'feature_cutoff_E':r['feature_cutoff_E']} for r in rows],'owner_feature_receipt':OFFER_SHA,'original_feature_source':feature_sha,'price_receipt':PRICE_SHA,'oi_receipts':[OLD_OI_SHA,OI_SHA],'raw_files':{n:sha(scratch/n) for n in ('panel.parquet','1m.feather','5m.feather','15m.feather')},'feature_keys':keys,'exact_preoffer_matches':len(rows),'dense_clock_contract':'C price close; D=C+1m; modeled OI T+10m<=D','dense_panel_rows':len(result),'actual_live_model_readiness_proven':False}
     (scratch/'inputs.json').write_text(json.dumps(proof,sort_keys=True))
     return proof
