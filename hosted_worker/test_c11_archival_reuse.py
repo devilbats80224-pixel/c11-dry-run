@@ -57,6 +57,28 @@ class ArchiveEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ARCHIVE_REACHABLE_MODULE_CHANGED'):
                 mod.verify_scope(base,exact)
 
+    def test_incident_validation_is_exact_new_unreachable_leaf(self):
+        from unittest.mock import patch
+        import c11_archival_reuse as mod
+        base='2032cad335555dc955279ac8c7a43f3cfe6e78ec'
+        exact=mod.run('git','rev-parse','HEAD').decode().strip()
+        path=mod.INCIDENT_VALIDATION_PATH
+        if not mod.run('git','ls-tree',exact,'--',path):
+            self.skipTest('Incident validation is not yet present')
+        show=lambda rev,name:mod.run('git','show',rev+':'+name)
+        self.assertTrue(mod.incident_validation_new_leaf(base,exact,path,show))
+        self.assertFalse(mod.incident_validation_new_leaf(exact,exact,path,show))
+        self.assertFalse(mod.incident_validation_new_leaf(base,exact,'other.py',show))
+        self.assertFalse(mod.incident_validation_new_leaf(base,exact,path,lambda *_:b'altered'))
+        from types import SimpleNamespace
+        refs=sorted(mod.INCIDENT_VALIDATION_REFERENCES|{'hosted_worker/source/c11_worker/native_worker.py'})
+        out=''.join(exact+':'+p+'\n' for p in refs).encode()
+        payload=show(exact,path)
+        with patch.object(mod.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=out)):
+            with patch.object(mod,'run',return_value=b''):
+                self.assertFalse(mod.incident_validation_new_leaf(base,exact,path,show=lambda *_:payload))
+        mod.verify_scope(base,exact)
+
     def test_changed_modeled_route_requires_fresh_evidence(self):
         from unittest.mock import patch
         import c11_archival_reuse as mod

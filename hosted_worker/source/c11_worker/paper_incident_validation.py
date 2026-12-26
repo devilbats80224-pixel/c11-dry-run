@@ -1,0 +1,142 @@
+"""Offline, validation-only paper outage evidence. Never activates or writes.
+
+The two independent input pins must be supplied by the owner evidence custodian.
+A matching hash does not authenticate a venue or prove an actual measurement.
+No historical decisions are synthesized and no risk checkpoint is advanced.
+"""
+from hashlib import sha256
+import json
+import math
+import re
+import time
+
+MINUTE=60_000
+_HEX=re.compile(r'[0-9a-f]{64}')
+_COMMON={'schema','account_id','ledger_sha','checkpoint_sha','first_missing_close','last_observed_close','positions','open_orders','pending_intents','unknown_intents'}
+_BASE=_COMMON|{'initial_balance','mode'}
+_OBS=_COMMON|{'recovery_close','observed_ms'}
+_POS={'trade_id','symbol','binding','payload','account_row_sha'}
+_MARKET={'trade_id','symbol','binding','payload_sha','account_row_sha','received_ms','bar_open_ms','bar_close_ms','price','feature_sha','feature_observed_ms','features'}
+_FEATURE={'loss_atr15','guard_atr5','guard_multiplier','signed_er','previous_signed_er','source_at15','source_at5','source_at_er'}
+
+class IncidentRefused(ValueError):
+    pass
+
+def need(ok,code):
+    if not ok: raise IncidentRefused(code)
+
+def digest(s):
+    return sha256(s).hexdigest()
+
+def hex64(x):
+    return type(x) is str and _HEX.fullmatch(x) is not None
+
+def integer(x):
+    return type(x) is int and x>0
+
+def num(x):
+    return type(x) in (int,float) and math.isfinite(x)
+
+def pairs(items):
+    d={}
+    for k,v in items:
+        need(k not in d,'DUPLICATE_KEY')
+        d[k]=v
+    return d
+
+def parse(raw,pin):
+    need(type(raw) is bytes and len(raw)<=262144 and hex64(pin) and digest(raw)==pin,'EVIDENCE_PIN')
+    try:
+        d=json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:None)
+    except (ValueError,TypeError) as e:
+        raise IncidentRefused('EVIDENCE_JSON') from e
+    need(type(d) is dict,'EVIDENCE_JSON')
+    return d
+
+def payload_state(raw,last):
+    need(type(raw) is str and 0<len(raw)<8192,'NATIVE_PAYLOAD')
+    try:
+        p=json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:None)
+        need(p['schema']=='c11-causal-holding-v1','NATIVE_PAYLOAD')
+        old,atr,mature=p['old'],p['atr'],p['mature'];loss=atr['guard']['loss']
+        need(old['held'] is True and old['pending'] is False and atr['pending'] is False and
+             p['blocked'] is None and p['weak_pending'] is False and p['early2_pending'] is False and
+             mature['queued'] is False and mature['lowerhigh'] is False,'HELD_PENDING')
+        need(integer(old['entry_E']) and old['entry_E']<=last and old['last_E']==atr['last_E']==last,'HELD_CLOCK')
+        hard=old['hard_stop']; entry=old['entry']; published=atr['published']; stage=old['passed_stage']; armed=loss['author_armed']
+        need(all(num(v) for v in [hard,entry,published,stage,atr['peak'],mature['line']]) and
+             0<hard<entry and entry==atr['entry'] and published>=0 and stage>=0 and mature['line']>=0 and
+             type(armed) is bool and atr['peak']>=entry,'RISK_STATE')
+        floor=max(hard,stage,published if armed else 0)
+        return hard,floor,mature['line']
+    except (KeyError,TypeError,ValueError) as e:
+        if isinstance(e,IncidentRefused): raise
+        raise IncidentRefused('NATIVE_PAYLOAD') from e
+
+def features(m,close,observed):
+    f=m['features']
+    need(type(f) is dict and set(f)==_FEATURE and hex64(m['feature_sha']) and
+         digest(json.dumps(f,sort_keys=True,separators=(',',':'),allow_nan=False).encode())==m['feature_sha'],'FEATURE_PIN')
+    need(all(num(f[k]) and f[k]>0 for k in ('loss_atr15','guard_atr5','guard_multiplier')) and
+         all(num(f[k]) and -1<=f[k]<=1 for k in ('signed_er','previous_signed_er')),'FEATURE_VALUE')
+    need(all(integer(f[k]) and f[k]%MINUTE==0 and f[k]<=close and close-f[k]<limit
+             for k,limit in [('source_at15',900000),('source_at5',300000),('source_at_er',900000)]) and
+         integer(m['feature_observed_ms']) and close<=m['feature_observed_ms']<=observed,'FEATURE_CLOCK')
+
+def _validate(checkpoint_bytes,observed_bytes,*,checkpoint_sha,observed_sha,now_ms,synthetic):
+    b=parse(checkpoint_bytes,checkpoint_sha);o=parse(observed_bytes,observed_sha)
+    need(set(b)==_BASE and set(o)==_OBS and b['schema']=='c11-paper-incident-checkpoint-v1' and o['schema']=='c11-paper-incident-observation-v1','SCHEMA')
+    need(b['mode']=='dry_run' and type(b['initial_balance']) in (int,float) and b['initial_balance']==1000,'ACCOUNT_MODE')
+    for k in ('account_id','ledger_sha','checkpoint_sha'):
+        need((hex64(b[k]) or k=='account_id' and type(b[k]) is str and re.fullmatch(r'[0-9a-f]{32}',b[k])) and b[k]==o[k],'ACCOUNT_IDENTITY')
+    need(all(type(d[k]) is list and not d[k] for d in (b,o) for k in ('open_orders','pending_intents','unknown_intents')),'PENDING_ORDERS_OR_INTENTS')
+    last,first,close,observed=b['last_observed_close'],b['first_missing_close'],o['recovery_close'],o['observed_ms']
+    need(all(integer(x) and x%MINUTE==0 for x in (last,first,close)) and
+         first==last+MINUTE and close>first and o['last_observed_close']==last and o['first_missing_close']==first and
+         integer(observed) and close<=observed<=now_ms<close+MINUTE,'OUTAGE_OR_CURRENT_CLOCK')
+    need(type(b['positions']) is list and type(o['positions']) is list and len(b['positions'])==len(o['positions'])==2,'POSITION_COUNT')
+    receipts=[];ids=set();symbols=set()
+    for p,m in zip(b['positions'],o['positions']):
+        need(type(p) is dict and set(p)==_POS and type(m) is dict and set(m)==_MARKET,'POSITION_SCHEMA')
+        need(integer(p['trade_id']) and p['trade_id'] not in ids and type(p['symbol']) is str and
+             0<len(p['symbol'])<=100 and p['symbol'] not in symbols and
+             all(hex64(p[k]) and p[k]==m[k] for k in ('binding','account_row_sha')) and
+             p['trade_id']==m['trade_id'] and p['symbol']==m['symbol'],'POSITION_IDENTITY')
+        ids.add(p['trade_id']);symbols.add(p['symbol'])
+        hard,floor,mature=payload_state(p['payload'],last)
+        need(hex64(m['payload_sha']) and digest(p['payload'].encode())==m['payload_sha'],'CHECKPOINT_IDENTITY')
+        need(m['bar_open_ms']==close-MINUTE and m['bar_close_ms']==close and integer(m['received_ms']) and
+             close<=m['received_ms']<=observed and num(m['price']) and m['price']>0,'MARKET_CLOCK_OR_PRICE')
+        features(m,close,observed)
+        risk='hard-stop-at-or-below' if m['price']<=hard else 'prior-floor-at-or-below' if m['price']<=floor else 'mature-line-at-or-below' if m['price']<=mature else 'above-retained-thresholds'
+        receipts.append({'trade_id':p['trade_id'],'payload_sha':m['payload_sha'],'account_row_sha':p['account_row_sha'],'feature_sha':m['feature_sha'],'risk_observation':risk})
+    return {'schema':'c11-paper-outage-validation-only-v1','status':'synthetic-contract-only' if synthetic else 'evidence-integrity-validated-owner-review-required',
+            'checkpoint_evidence_sha':checkpoint_sha,'observation_evidence_sha':observed_sha,'account_ledger_sha':b['ledger_sha'],
+            'gap':{'first_missing_close':first,'end_exclusive':close,'unobserved_minutes':(close-first)//MINUTE},
+            'observed_ms':observed,'positions':receipts,'native_restore_proved':False,'venue_provenance_proved':False,
+            'activation_authorized':False,'historical_decisions_created':0,'fills_created':0,'ledger_writes':0}
+
+def native_contract(checkpoint_bytes,checkpoint_sha):
+    """Re-read only exact serialized holdings through the existing native API."""
+    try:
+        from causal_exit_basis import Holding
+    except ImportError as e:
+        raise IncidentRefused('NATIVE_CONTRACT_UNAVAILABLE') from e
+    b=parse(checkpoint_bytes,checkpoint_sha)
+    for p in b['positions']:
+        try:
+            h=Holding.restore(p['payload'])
+            hard,floor,_=payload_state(p['payload'],b['last_observed_close'])
+            need(h.pack()==p['payload'] and h.old.held and not h.blocked and not h.queue() and
+                 not h.old.pending and not h.atr.pending and h.old.hard_stop==hard and h.floor()==floor,
+                 'NATIVE_CONTRACT_REFUSED')
+        except Exception as e:
+            raise IncidentRefused('NATIVE_CONTRACT_REFUSED') from e
+
+def validate_incident(checkpoint_bytes,observed_bytes,*,checkpoint_sha,observed_sha):
+    """Current wall clock only; integrity result is not authorization or native restoration."""
+    receipt=_validate(checkpoint_bytes,observed_bytes,checkpoint_sha=checkpoint_sha,observed_sha=observed_sha,
+                     now_ms=time.time_ns()//1_000_000,synthetic=False)
+    native_contract(checkpoint_bytes,checkpoint_sha)
+    receipt['native_restore_proved']=True
+    return receipt
