@@ -40,7 +40,13 @@ def prove_readonly_startup_lineage(verify, still_owner, pause=time.sleep):
     raise Refused(reason)
 
 
-def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy_factory,Worker,*,seed_scope=None,one_shot=None,diagnostic=None,history_startup=None):
+def run_locked(scope,mount_identity,State,verify_state_file,intake,config,policy_factory,Worker,*,seed_scope=None,one_shot=None,diagnostic=None,history_startup=None,outage_startup=None):
+    if outage_startup is not None:
+        # Separate proposed outage route: inert evidence must be checked BEFORE
+        # constructing/opening PaperState. No existing caller selects it.
+        from stopped_outage_entry_preflight import preflight_stopped_outage_entry
+        preflight_stopped_outage_entry(outage_startup)
+        raise Refused('C11_OUTAGE_ACTIVATION_NOT_ENROLLED')
     from startup_status import Status,code,first_migration,ARCHIVE,PRESERVED,STATUS,file_info
     from one_shot import FreshDockerPaperOneShot,SupervisorPaperOneShot,SelectedPaperOneShot
     selected=type(one_shot) is SelectedPaperOneShot

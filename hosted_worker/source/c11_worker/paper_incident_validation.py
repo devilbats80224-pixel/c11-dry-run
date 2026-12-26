@@ -140,3 +140,112 @@ def validate_incident(checkpoint_bytes,observed_bytes,*,checkpoint_sha,observed_
     native_contract(checkpoint_bytes,checkpoint_sha)
     receipt['native_restore_proved']=True
     return receipt
+
+
+def _continuation_plan(checkpoint_bytes, observed_bytes, *, checkpoint_sha, observed_sha, now_ms, synthetic):
+    """Plan a two-holding clock bridge only; no historical state or trade is created.
+
+    A plan is never a startup authorization or a market execution decision. In
+    particular, a price point does not establish all intraminute venue evidence.
+    The native acceptance and operational writer must separately prove that.
+    """
+    receipt = _validate(checkpoint_bytes, observed_bytes, checkpoint_sha=checkpoint_sha,
+                        observed_sha=observed_sha, now_ms=now_ms, synthetic=synthetic)
+    base = parse(checkpoint_bytes, checkpoint_sha)
+    observed = parse(observed_bytes, observed_sha)
+    close = observed['recovery_close']
+    plan = dict(receipt, status='isolated-continuation-plan-only', proposed_states=[],
+                requires_current_venue=True, native_proposal_roundtrip=False)
+    # A current observed stop in either position is not permission to advance
+    # either incumbent clock. The whole pair is held for the native exit path.
+    if any(p['risk_observation'] != 'above-retained-thresholds' for p in receipt['positions']):
+        plan['status'] = 'current-risk-close-review-required'
+        return plan
+    for p in base['positions']:
+        prior = payload_state(p['payload'], base['last_observed_close'])
+        original = json.loads(p['payload'], object_pairs_hook=pairs)
+        original['old']['last_E'] = close
+        original['atr']['last_E'] = close
+        payload = json.dumps(original, sort_keys=True, allow_nan=False)
+        need(payload_state(payload, close) == prior, 'OUTAGE_PLAN_RISK_CHANGED')
+        plan['proposed_states'].append(dict(trade_id=p['trade_id'], binding=p['binding'],
+            account_row_sha=p['account_row_sha'], incumbent_hash=digest(p['payload'].encode()),
+            proposed_payload=payload, proposed_payload_sha=digest(payload.encode()),
+            original_last_close=base['last_observed_close'], proposed_active=close))
+    return plan
+
+
+def plan_current_incident(checkpoint_bytes, observed_bytes, *, checkpoint_sha, observed_sha):
+    """Real-clock native read-only continuation proposal for independent review."""
+    now = time.time_ns() // 1_000_000
+    plan = _continuation_plan(checkpoint_bytes, observed_bytes, checkpoint_sha=checkpoint_sha,
+                              observed_sha=observed_sha, now_ms=now, synthetic=False)
+    native_contract(checkpoint_bytes, checkpoint_sha)
+    from causal_exit_basis import Holding
+    for item in plan['proposed_states']:
+        try:
+            state = Holding.restore(item['proposed_payload'])
+            need(state.pack() == item['proposed_payload'], 'OUTAGE_PLAN_NATIVE_REFUSED')
+        except Exception as e:
+            raise IncidentRefused('OUTAGE_PLAN_NATIVE_REFUSED') from e
+    need(time.time_ns() // 1_000_000 < plan['gap']['end_exclusive'] + MINUTE, 'OUTAGE_OR_CURRENT_CLOCK')
+    plan['native_restore_proved'] = True
+    plan['native_proposal_roundtrip'] = bool(plan['proposed_states'])
+    return plan
+
+
+def _commit_dual_outage_proposal(db, plan, *, verify_context, now):
+    """Atomic native-risk checkpoint commit primitive, not an activation entry.
+
+    The native selected writer must independently establish signed incident
+    authorization, same account and current venue protection in verify_context.
+    This primitive never opens an account or touches trades, orders or intents.
+    Both CAS changes and both gap audit rows commit or neither does.
+    """
+    need(type(plan) is dict and plan.get('status') == 'isolated-continuation-plan-only'
+         and plan.get('activation_authorized') is False
+         and plan.get('native_restore_proved') is True
+         and plan.get('native_proposal_roundtrip') is True
+         and plan.get('ledger_writes') == plan.get('fills_created') == plan.get('historical_decisions_created') == 0
+         and callable(verify_context) and callable(now) and not db.in_transaction,
+         'OUTAGE_COMMIT_SCOPE')
+    states=plan.get('proposed_states');gap=plan.get('gap')
+    need(type(states) is list and len(states)==2 and type(gap) is dict
+         and len({x.get('trade_id') for x in states})==2, 'OUTAGE_COMMIT_SCOPE')
+    close=gap['end_exclusive']; first=gap['first_missing_close']
+    need(integer(close) and integer(first) and first%MINUTE==close%MINUTE==0
+         and close>first and gap['unobserved_minutes']==(close-first)//MINUTE,
+         'OUTAGE_COMMIT_GAP')
+    need(close <= now() < close+MINUTE, 'OUTAGE_OR_CURRENT_CLOCK')
+    verify_context()
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        db.execute('CREATE TABLE IF NOT EXISTS c11_paper_outage_resume_audit ('
+                   'trade_id INTEGER PRIMARY KEY,binding TEXT NOT NULL,payload TEXT NOT NULL)')
+        for state in states:
+            trade_id=state['trade_id']; binding=state['binding']; incumbent=state['incumbent_hash']; proposed=state['proposed_payload']
+            need(integer(trade_id) and hex64(binding) and hex64(incumbent) and hex64(state['account_row_sha'])
+                 and type(proposed) is str and digest(proposed.encode())==state['proposed_payload_sha']
+                 and state['original_last_close']==first-MINUTE and state['proposed_active']==close,'OUTAGE_COMMIT_SCOPE')
+            row=db.execute('SELECT binding,payload FROM c11_holding WHERE trade_id=?',(trade_id,)).fetchone()
+            need(row is not None and row[0]==binding and type(row[1]) is str and digest(row[1].encode())==incumbent,
+                 'OUTAGE_COMMIT_INCUMBENT_CHANGED')
+            prior=json.loads(row[1],object_pairs_hook=pairs);target=json.loads(proposed,object_pairs_hook=pairs)
+            need(payload_state(row[1],first-MINUTE)==payload_state(proposed,close),'OUTAGE_PLAN_RISK_CHANGED')
+            prior['old']['last_E']=close;prior['atr']['last_E']=close
+            need(prior==target,'OUTAGE_PLAN_RISK_CHANGED')
+            audit=json.dumps(dict(schema='c11-paper-outage-no-fill-v1',gap=gap,
+                checkpoint_evidence_sha=plan['checkpoint_evidence_sha'],observation_evidence_sha=plan['observation_evidence_sha'],
+                account_row_sha=state['account_row_sha'],incumbent_hash=incumbent,
+                proposed_payload_sha=state['proposed_payload_sha']),sort_keys=True,allow_nan=False)
+            inserted=db.execute('INSERT OR IGNORE INTO c11_paper_outage_resume_audit VALUES (?,?,?)',(trade_id,binding,audit))
+            need(inserted.rowcount==1,'OUTAGE_COMMIT_ALREADY_CONSUMED')
+            changed=db.execute('UPDATE c11_holding SET payload=? WHERE trade_id=? AND binding=? AND payload=?',
+                               (proposed,trade_id,binding,row[1]))
+            need(changed.rowcount==1,'OUTAGE_COMMIT_INCUMBENT_CHANGED')
+        verify_context()
+        need(close <= now() < close+MINUTE,'OUTAGE_OR_CURRENT_CLOCK')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

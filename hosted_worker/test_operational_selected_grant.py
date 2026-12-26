@@ -18,6 +18,79 @@ import paper_runtime
 
 
 class SelectedGrant(unittest.TestCase):
+    def test_stopped_outage_attestation_nonactivating(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        import stopped_outage_attestation as att
+        release, owner = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        def pub(key): return key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        def sha(raw): return sha256(raw).hexdigest()
+        def h(name): return sha(name.encode())
+        grant={key:h(key) for key in selected.HASH_FIELDS}
+        grant.update({key:[17,i] for i,key in enumerate(selected.ID_FIELDS,1)})
+        grant.update(schema=selected.SCHEMA,epoch='a'*32,role='candidate',wallet_usdt=1000,dry_run=True,
+                     held_count=2,issued_ms=1000,expires_ms=60_000,publication=[2,3,4,5],generation_floor=27)
+        body=canonical(grant); gsha=sha(body)
+        role=canonical({k:grant[k] for k in ('epoch','role','install_sha','reservation_sha','runtime','catalog','scope_digest','state','ledger','journal','writer','control','old_image')}|{'schema':'C11_OPERATIONAL_SAME_ACCOUNT_ROLE_V1'})
+        boot=canonical({k:grant[k] for k in selected.BOOT_FIELDS}|{'schema':'C11_OPERATIONAL_SAME_ACCOUNT_OWNER_BOOT_V1','grant_sha':gsha})
+        local=dict(pid_namespace=[4,8],net_namespace=[4,9],cgroup_namespace=[4,10],start_ticks=222)
+        cg='0::/docker/'+grant['cid']+'\n'; challenge=h('fresh challenge')
+        instance=canonical({k:grant[k] for k in selected.INSTANCE_BINDINGS}|local|dict(schema=selected.INSTANCE_SCHEMA,grant_sha=gsha,host=h('host'),host_pid=1201,host_cgroup=cg,daemon=[7,6],challenge=challenge,issued_ms=1200,expires_ms=8000))
+        stop={k:grant[k] for k in att.IDENTITIES}|dict(cid=grant['prior_cid'],image=grant['old_image'],running=False,pid=0,restart_policy='no',writer_count=0,unconfirmed_intents=0,observed_ms=1150)
+        stop_raw=canonical(stop)
+        inert=local|dict(cid=grant['cid'],image=grant['image'],instance_sha=sha(instance),challenge=challenge,inert=True,state_opened=False,writer_count=0,observed_ms=1250)
+        inert_raw=canonical(inert)
+        evidence=dict(inert_observation_sha=sha(inert_raw),checkpoint_sha=h('checkpoint'),backup_sha=grant['backup_sha'],venue_receipt_sha=h('venue'),stopped_observation_sha=sha(stop_raw),outage_evidence_sha=h('outage'))
+        args=dict(grant_raw=body,grant_signature=release.sign(selected.DOMAIN+body),role_raw=role,role_signature=release.sign(selected.ENROLLMENT_DOMAIN+role),role_policy_signature=owner.sign(selected.POLICY_ENROLLMENT_DOMAIN+role),approved_role_sha=sha(role),boot_raw=boot,boot_signature=owner.sign(selected.BOOT_DOMAIN+boot),instance_raw=instance,instance_signature=owner.sign(selected.INSTANCE_DOMAIN+instance),release_key=pub(release),policy_key=pub(owner),expected={k:grant[k] for k in ('install_sha','reservation_sha','runtime','catalog','role','scope_digest')},cgroup=cg,local=local,expected_host=h('host'),expected_daemon=[7,6],challenge=challenge,now=1500,observed_stopped_raw=stop_raw,observed_inert_raw=inert_raw,expected_evidence=evidence)
+        row=evidence|dict(schema=att.SCHEMA,grant_sha=gsha,boot_sha=sha(boot),role_sha=sha(role),instance_sha=sha(instance),challenge=challenge,issued_ms=1300,expires_ms=7000)
+        def verify(rec=row,overrides=None,rd=att.RELEASE_DOMAIN,od=att.OWNER_DOMAIN):
+            raw=canonical(rec)
+            return att.verify_stopped_outage_attestation(raw,release.sign(rd+raw),owner.sign(od+raw),**(args|(overrides or {})))
+        result=verify();self.assertFalse(result['activation_authorized']);self.assertEqual(result['ledger_writes'],0);self.assertFalse(result['venue_provenance_proved'])
+        for k in (*att.EVIDENCE_FIELDS,'grant_sha','boot_sha','role_sha','instance_sha','challenge'):
+            with self.subTest(field=k),self.assertRaises(Hold): verify(row|{k:h('foreign')})
+        for k,v in (('running',True),('pid',1),('restart_policy','always'),('writer_count',1),('unconfirmed_intents',1),('cid',grant['cid']),('image',grant['image']),('ledger',[18,99]),('observed_ms',1201)):
+            bad=canonical(stop|{k:v}); e=evidence|{'stopped_observation_sha':sha(bad)}
+            with self.subTest(stopped=k),self.assertRaises(Hold): verify(row|e,{'expected_evidence':e,'observed_stopped_raw':bad})
+        for k,v in (('inert',False),('state_opened',True),('writer_count',1),('cid',grant['prior_cid']),('start_ticks',223),('observed_ms',1301)):
+            bad=canonical(inert|{k:v}); e=evidence|{'inert_observation_sha':sha(bad)}
+            with self.subTest(inert=k),self.assertRaises(Hold): verify(row|e,{'expected_evidence':e,'observed_inert_raw':bad})
+        for drift in ({'now':7000},{'local':local|{'start_ticks':223}},{'expected_evidence':evidence|{'venue_receipt_sha':h('foreign')}},{'policy_key':pub(release)}):
+            with self.subTest(drift=tuple(drift)),self.assertRaises(Hold): verify(overrides=drift)
+        with self.assertRaises(Hold): verify(rd=selected.DOMAIN)
+        with self.assertRaises(Hold): verify(od=selected.BOOT_DOMAIN)
+        with self.assertRaises(Hold): verify(row|{'extra':True})
+
+        # Actual detached signature verification at the proposed entry seam.
+        # The native planner is a synthetic test double here; its existing
+        # packaged native Holding test remains independent. There is no venue
+        # attestor or real account in this test.
+        from stopped_outage_entry_preflight import preflight_stopped_outage_entry, CHAIN_FIELDS
+        import operational_outage_supplement as sup
+        from bridge_protocol import Refused
+        from v4_entry import run_locked
+        checkpoint_bytes=b'synthetic checkpoint bytes'; observed_bytes=b'synthetic observed bytes'
+        entry_evidence=evidence|{'checkpoint_sha':sha(checkpoint_bytes)}
+        commitment={'schema':'C11_OUTAGE_ENTRY_EVIDENCE_COMMITMENT_V1','observed_sha':sha(observed_bytes),**{k:v for k,v in entry_evidence.items() if k!='outage_evidence_sha'}}
+        entry_evidence['outage_evidence_sha']=sha(canonical(commitment))
+        stopped_raw=canonical(row|entry_evidence)
+        supplement_raw=canonical({k:grant[k] for k in sup.SCOPE}|dict(schema=sup.SCHEMA,grant_sha=gsha,owner_boot_sha=sha(boot),owner_instance_sha=sha(instance),role_sha=sha(role),outage_evidence_sha=entry_evidence['outage_evidence_sha'],issued_ms=1300,expires_ms=7000))
+        packet=dict(chain={k:args[k] for k in CHAIN_FIELDS},supplement=supplement_raw,supplement_release_signature=release.sign(sup.RELEASE_DOMAIN+supplement_raw),supplement_owner_signature=owner.sign(sup.OWNER_DOMAIN+supplement_raw),attestation=stopped_raw,attestation_release_signature=release.sign(att.RELEASE_DOMAIN+stopped_raw),attestation_owner_signature=owner.sign(att.OWNER_DOMAIN+stopped_raw),observed_stopped_raw=stop_raw,observed_inert_raw=inert_raw,expected_evidence=entry_evidence,checkpoint_bytes=checkpoint_bytes,observed_bytes=observed_bytes,checkpoint_sha=sha(checkpoint_bytes),observed_sha=sha(observed_bytes))
+        plan=dict(native_restore_proved=True,activation_authorized=False,ledger_writes=0,checkpoint_evidence_sha=sha(checkpoint_bytes),observation_evidence_sha=sha(observed_bytes))
+        def no_state(): self.fail('PaperState opened before actual venue provenance')
+        with patch('stopped_outage_entry_preflight.time.time_ns',return_value=1500*1000000),patch('paper_incident_validation.plan_current_incident',return_value=plan) as planner:
+            for bad in ({'checkpoint_bytes':b'foreign'},{'observed_bytes':b'foreign'},{'supplement_owner_signature':b'wrong'},{'attestation_release_signature':b'wrong'},{'expected_evidence':entry_evidence|{'venue_receipt_sha':h('foreign')}}):
+                with self.subTest(entry_drift=tuple(bad)),self.assertRaises((Hold,Refused,ValueError)):
+                    run_locked(None,None,no_state,None,None,None,None,None,outage_startup=packet|bad)
+            planner.assert_not_called()
+            with self.assertRaisesRegex(Refused,'C11_OUTAGE_CURRENT_VENUE_PROVENANCE_UNAVAILABLE'):
+                run_locked(None,None,no_state,None,None,None,None,None,outage_startup=packet)
+            planner.assert_called_once()
+        # Even a future preflight accidentally returning cannot open native state.
+        with patch('stopped_outage_entry_preflight.preflight_stopped_outage_entry',return_value=True):
+            with self.assertRaisesRegex(Refused,'C11_OUTAGE_ACTIVATION_NOT_ENROLLED'):
+                run_locked(None,None,no_state,None,None,None,None,None,outage_startup=packet)
+
     def test_signed_exact_instance_and_role_not_hidden_namespace(self):
         # The real packaged runtime has this reviewed cryptography dependency.
         from cryptography.hazmat.primitives import serialization

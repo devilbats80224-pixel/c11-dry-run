@@ -73,4 +73,79 @@ class TestIncident(unittest.TestCase):
         with self.assertRaisesRegex(IncidentRefused,'EVIDENCE_PIN'):
             _validate(bb,oo,checkpoint_sha='0'*64,observed_sha=h(oo),now_ms=now,synthetic=True)
 
+
+    def test_outage_continuation_plan_preserves_risk_and_marks_gap(self):
+        from paper_incident_validation import _continuation_plan
+        b,o,now=fixture();o['positions'][1]['price']=106.
+        before=copy.deepcopy((b,o));bb,oo=encode(b),encode(o)
+        r=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+        self.assertEqual((b,o),before)
+        self.assertEqual(r['status'],'isolated-continuation-plan-only')
+        self.assertFalse(r['activation_authorized']);self.assertFalse(r['native_restore_proved'])
+        self.assertEqual(r['gap'],{'first_missing_close':b['first_missing_close'],'end_exclusive':o['recovery_close'],'unobserved_minutes':9})
+        self.assertEqual(len(r['proposed_states']),2)
+        for base,proposal in zip(b['positions'],r['proposed_states']):
+            old=json.loads(base['payload']);new=json.loads(proposal['proposed_payload'])
+            self.assertEqual(proposal['incumbent_hash'],h(base['payload'].encode()))
+            self.assertEqual(new['old'].pop('last_E'),o['recovery_close']);self.assertEqual(new['atr'].pop('last_E'),o['recovery_close'])
+            old['old'].pop('last_E');old['atr'].pop('last_E');self.assertEqual(new,old)
+        self.assertEqual((r['historical_decisions_created'],r['fills_created'],r['ledger_writes']),(0,0,0))
+
+    def test_outage_continuation_plan_no_rebase_if_any_current_stop(self):
+        from paper_incident_validation import _continuation_plan
+        b,o,now=fixture();bb,oo=encode(b),encode(o)
+        r=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+        self.assertEqual(r['status'],'current-risk-close-review-required')
+        self.assertEqual(r['proposed_states'],[]);self.assertFalse(r['activation_authorized'])
+        with self.assertRaisesRegex(IncidentRefused,'OUTAGE_OR_CURRENT_CLOCK'):
+            _continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now+MINUTE,synthetic=True)
+
+
+    def test_atomic_dual_proposal_rolls_back_on_second_incumbent_or_audit_drift(self):
+        import sqlite3
+        from paper_incident_validation import _commit_dual_outage_proposal
+        b,o,now=fixture();o['positions'][1]['price']=106.;bb,oo=encode(b),encode(o)
+        from paper_incident_validation import _continuation_plan
+        plan=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+        # This is an in-memory transaction unit test, not a signed grant or
+        # venue authorization. The runtime caller must provide these checks.
+        plan['native_restore_proved']=plan['native_proposal_roundtrip']=True
+        for drift in (False,True):
+            db=sqlite3.connect(':memory:');db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT,payload TEXT)')
+            for p in b['positions']:db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(p['trade_id'],p['binding'],p['payload'] if not(drift and p['trade_id']==2) else 'changed'))
+            db.commit();before=db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall(); checks=[]
+            def verify():checks.append(1)
+            if drift:
+                with self.assertRaises(IncidentRefused):_commit_dual_outage_proposal(db,plan,verify_context=verify,now=lambda:now)
+                self.assertEqual(db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall(),before)
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='c11_paper_outage_resume_audit'").fetchone())
+            else:
+                _commit_dual_outage_proposal(db,plan,verify_context=verify,now=lambda:now)
+                self.assertEqual(len(checks),2)
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM c11_paper_outage_resume_audit').fetchone(),(2,))
+                self.assertEqual([x[0] for x in db.execute('SELECT payload FROM c11_holding ORDER BY trade_id')],[x['proposed_payload'] for x in plan['proposed_states']])
+                after=db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall()
+                with self.assertRaises(IncidentRefused):_commit_dual_outage_proposal(db,plan,verify_context=verify,now=lambda:now)
+                self.assertEqual(db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall(),after)
+            db.close()
+
+
+    def test_atomic_dual_commit_never_survives_lost_context_or_clock(self):
+        import sqlite3
+        from paper_incident_validation import _commit_dual_outage_proposal,_continuation_plan
+        for stale in (False,True):
+            b,o,now=fixture();o['positions'][1]['price']=106.;bb,oo=encode(b),encode(o)
+            plan=_continuation_plan(bb,oo,checkpoint_sha=h(bb),observed_sha=h(oo),now_ms=now,synthetic=True)
+            plan['native_restore_proved']=plan['native_proposal_roundtrip']=True
+            db=sqlite3.connect(':memory:');db.execute('CREATE TABLE c11_holding(trade_id INTEGER PRIMARY KEY,binding TEXT,payload TEXT)')
+            for x in b['positions']:db.execute('INSERT INTO c11_holding VALUES (?,?,?)',(x['trade_id'],x['binding'],x['payload']))
+            db.commit();before=db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall();checks=[]
+            def verify():
+                checks.append(1)
+                if len(checks)==2 and not stale:raise IncidentRefused('SYNTHETIC_WRITER_LOST')
+            with self.assertRaisesRegex(IncidentRefused,'OUTAGE_OR_CURRENT_CLOCK' if stale else 'SYNTHETIC_WRITER_LOST'):
+                _commit_dual_outage_proposal(db,plan,verify_context=verify,now=lambda:now+MINUTE if stale and len(checks)==2 else now)
+            self.assertEqual(db.execute('SELECT * FROM c11_holding ORDER BY trade_id').fetchall(),before)
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='c11_paper_outage_resume_audit'").fetchone());db.close()
+
 if __name__=='__main__': unittest.main()
