@@ -37,6 +37,20 @@ class Tests(unittest.TestCase):
         self.check(Readiness.READY_HISTORICAL,c,m,p)
         self.check(Readiness.MODEL_TRAINING_TEMPORAL_HELD,c,replace(m,training_features_visible_proved=False),p)
         self.check(Readiness.FOREIGN_OR_STALE,c,replace(m,training_complete_ms=self.d),p)
+    def test_roster_spells_first_return_and_gap(self):
+        from audit_temporal_readiness import roster_spells
+        d=self.d
+        def clock(e,syms):
+            return {"decision_E":e,"source_T":e-MODELED_OI_DELAY,"candidates":[{"symbol":s} for s in syms]}
+        clocks=[clock(d,["X"]),clock(d+5*MINUTE,["Y"]),clock(d+10*MINUTE,["X"])]
+        spells, counts, initial=roster_spells(clocks)
+        self.assertEqual(initial,{"X"})
+        self.assertEqual(counts,{"X":2,"Y":1})
+        self.assertEqual(spells["X",d+10*MINUTE],(d+10*MINUTE,2,d))
+        with self.assertRaisesRegex(ValueError,"noncontiguous roster"):
+            roster_spells([clocks[0],clocks[2]])
+        with self.assertRaisesRegex(ValueError,"duplicate roster"):
+            roster_spells([clock(d,["X","X"])])
     def test_dense_design_and_maturity(self):
         self.assertEqual([False]*4+[True],[modeled_dense_alignment(self.d+i*MINUTE) for i in range(5)])
         for i in range(5):

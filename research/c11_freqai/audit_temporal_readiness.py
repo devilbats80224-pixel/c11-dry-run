@@ -19,6 +19,24 @@ def checked(path,digest):
     if hashlib.sha256(b).hexdigest()!=digest: raise ValueError("source hash mismatch")
     return json.loads(b)
 
+def roster_spells(clocks):
+    spell={};last={};start={};number=collections.Counter();initial=set()
+    previous=None
+    for j,r in enumerate(clocks):
+        E=r["decision_E"];T=r["source_T"]
+        if E-T!=MODELED_OI_DELAY:raise ValueError("modeled roster clock")
+        present={v["symbol"] for v in r["candidates"]}
+        if len(present)!=len(r["candidates"]):raise ValueError("duplicate roster")
+        if j==0:initial=present.copy()
+        elif previous is None or E-previous!=5*MINUTE:raise ValueError("noncontiguous roster")
+        previous=E
+        for sym in present:
+            if sym not in last or last[sym]!=j-1:
+                start[sym]=E;number[sym]+=1
+            spell[sym,E]=(start[sym],number[sym],T)
+            last[sym]=j
+    return spell,number,initial
+
 def audit(root):
     scores=checked(root/"dec20-22-native-freqai-tail-size-scores.owner.json",SCORES)
     panel=checked(root/"dec20-22-causal-preoffer-panel.owner.json",PANEL)
@@ -37,20 +55,7 @@ def audit(root):
             if k in native or proof["identity"]["symbol"]!=r["symbol"]:
                 raise ValueError("native duplicate/foreign")
             native[k]=(r,digest)
-    spell={};last={};start={};number=collections.Counter();initial=set()
-    for j,r in enumerate(roster["clocks"]):
-        E=r["decision_E"];T=r["source_T"]
-        if E-T!=MODELED_OI_DELAY:raise ValueError("modeled roster clock")
-        present={v["symbol"] for v in r["candidates"]}
-        if len(present)!=len(r["candidates"]):raise ValueError("duplicate roster")
-        if j==0:initial=present.copy()
-        elif E-prev!=5*MINUTE:raise ValueError("noncontiguous roster")
-        prev=E
-        for sym in present:
-            if sym not in last or last[sym]!=j-1:
-                start[sym]=E;number[sym]+=1
-            spell[sym,E]=(start[sym],number[sym],T)
-            last[sym]=j
+    spell,number,initial=roster_spells(roster["clocks"])
     output=[];seen=set()
     for r in scores["rows"]:
         sym,E=r["symbol"],r["candidate_E"];k=sym,E
