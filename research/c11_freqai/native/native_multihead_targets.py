@@ -30,3 +30,22 @@ def configure_multihead(config):
     cfg['freqai']['feature_parameters']['label_period_candles']=241
     cfg['freqai']['model_training_parameters'].update(n_estimators=32,num_leaves=7,max_depth=3)
     return cfg
+
+def bind_c11_features(frame,panel,keys):
+    """Exact candle-date join; no future-aware reindex/interpolation.
+    Each panel row already carries the independently validated closed-minute
+    feature observation. Missing rows stay missing for FreqAI's quality gate.
+    """
+    keys=list(keys)
+    if 'date' in keys or not keys or len(keys)!=len(set(keys)) or set(panel)!=set(['date',*keys]):raise ValueError('causal feature schema')
+    pdts=pd.to_datetime(panel.date,utc=True,errors='raise')
+    fdt=pd.to_datetime(frame.date,utc=True,errors='raise')
+    if pdts.duplicated().any() or fdt.duplicated().any():raise ValueError('duplicate causal dates')
+    p=panel.copy();p.index=pd.DatetimeIndex(pdts)
+    o=frame.copy();idx=pd.DatetimeIndex(fdt)
+    for k in keys:
+        if not isinstance(k,str) or k.startswith(('&','%')):raise ValueError('invalid feature key')
+        v=pd.to_numeric(p[k],errors='raise')
+        if np.isinf(v.to_numpy(dtype=float)).any():raise ValueError('infinite feature')
+        o['%-c11-'+k]=v.reindex(idx).to_numpy(dtype=float)
+    return o
