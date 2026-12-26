@@ -114,3 +114,16 @@ assert result.fresh_trail_touch is None
 assert result.state.floor()==104. and not result.state.queue()
 assert reader._resume_context is None
 print('C11_PAPER_CURRENT_RISK_RESUME_WIRED_TO_NATIVE_HOLDING')
+
+# A separate outage incident never applies ReviewedHeldResume or writes a ledger.
+from paper_incident_validation import native_contract, IncidentRefused
+import json
+incident_checkpoint=json.dumps({'last_observed_close':old.old.last_E,'positions':[{'payload':old.pack()},{'payload':old.pack()}]},sort_keys=True).encode()
+native_contract(incident_checkpoint,sha256(incident_checkpoint).hexdigest())
+try:
+    native_contract(incident_checkpoint,'0'*64)
+except IncidentRefused:
+    pass
+else:
+    raise AssertionError('unbound incident checkpoint accepted')
+print('C11_INCIDENT_NATIVE_HOLDING_VALIDATION_NO_ACTIVATION')
