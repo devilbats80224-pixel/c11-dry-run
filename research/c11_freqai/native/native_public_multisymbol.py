@@ -7,8 +7,8 @@ from typing import Any
 IMAGE = 'freqtradeorg/freqtrade@sha256:6a055c850e90738427eacac8697e102c39509542280cbba31fb65017f59a5162'
 DEFAULT_SYMBOLS = ('AKEUSDT', 'BATUSDT', 'EVAAUSDT', 'INITUSDT', 'LAUSDT')
 TIMEFRAMES = ('1m', '5m', '15m')
-THRESHOLD_PIN = 'a14dc496b376f9eac475c7d4d644199c85fa16d4b3c30878f064aeb7ea4d2cf4'
-CODE_PINS = {'run_native_causal.py':'3092af0115df091c485a63b242524fff64df2feccff447b418b54157e89c1429',
+THRESHOLD_PIN = '6f6d101a5a528684b8042aa27deaacb6a032f11dbb8894856a60f5483203458a'
+CODE_PINS = {'run_native_causal.py':'97106e581a642998ebd30acd73aa6580ea846f834b70552dcd9b2e909b2a844b',
              'c11_freqai_strategy.py':'bfa2359d58f2f7298d57c2d8d6a5ccc463110b1f6691a6f4c2a7b985c7e5865e'}
 
 

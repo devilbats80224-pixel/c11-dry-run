@@ -1,5 +1,5 @@
 import unittest
-from native_futures_threshold_probe import funding_rows,market_from_snapshot
+from native_futures_threshold_probe import funding_rows,market_from_snapshot,parsed_futures_tiers
 
 class TestNativeFutureProbe(unittest.TestCase):
     def setUp(self):
@@ -20,4 +20,14 @@ class TestNativeFutureProbe(unittest.TestCase):
         with self.assertRaises(ValueError):market_from_snapshot(pair,{'records':{pair:r}},{})
         r['swap']=False
         with self.assertRaises(ValueError):market_from_snapshot(pair,{'records':{pair:r}},{pair:[{}]})
+    def test_native_maintenance_projection(self):
+        pair='AAA/USDT:USDT';r={'minNotional':0,'maxNotional':1000,'maintenanceMarginRate':.01,'maxLeverage':10,'info':{'cum':'3.5'}}
+        class Native:
+            def parse_leverage_tier(self,row):return {k:row[k] for k in ('minNotional','maxNotional','maintenanceMarginRate','maxLeverage')}|{'maintAmt':float(row['info']['cum'])}
+        self.assertEqual(parsed_futures_tiers(Native(),pair,{pair:[r]})[0]['maintAmt'],3.5)
+        class Broken:
+            def parse_leverage_tier(self,row):return row
+        with self.assertRaises(ValueError):parsed_futures_tiers(Broken(),pair,{pair:[r]})
+        r['info']={}
+        with self.assertRaises(ValueError):parsed_futures_tiers(Native(),pair,{pair:[r]})
 if __name__=='__main__':unittest.main()

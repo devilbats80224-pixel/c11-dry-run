@@ -52,6 +52,20 @@ def market_from_snapshot(pair,metadata,tiers):
             'linear':True,'inverse':False,'contractSize':r['contractSize'],'precision':r['precision'],'limits':r['limits'],
             'maker':FEE,'taker':FEE,'info':{}}
 
+def parsed_futures_tiers(exchange,pair,tiers):
+    """Use the installed native parser, exactly like fill_leverage_tiers."""
+    raw=tiers[pair];parsed=[]
+    for tier in raw:
+        amount=tier.get('info',{}).get('cum')
+        if amount is None or not math.isfinite(float(amount)) or float(amount)<0:raise ValueError('missing exact maintenance amount')
+        value=exchange.parse_leverage_tier(tier)
+        expected={k:tier[k] for k in ('minNotional','maxNotional','maintenanceMarginRate','maxLeverage')}
+        expected['maintAmt']=float(amount)
+        if value!=expected:raise ValueError('native tier projection mismatch')
+        parsed.append(value)
+    if not parsed or parsed[0]['minNotional']!=0:raise ValueError('unbound base leverage tier')
+    return parsed
+
 def main():
     from freqtrade.enums import RunMode,TradingMode,MarginMode
     from freqtrade.exchange.binance import Binance
@@ -91,7 +105,7 @@ def main():
     config['datadir'].mkdir(exist_ok=True)
     exchange=Binance(config,validate=False,load_leverage_tiers=False)
     try:
-        exchange._markets={pair:market};exchange._api.set_markets([market]);exchange._api_async.set_markets([market]);exchange._leverage_tiers={pair:tiers[pair]}
+        exchange._markets={pair:market};exchange._api.set_markets([market]);exchange._api_async.set_markets([market]);exchange._leverage_tiers={pair:parsed_futures_tiers(exchange,pair,tiers)}
         bt=Backtesting(config,exchange=exchange);bt._set_strategy(bt.strategylist[0]);bt.strategy.prediction_threshold.value=0.0
         # Native funding calculation keeps exact millisecond payment times.
         # Call every minute and on close, so observed 4h/8h schedules aren't

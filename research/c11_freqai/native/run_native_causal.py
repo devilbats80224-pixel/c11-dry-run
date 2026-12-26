@@ -1,5 +1,6 @@
 """Native FreqAI rolling model on explicit read-only OHLCV input; no exchange."""
 import argparse, hashlib, json
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
@@ -32,13 +33,19 @@ def synthetic_frames():
         config[tf]=f
     return config
 
+def decimal_volume_sum(values):
+    # Exchange decimal quantities serialized as binary floats are summed in
+    # their canonical decimal representation, then converted once. Exact
+    # equality is still mandatory; no floating tolerance is introduced.
+    return float(sum((Decimal(str(v)) for v in values),Decimal(0)))
+
 def verify_multiscale(frames):
     base=frames['1m'].set_index('date');counts={}
     fields=['open','high','low','close','volume']
     for tf,n in [('5m',5),('15m',15)]:
         grouped=base.resample(f'{n}min',label='left',closed='left')
         complete=grouped.size()==n
-        aggregate=grouped.agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum'}).loc[complete]
+        aggregate=grouped.agg({'open':'first','high':'max','low':'min','close':'last','volume':decimal_volume_sum}).loc[complete]
         if len(aggregate)==0:raise ValueError('no complete multiscale source')
         original=frames[tf].set_index('date').reindex(aggregate.index)
         if original[fields].isna().any().any() or not np.equal(aggregate[fields].to_numpy(),original[fields].to_numpy()).all():

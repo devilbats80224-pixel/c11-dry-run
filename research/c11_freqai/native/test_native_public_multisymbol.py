@@ -35,4 +35,10 @@ class TestNativePublicMultisymbol(unittest.TestCase):
         with self.assertRaises(ValueError):validate_result(r,p,r['period'])
         r['synthetic']=False;r['actual_c11_wallet_evaluation']=True
         with self.assertRaises(ValueError):validate_result(r,p,r['period'])
+    def test_decimal_volume_exact_no_tolerance(self):
+        import ast
+        from decimal import Decimal
+        src=Path(__file__).with_name('run_native_causal.py');node=next(n for n in ast.parse(src.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='decimal_volume_sum')
+        env={'Decimal':Decimal};exec(compile(ast.Module(body=[node],type_ignores=[]),str(src),'exec'),env)
+        f=env['decimal_volume_sum'];self.assertNotEqual(sum([.1,.2]),.3);self.assertEqual(f([.1,.2]),.3);self.assertNotEqual(f([.1,.20000001]),.3)
 if __name__=='__main__':unittest.main()
