@@ -62,3 +62,5 @@ PR 的既有必過工作會跑 `ruff check .`（全庫 Python 語法與未定義
 `pyright --project pyrightconfig.json`（目前指定的CI 放行、公開檔案檢查、封存驗證及映像啟動檢查模組，並非全庫）。
 本機使用 Ruff 0.17.6 與 Pyright 1.1.414 即可重跑。擴大型別檢查範圍時請更新
 `pyrightconfig.json`，不要用型別檢查取代既有測試或 Docker 驗證。
+
+Independent stopped A1 plan and Nautilus public research modules: see [repository consolidation and provenance](docs/c11-repository-consolidation.md). No runtime or deployment authorization is granted.

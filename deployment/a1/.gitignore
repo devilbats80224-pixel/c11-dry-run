@@ -1,0 +1,11 @@
+.env
+.env.*
+*.db
+*.sqlite*
+*.pem
+*.key
+*.tar*
+*.zip
+*.log
+__pycache__/
+private/

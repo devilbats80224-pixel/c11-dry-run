@@ -1,0 +1,206 @@
+{
+  "schema": "c11-independent-module-consolidation-v1",
+  "baseCommit": "3d09a5a5158602686db5d210e42278aa0211f613",
+  "components": [
+    {
+      "repository": "https://github.com/devilbats80224-pixel/c11-a1-deploy",
+      "sourceCommit": "415702b611e25e6bf28dfb0c6ea6b924ea67a44c",
+      "sourceTree": "00ba2cbd93edd4d3c36bd1457089caa6e043a667",
+      "reviewState": "merged upstream main",
+      "license": "No license file declared upstream; no new grant asserted.",
+      "paths": [
+        {
+          "path": "deployment/a1/.github/workflows/check.yml",
+          "upstreamPath": ".github/workflows/check.yml",
+          "sourceBlob": "0e55f1b1688fdb765b8a9baad0c664b61357101b",
+          "sourceSha256": "fad67c7fff34d9c7aebbcd5601dabe8663368aa70bbf462b5869124454dcde89",
+          "currentSha256": "fad67c7fff34d9c7aebbcd5601dabe8663368aa70bbf462b5869124454dcde89"
+        },
+        {
+          "path": "deployment/a1/.gitignore",
+          "upstreamPath": ".gitignore",
+          "sourceBlob": "a1d72650b5a5483bb8f3b893ceddb00e8bd308d3",
+          "sourceSha256": "2171cc17fd6c7467b47554ade412435f33fcebf76c917452ceafe51bc27f994a",
+          "currentSha256": "2171cc17fd6c7467b47554ade412435f33fcebf76c917452ceafe51bc27f994a"
+        },
+        {
+          "path": "deployment/a1/README.md",
+          "upstreamPath": "README.md",
+          "sourceBlob": "2641024ee328c18cc55e5f69586f63f41749f934",
+          "sourceSha256": "3692e92e2f2446f479537a2f560fe43999b358de4e39f54a83db6df0edc95d21",
+          "currentSha256": "3692e92e2f2446f479537a2f560fe43999b358de4e39f54a83db6df0edc95d21"
+        },
+        {
+          "path": "deployment/a1/launch_plan.py",
+          "upstreamPath": "launch_plan.py",
+          "sourceBlob": "3851a3a88d1614bf396909f4e7b613de3e1b9a2c",
+          "sourceSha256": "e861a33284d38cbab8374d7e5bd20b705bee77246d076a6ff88affe79851dbd9",
+          "currentSha256": "e861a33284d38cbab8374d7e5bd20b705bee77246d076a6ff88affe79851dbd9"
+        },
+        {
+          "path": "deployment/a1/test_launch_plan.py",
+          "upstreamPath": "test_launch_plan.py",
+          "sourceBlob": "8308d26b005d4ce3e055153bc247eb723b21b9f6",
+          "sourceSha256": "5a6af89c4c3cd54df43eac2201e64772f941bd6c650f6965db0e376686902476",
+          "currentSha256": "5a6af89c4c3cd54df43eac2201e64772f941bd6c650f6965db0e376686902476"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/devilbats80224-pixel/c11-nautilus-marketdata-lab",
+      "sourceCommit": "49647be7ae82f15dddf11cf382660631ecf0d7b6",
+      "sourceTree": "e73739bf53d668a15601a1730368e60295fd30c2",
+      "reviewState": "open upstream PR 4, historical research only",
+      "license": "No license file declared upstream; no new grant asserted.",
+      "paths": [
+        {
+          "path": "research/nautilus-marketdata/.github/workflows/marketdata.yml",
+          "upstreamPath": ".github/workflows/marketdata.yml",
+          "sourceBlob": "250a11efa2c5f1c088ced5f8fd5b037ea803238b",
+          "sourceSha256": "1bbe98f27509629b8274222512dfeb0954ad7d5a7dd4422632e74970733dd069",
+          "currentSha256": "1bbe98f27509629b8274222512dfeb0954ad7d5a7dd4422632e74970733dd069"
+        },
+        {
+          "path": "research/nautilus-marketdata/.gitignore",
+          "upstreamPath": ".gitignore",
+          "sourceBlob": "ba2c8ebfe740e96962946f51af86c69699175c51",
+          "sourceSha256": "494b714adf240f87acb157a8c997454d08118178d1dac01b76670647e42898ec",
+          "currentSha256": "494b714adf240f87acb157a8c997454d08118178d1dac01b76670647e42898ec"
+        },
+        {
+          "path": "research/nautilus-marketdata/README.md",
+          "upstreamPath": "README.md",
+          "sourceBlob": "8a79d0f947be18fcf4195415b429c5b02b8a9a99",
+          "sourceSha256": "911c067b705cf43a9fa4697b5c9daac2a03144085f11806552446e5f81448c2f",
+          "currentSha256": "911c067b705cf43a9fa4697b5c9daac2a03144085f11806552446e5f81448c2f"
+        },
+        {
+          "path": "research/nautilus-marketdata/c11_tape.py",
+          "upstreamPath": "c11_tape.py",
+          "sourceBlob": "842fa9dd2c722337534d3076f30efa47948f5831",
+          "sourceSha256": "19d91e046f4903c1f12623edb9aa9dc32c22dd040d6a3e14471a3f4d28c68abb",
+          "currentSha256": "19d91e046f4903c1f12623edb9aa9dc32c22dd040d6a3e14471a3f4d28c68abb"
+        },
+        {
+          "path": "research/nautilus-marketdata/c11_verdict_probe.py",
+          "upstreamPath": "c11_verdict_probe.py",
+          "sourceBlob": "b2c90b330de43b1bf704cf3bba42ae198ddb9174",
+          "sourceSha256": "db73cee0ebbbcab23e837d2547d70b1517e810b27f1b3ca64201c654313e768c",
+          "currentSha256": "db73cee0ebbbcab23e837d2547d70b1517e810b27f1b3ca64201c654313e768c"
+        },
+        {
+          "path": "research/nautilus-marketdata/fixtures/binance-public.json",
+          "upstreamPath": "fixtures/binance-public.json",
+          "sourceBlob": "d39439cddf25c1447642b00ca014766b7407525e",
+          "sourceSha256": "1fc20ac30b08f5258a4c115263335b4685c2a44b0a636b8bf916708c43522453",
+          "currentSha256": "1fc20ac30b08f5258a4c115263335b4685c2a44b0a636b8bf916708c43522453"
+        },
+        {
+          "path": "research/nautilus-marketdata/fixtures/fetch_public.py",
+          "upstreamPath": "fixtures/fetch_public.py",
+          "sourceBlob": "bc4a627d7553353ff6f11c9138fea798e4a53b5e",
+          "sourceSha256": "f7a590cf74ce1bb9ac03ec279b6d428cbe79e65f6e2525ca69049383ff9123fc",
+          "currentSha256": "f7a590cf74ce1bb9ac03ec279b6d428cbe79e65f6e2525ca69049383ff9123fc"
+        },
+        {
+          "path": "research/nautilus-marketdata/live_pair.py",
+          "upstreamPath": "live_pair.py",
+          "sourceBlob": "5e4671b9c869c7eae801352c08fe20f031dead4f",
+          "sourceSha256": "98773fb0ea8485f7cdec1a8ff83f4aba9f0791b52e33dd99410b77b9cf768dab",
+          "currentSha256": "98773fb0ea8485f7cdec1a8ff83f4aba9f0791b52e33dd99410b77b9cf768dab"
+        },
+        {
+          "path": "research/nautilus-marketdata/oi20_c11_reader.py",
+          "upstreamPath": "oi20_c11_reader.py",
+          "sourceBlob": "07cb535ab1a02e847b0181f27ecb17101a1c6bcb",
+          "sourceSha256": "18128bffb69b35207054ed56e54dfa064d4c4e0bbcce5ea5407c66e4f65c5e0d",
+          "currentSha256": "18128bffb69b35207054ed56e54dfa064d4c4e0bbcce5ea5407c66e4f65c5e0d"
+        },
+        {
+          "path": "research/nautilus-marketdata/oi20_live.py",
+          "upstreamPath": "oi20_live.py",
+          "sourceBlob": "d1436302159e2ec3ec72fb492e4bf798582bd56c",
+          "sourceSha256": "ca4a4f4c7a3e787743965cc727d16df9ad3911c3b64ce1c93b2921e24093f756",
+          "currentSha256": "ca4a4f4c7a3e787743965cc727d16df9ad3911c3b64ce1c93b2921e24093f756"
+        },
+        {
+          "path": "research/nautilus-marketdata/public_disconnect_probe.py",
+          "upstreamPath": "public_disconnect_probe.py",
+          "sourceBlob": "1a2b2e0deaf9c2d485384a1673f99ca18d942b0b",
+          "sourceSha256": "23bf5e9ec79ff7aae4effeaf9793a98b8fa922ead9e28b74346b0a256e4d2b40",
+          "currentSha256": "23bf5e9ec79ff7aae4effeaf9793a98b8fa922ead9e28b74346b0a256e4d2b40"
+        },
+        {
+          "path": "research/nautilus-marketdata/public_rest_probe.py",
+          "upstreamPath": "public_rest_probe.py",
+          "sourceBlob": "ad39aae6b1ceb4f7e4a79018048cf4b3df292631",
+          "sourceSha256": "a2524d29f849f8c89f2b2f20253025ed6d00bb3ea4c2e415b2d10031a4fd16c5",
+          "currentSha256": "a2524d29f849f8c89f2b2f20253025ed6d00bb3ea4c2e415b2d10031a4fd16c5"
+        },
+        {
+          "path": "research/nautilus-marketdata/public_ws_probe.py",
+          "upstreamPath": "public_ws_probe.py",
+          "sourceBlob": "b153916806ec43b8368ce8d7069786b1bdc706bb",
+          "sourceSha256": "aa67737c473f3c1e11ba2c6e7858ab5fb1dfc1d17c6da5d1fa8ef63f167fadc1",
+          "currentSha256": "aa67737c473f3c1e11ba2c6e7858ab5fb1dfc1d17c6da5d1fa8ef63f167fadc1"
+        },
+        {
+          "path": "research/nautilus-marketdata/replay.py",
+          "upstreamPath": "replay.py",
+          "sourceBlob": "6d0066bc430b4db48013333334e1528451eee49b",
+          "sourceSha256": "5224ce8ffe23dc78bf771b50bbf60d5ae0e0996bac435f457ac9b9853ec5b74f",
+          "currentSha256": "5224ce8ffe23dc78bf771b50bbf60d5ae0e0996bac435f457ac9b9853ec5b74f"
+        },
+        {
+          "path": "research/nautilus-marketdata/requirements.txt",
+          "upstreamPath": "requirements.txt",
+          "sourceBlob": "deaa9e3004264385f376e6d5fed4a6d4b9e0d9a8",
+          "sourceSha256": "999e817370496909ed000986395f2519f50a114996b6662b63a78434bac06945",
+          "currentSha256": "999e817370496909ed000986395f2519f50a114996b6662b63a78434bac06945"
+        },
+        {
+          "path": "research/nautilus-marketdata/run_c11_native_probe.sh",
+          "upstreamPath": "run_c11_native_probe.sh",
+          "sourceBlob": "062fa8a8abc6f9b2c390d4a8912338a4a364ea78",
+          "sourceSha256": "a91528f230291c6a83941a9301da89f7a70dbc331f174c32f04c6f5385e05116",
+          "currentSha256": "a91528f230291c6a83941a9301da89f7a70dbc331f174c32f04c6f5385e05116"
+        },
+        {
+          "path": "research/nautilus-marketdata/run_oi20_lab.sh",
+          "upstreamPath": "run_oi20_lab.sh",
+          "sourceBlob": "a2990745f0871eab2fe7a708fc5ff492705a9e5c",
+          "sourceSha256": "b452c53b3be073583913ced1c198eaaede4ee1983e8fcbfba5f003e6ef12d252",
+          "currentSha256": "b452c53b3be073583913ced1c198eaaede4ee1983e8fcbfba5f003e6ef12d252"
+        },
+        {
+          "path": "research/nautilus-marketdata/tests/test_c11_tape.py",
+          "upstreamPath": "tests/test_c11_tape.py",
+          "sourceBlob": "7fac79fb7a90918253418e2623e571cfa4615dc4",
+          "sourceSha256": "75bfebc5ae437475e5b16e7bfa3f5227676d4ad6639fda3b06628bcb451876fe",
+          "currentSha256": "75bfebc5ae437475e5b16e7bfa3f5227676d4ad6639fda3b06628bcb451876fe"
+        },
+        {
+          "path": "research/nautilus-marketdata/tests/test_live_pair.py",
+          "upstreamPath": "tests/test_live_pair.py",
+          "sourceBlob": "bb10120d6c9e25383dee88a2818ee0e0d4aa8726",
+          "sourceSha256": "9b07878ce4ffc95d18d7c596aef63d8803d593723f6765edeaf163f5580f76ce",
+          "currentSha256": "9b07878ce4ffc95d18d7c596aef63d8803d593723f6765edeaf163f5580f76ce"
+        },
+        {
+          "path": "research/nautilus-marketdata/tests/test_oi20_subscription.py",
+          "upstreamPath": "tests/test_oi20_subscription.py",
+          "sourceBlob": "8f8beb04a54a7c3461b88cd5d99f644ef3a04e79",
+          "sourceSha256": "a35b77a607aa5dec5b390a7cb0f7b642c09295d7f68032474924c758ee6fd9c4",
+          "currentSha256": "a35b77a607aa5dec5b390a7cb0f7b642c09295d7f68032474924c758ee6fd9c4"
+        },
+        {
+          "path": "research/nautilus-marketdata/tests/test_replay.py",
+          "upstreamPath": "tests/test_replay.py",
+          "sourceBlob": "545b702da36949296e1eb3634ff7e5d58dbe39c9",
+          "sourceSha256": "ee8f117f14915ca2f32f4db9899db9e09b4d3b3a0127a51a7e34faf7e73c80bf",
+          "currentSha256": "ee8f117f14915ca2f32f4db9899db9e09b4d3b3a0127a51a7e34faf7e73c80bf"
+        }
+      ]
+    }
+  ]
+}

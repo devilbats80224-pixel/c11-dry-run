@@ -1,0 +1,28 @@
+name: A1 deployment contract
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate the paper-only launch contract
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! python3 -m unittest -v 2>&1 | tee /tmp/contract-tests.log; then
+            {
+              echo '### A1 launch contract failed'
+              echo 'Step: paper-only synthetic unit tests.'
+              echo 'Expected: one writable paper volume, two read-only inputs, and rejected unsafe arguments.'
+              echo 'Actual and first failed case: see the assertion/traceback below (synthetic inputs only).'
+              printf '\`\`\`text\n'
+              cat /tmp/contract-tests.log
+              printf '\`\`\`\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
