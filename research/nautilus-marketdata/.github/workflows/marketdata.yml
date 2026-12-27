@@ -1,0 +1,40 @@
+name: Market-data acceptance
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  public-replay:
+    name: Public tape parity (CCXT vs Nautilus)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install pinned decoders
+        run: >-
+          python -m pip install --only-binary=:all: -r requirements.txt
+      - name: Exercise variable gaps, duplicates, handoff and fallback
+        shell: bash
+        run: |
+          set +e
+          python -B -m unittest discover -s tests -v > "$RUNNER_TEMP/tests.txt" 2>&1
+          result=$?
+          cat "$RUNNER_TEMP/tests.txt"
+          if [ "$result" -ne 0 ]; then
+            echo "Expected: same close bars, no missing and duplicate deliveries. Actual and first failing case:" >> "$GITHUB_STEP_SUMMARY"
+            tail -35 "$RUNNER_TEMP/tests.txt" >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          fi
+          python -B replay.py > "$RUNNER_TEMP/replay.json"
+          cat "$RUNNER_TEMP/replay.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-replay-${{ matrix.os }}
+          path: ${{ runner.temp }}/replay.json
